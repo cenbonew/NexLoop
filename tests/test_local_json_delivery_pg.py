@@ -560,3 +560,101 @@ def test_task_keeper_lost_reply_query_original_only(delivery_plan,admin,tmp_path
         assert f['executor'].read_effect_receipt(intent_id=intent)['business_action_success'] is True
         assert list(f['root'].glob('*.export.json'))==[f['root']/(intent+'.export.json')]
         assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
+
+
+@pytest.mark.parametrize('cut',['normal','lost_response','before_manifest','handoff_closed'])
+def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,cut):
+    import os
+    import socket
+    import subprocess
+    import sys
+    from nexloop_eios.delivery_tasks import DeliveryTasks
+
+    f = delivery_plan
+    cfg = f['server_config']
+    intent = submit(f)['intent_id']
+    root = tmp_path/'issued'
+    root.mkdir(mode=0o700)
+    profile = f['provider'].profile_digest
+    tasks = DeliveryTasks(root,tenant=f['manifest']['tenant_id'],executor=f['executor_principal'],
+                          profile=profile,generation='dedicated',root_identity=f'{root.stat().st_dev}:{root.stat().st_ino}')
+    authority = DeliveryAuthorityPort(f['provider_backend'],f['credential_file'],profile,
+                                      task_identity=(tasks.scope.tenant,tasks.scope.executor))
+    server = make_server(cfg,authority,f['store'],tasks=tasks)
+    requests = []
+    handler = server.RequestHandlerClass
+    respond = handler._respond
+    def observe(self,status,value):
+        requests.append((self.command,self.path))
+        if self.command=='POST' and cut=='lost_response' and status==200:
+            self.close_connection = True
+            return
+        respond(self,status,value)
+    monkeypatch.setattr(handler,'_respond',observe)
+    if cut=='before_manifest':
+        def interrupted(*args):
+            raise DeliveryUnavailable()
+        monkeypatch.setattr(f['store'],'deliver',interrupted)
+    thread = threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.05})
+    thread.start()
+    dsn = private(tmp_path,'issuer-dsn',make_conninfo(f['manifest_pg'],user='nexloop_action_worker'))
+    args = [sys.executable,'-m','nexloop_eios.task_consumer']
+    issuer = ['issue','--profile',profile,'--task-root',str(root),'--task-root-identity',tasks.root_identity,
+              '--executor',tasks.scope.executor,'--tenant',tasks.scope.tenant,'--generation',tasks.scope.generation,
+              '--database-url-file',str(dsn),'--signing-key-id','explicit-configuration',
+              '--signing-key-file',str(f['publication_paths']['backend_signing']),'--service-credential-file',str(f['credential_file']),
+              '--artifact-root',str(tmp_path/'issuer-artifacts')]
+    env = {'PYTHONPATH':os.environ['PYTHONPATH'],'PYTHONDONTWRITEBYTECODE':'1'}
+    def start(mode,channel):
+        return subprocess.Popen(args+mode+['--channel-fd',str(channel.fileno())],env=env,
+                                pass_fds=(channel.fileno(),),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        sender, recipient = socket.socketpair()
+        with sender, recipient:
+            if cut=='handoff_closed':
+                # Keep the peer connected through admission, but prevent handoff.
+                sender.setblocking(False)
+                with pytest.raises(BlockingIOError):
+                    while True:
+                        sender.send(b'x' * 8192)
+                sender.setblocking(True)
+            else:
+                consumer = start(['receive','--profile',profile,'--origin',cfg.origin,'--ca-file',str(cfg.certificate_file)],recipient)
+                recipient.close()
+            broker = start(issuer,sender)
+            sender.close()
+            out,err = broker.communicate(timeout=20)
+            assert not err and out.strip()==('pending' if cut=='handoff_closed' else 'queued_for_receiver')
+            if cut!='handoff_closed':
+                out,err = consumer.communicate(timeout=20)
+                assert not err and out.strip()==('observed_fulfilled' if cut in ('normal','lost_response') else 'pending')
+        expected = [] if cut=='handoff_closed' else [('POST','/v1/effects')]
+        if cut in ('before_manifest','lost_response'):
+            expected.append(('GET','/v1/effects/'+intent))
+        assert requests == expected
+        assert bool(list(root.glob('*.sent'))) == (cut!='handoff_closed')
+        assert len(list(root.glob('*.task')))==1
+        registered = (root/(intent+'.task')).stat()
+        await_original_action_expiry(admin,intent)
+        recovery = BoundedDeliveryRecovery(authority,f['store'],include_products=True)
+        assert recovery.run_once()==int(cut in ('normal','lost_response'))
+        finalized, = admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()
+        assert finalized == (cut in ('normal','lost_response'))
+        assert (f['root']/(intent+'.manifest.json')).exists()==finalized
+        if not finalized:
+            sender,recipient = socket.socketpair()
+            with sender,recipient:
+                broker = start(issuer,sender)
+                sender.close()
+                out,err = broker.communicate(timeout=20)
+                assert not err and out.strip() in ('idle','pending')
+                assert recipient.recv(1)==b''
+            assert (root/(intent+'.task')).stat().st_mtime_ns == registered.st_mtime_ns
+            assert not list(f['root'].glob('*.export.json'))
+            assert requests == expected
+            assert admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==(False,)
+        assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

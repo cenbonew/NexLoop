@@ -42,6 +42,11 @@ class DeliveryTasks:
         finally:
             os.close(fd)
 
+    def check_store(self):
+        """Check the pinned keeper directory before acquiring a database lease."""
+        with self._locked():
+            pass
+
     @staticmethod
     def _mark(fd, name, data=b''):
         child = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
