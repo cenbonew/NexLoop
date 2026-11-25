@@ -58,6 +58,10 @@ def delivery_plan(business_plan,admin,tmp_path,request):
         'business-executor':f['executor_token'],'local-planner':planner_token,'local-source':source_token,'delivery-executor':delivery_token}))
     apply_manifest(manifest,database_url_file=p['dsn'],signing_key_file=p['signing'],signing_key_id='explicit-configuration',service_secrets_file=p['secrets'])
     f['paths']['executor-credential-file'].write_text(delivery_token)
+    paired = getattr(request,'param',None) == 'paired-task'
+    if paired:
+        f['recipe']['control']['budget_units'] = 2
+        f['paths']['recipe-file'].write_text(json.dumps(f['recipe']))
     result=invoke(f);assert result.returncode==0, 'actual governed business setup failed'
     setup=json.loads(result.stdout)
     with ExitStack() as stack:
@@ -88,6 +92,16 @@ def delivery_plan(business_plan,admin,tmp_path,request):
                 run_id=run.run_id,run_token=run.token,executor_token=delivery_token)
         if getattr(request,'param',None)!='consumer-v2-wide-unbound':bind()  # unbound: the test binds (option B M2-a)
         submitter=api.authenticate_run(run.token,world='real',run_id=run.run_id)
+        other = None
+        if paired:
+            second_step = planner_service.create_object(action_name='PlanStep.create',action_version=1,
+                intent_id='second-step',type_name='PlanStep',properties={'consumer_id':setup['consumer_id'],
+                'goal_id':goal,'control_id':setup['control_id'],'submitter_principals':[source.subject_principal_id],
+                'action_name':'nexloop.service.request','state':'ready'})['object_id']
+            second_run = source_service.issue_run_credential(action_resources=['eios:action:nexloop.service.request:1'])
+            planner_service.bind_effect_context(step_id=second_step,step_revision=1,goal_revision=1,consumer_revision=1,
+                control_revision=1,run_id=second_run.run_id,run_token=second_run.token,executor_token=delivery_token)
+            other = api.authenticate_run(second_run.token,world='real',run_id=second_run.run_id)
         executor_service=worker.authenticate(delivery_token,world='real')
         credential=private(tmp_path,'local-executor-token',delivery_token)
         tls=tmp_path/'local-tls';tls.mkdir(mode=0o700);unused,key=files(tls)
@@ -97,7 +111,7 @@ def delivery_plan(business_plan,admin,tmp_path,request):
         root=tmp_path/'real-delivery';root.mkdir(mode=0o700)
         authority=DeliveryAuthorityPort(provider_backend,credential,provider.profile_digest)
         store=JsonExportStore(root)
-        yield PrivateConfiguration(api=api,worker=worker,provider_backend=provider_backend,executor=executor_service,submitter=submitter,
+        yield PrivateConfiguration(other=other,api=api,worker=worker,provider_backend=provider_backend,executor=executor_service,submitter=submitter,
             authority=authority,store=store,root=root,provider=provider,server_config=config,control=setup['control_id'],run=run,
             manifest=manifest,publication_paths=p,manifest_pg=f['f']['pg'],credential_file=credential,effect_version=effect_version,owner_token=f['owner_token'],bind=bind,source_principal=source.subject_principal_id,executor_principal=executor.subject_principal_id)
         store.close()
@@ -169,27 +183,47 @@ def fault_delivery(f,tmp_path,suffix):
 
 
 @contextmanager
-def recovery_cli(f,tmp_path):
+def recovery_cli(f,tmp_path,mode="combined",*,store_identity=None,tasks=None):
     import subprocess,sys
     dsn=private(tmp_path,'delivery-cli-dsn',make_conninfo(f['manifest_pg'],user='nexloop_action_worker'))
     c=f['server_config']
-    argv=[sys.executable,'-m','nexloop_eios.local_json_delivery','--origin',c.origin,
+    argv=[sys.executable,'-m','nexloop_eios.local_json_delivery','--origin',c.origin,'--mode',mode,
         '--database-url-file',str(dsn),'--signing-key-file',str(f['publication_paths']['backend_signing']),
         '--signing-key-id','explicit-configuration','--service-credential-file',str(f['credential_file']),
         '--artifact-root',str(tmp_path/'delivery-cli-artifacts'),'--delivery-root',str(f['root']),
-        '--certificate-file',str(c.certificate_file),'--tls-key-file',str(c.key_file),
         '--provider-ca-file',str(c.certificate_file),'--provider-credential-file',str(c.credential_file)]
+    if tasks is not None:
+        argv.extend(["--task-root",str(tasks.root),"--task-root-identity",tasks.root_identity,"--task-generation",tasks.scope.generation,"--task-tenant",tasks.scope.tenant,"--task-executor",tasks.scope.executor])
+    if mode != "combined":
+        info = f["root"].stat()
+        argv.extend(["--store-identity",store_identity or f"{info.st_dev}:{info.st_ino}"])
+    if mode != "keeper":
+        argv.extend(["--certificate-file",str(c.certificate_file),"--tls-key-file",str(c.key_file)])
     process=subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:yield process
     finally:
         process.terminate()
         stdout,stderr=process.communicate(timeout=20)
-        assert process.returncode==0 and stdout==stderr==''
+        if store_identity is None:
+            assert process.returncode==0 and stdout==stderr==''
+        else:
+            assert process.returncode==1 and json.loads(stdout)["error"]=="local_delivery_unavailable" and not stderr
 
 
+def test_keeper_refuses_other_private_store_before_recovery(delivery_plan,tmp_path):
+    other = tmp_path / 'other-store'
+    other.mkdir(mode=0o700)
+    info = other.stat()
+    with recovery_cli(delivery_plan,tmp_path,'keeper',store_identity=f'{info.st_dev}:{info.st_ino}') as process:
+        assert process.wait(timeout=10) == 1
+    assert not (delivery_plan['root'] / '.service-owner.lock').exists()
+
+
+@pytest.mark.parametrize('mode',['combined','keeper'])
 @pytest.mark.parametrize('suffix',['.manifest.json','.export.json'])
-def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_quota(delivery_plan,admin,tmp_path,suffix):
+def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_quota(delivery_plan,admin,tmp_path,suffix,mode):
     import signal
+    from nexloop_eios.effect_provider import EffectProviderQueryUnavailable
     from concurrent.futures import ThreadPoolExecutor
     f=delivery_plan;intent=submit(f)['intent_id']
     cfg=f['provider'].configuration
@@ -206,13 +240,13 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
     manifest=f['root']/(intent+'.manifest.json');product=f['root']/(intent+'.export.json')
     assert manifest.exists()
     old_revision=admin.execute('select action_claim_revision from runtime.nexloop_effect_attempts where intent_id=%s',(intent,)).fetchone()[0]
-    with recovery_cli(f,tmp_path) as process:
+    with recovery_cli(f,tmp_path,mode) as process:
         deadline=time.monotonic()+12
         while time.monotonic()<deadline:
             assert process.poll() is None
             finalized=admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]
             if finalized:break
-            if suffix=='.export.json':
+            if suffix=='.export.json' and mode=='combined':
                 # Existing real product: original Worker query-only reconciliation.
                 EffectDispatcher(f['executor'],provider,lease_seconds=3).run_once()
             time.sleep(.15)
@@ -221,7 +255,27 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
         assert receipt['business_action_success'] is True and receipt['governed_claim_finalized'] is True
         digest=admin.execute('select provider_payload_digest from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]
         before=_snapshot(f['root'])
-        assert provider.query(intent_id=intent,payload_digest=digest).state=='fulfilled'
+        if mode=='combined':
+            assert provider.query(intent_id=intent,payload_digest=digest).state=='fulfilled'
+        else:
+            contender = BoundedDeliveryRecovery(f['authority'], f['store'])
+            with pytest.raises(DeliveryUnavailable):
+                contender.start()
+            assert contender.owner_fd is None
+            # A receiver can listen while the independent keeper owns recovery.
+            receiver_root = tmp_path / 'receiver'
+            receiver_root.mkdir()
+            with recovery_cli(f,receiver_root,'receiver') as receiver:
+                deadline = time.monotonic() + 8
+                while True:
+                    assert receiver.poll() is None
+                    try:
+                        observed = provider.query(intent_id=intent,payload_digest=digest)
+                        if observed.state == 'fulfilled': break
+                    except EffectProviderQueryUnavailable:
+                        pass
+                    if time.monotonic() >= deadline: pytest.fail('receiver did not become ready')
+                    time.sleep(.1)
         assert _snapshot(f['root'])==before
     assert calls==[intent]
     assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
@@ -287,13 +341,13 @@ def test_actual_active_original_claim_recovery_does_not_occupy_new_effect_lease(
     before=admin.execute('select fence,lease_until,lease_credential,state from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()
     claim=admin.execute("select (claim->>'lease_expires_at')::timestamptz>clock_timestamp() from runtime.nexloop_action_claims where intent_id=%s",(intent,)).fetchone()[0]
     assert claim is True
-    assert f['authority'].recover_one(f['store'],manifest) is False
+    assert BoundedDeliveryRecovery(f['authority'], f['store'], include_products=True).run_once() == 0
     assert admin.execute('select fence,lease_until,lease_credential,state from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()==before
     assert admin.execute('select count(*) from runtime.nexloop_local_delivery_recoveries where intent_id=%s',(intent,)).fetchone()==(0,)
     assert not (f['root']/(intent+'.export.json')).exists()
 
 
-@pytest.mark.parametrize('revocation',['source_send','executor_send','source_run_expired'])
+@pytest.mark.parametrize('revocation',['source_send','executor_send','source_run_expired','intent_mismatch'])
 def test_actual_recovery_current_authority_revocation_denies_real_new_claim_and_file(delivery_plan,admin,monkeypatch,revocation):
     f=delivery_plan
     # timeout / lease rule is enforced by Dispatcher, not relaxed in tests (manifest_window).
@@ -303,10 +357,13 @@ def test_actual_recovery_current_authority_revocation_denies_real_new_claim_and_
     if revocation=='source_run_expired':
         # Disposable technical authentication fault, never a business object write.
         admin.execute("update authz.nexloop_run_credentials set expires_at=clock_timestamp()-interval '1 second' where run_id=%s",(f['run'].run_id,))
+    elif revocation=='intent_mismatch':
+        path = f['root'] / (intent + '.manifest.json')
+        path.rename(f['root'] / (str(uuid.uuid4()) + '.manifest.json'))
     else:
         principal=f['source_principal'] if revocation=='source_send' else f['executor_principal']
         revoke_grant(f,admin,principal,'eios:action:nexloop.service.request:1')
-    assert f['authority'].recover_one(f['store'],manifest) is False
+    assert BoundedDeliveryRecovery(f['authority'], f['store'], include_products=True).run_once() == 0
     assert not (f['root']/(intent+'.export.json')).exists()
     assert admin.execute('select claim from runtime.nexloop_action_claims where intent_id=%s',(intent,)).fetchone()[0]==before
     assert admin.execute('select count(*) from runtime.nexloop_local_delivery_recoveries where intent_id=%s',(intent,)).fetchone()==(0,)
@@ -436,3 +493,187 @@ def test_actual_sigkill_after_recovery_reserve_commit_same_intent_recovers_no_ne
     assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
     assert admin.execute('select count(*) from runtime.nexloop_effect_attempts where intent_id=%s',(intent,)).fetchone()==(1,)
     assert admin.execute('select budget_units,reserved_units from control.nexloop_effect_control_ledger where control_id=%s',(f['control'],)).fetchone()==(1,1)
+
+
+@pytest.mark.parametrize('delivery_plan',['paired-task'],indirect=True)
+def test_task_keeper_lost_reply_query_original_only(delivery_plan,admin,tmp_path):
+    import fcntl
+    import os
+    from http.client import HTTPSConnection
+    import ssl
+    from urllib.parse import urlsplit
+    from nexloop_eios.delivery_tasks import DeliveryTasks
+    from nexloop_eios.postgres_artifacts import canonical_payload
+    f = delivery_plan
+    intent = submit(f)['intent_id']
+    other = f['other'].submit_effect_intent(parameters={'message':'second'})['intent_id']
+    assert other != intent
+    root = tmp_path / 'delegations'
+    root.mkdir(mode=0o700)
+    cfg = f['server_config']
+    tasks = DeliveryTasks(root, tenant=f['manifest']['tenant_id'], executor=f['executor_principal'],
+                          generation='test-generation',profile=f['provider'].profile_digest,
+                          root_identity=f'{root.stat().st_dev}:{root.stat().st_ino}')
+    params = {'message':'Actual governed private JSON delivery.\n真实本地产物'}
+    digest = hashlib.sha256(canonical_payload(params).encode()).hexdigest()
+    job = f['executor'].claim_effect(lease_seconds=9)
+    assert job['intent_id']==intent
+    token, admitted = tasks.issue(f['executor'],job,expires=int(time.time())+90)
+    assert admitted['parameters'] == params and admitted['provider_payload_digest'] == digest
+    second_job = f['executor'].claim_effect(lease_seconds=9)
+    assert second_job['intent_id'] == other
+    tasks.issue(f['executor'],second_job,expires=int(time.time())+90)
+    port = urlsplit(cfg.origin).port
+    tls = ssl.create_default_context(cafile=str(cfg.certificate_file))
+    def request(method,path,target=None,*,drop=False):
+        connection = HTTPSConnection('127.0.0.1',port,context=tls,timeout=3)
+        try:
+            headers = {'Authorization':'Bearer '+token}
+            body = None
+            if target:
+                headers.update({'Content-Type':'application/json','Idempotency-Key':target})
+                body = canonical_payload({'intent_id':target,'payload_digest':digest,'parameters':params}).encode()
+            connection.request(method,path,body=body,headers=headers)
+            if not drop:
+                response = connection.getresponse()
+                return response.status,json.loads(response.read())
+        finally:
+            connection.close()
+    with recovery_cli(f,tmp_path,'task-keeper',tasks=tasks) as process:
+        deadline = time.monotonic()+10
+        while True:
+            try:
+                assert request('GET','/v1/health')[0] == 503
+                break
+            except ConnectionRefusedError:
+                assert process.poll() is None and time.monotonic()<deadline
+                time.sleep(.05)
+        assert request('POST','/v1/effects',other)[0]==503
+        assert request('GET','/v1/effects/'+other)[0]==503
+        request('POST','/v1/effects',intent,drop=True)
+        deadline = time.monotonic()+20
+        while not (f['root']/(intent+'.export.json')).is_file():
+            assert time.monotonic()<deadline
+            time.sleep(.05)
+        # Product rename precedes POST authorization release. Observe that release
+        # before issuing the single GET; this fixture owns the delegation directory.
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < deadline, 'POST authorization still active'
+                    time.sleep(.01)
+        finally:
+            os.close(fd)
+        status, receipt = request('GET','/v1/effects/'+intent)
+        if status != 200:
+            category = 'unavailable' if receipt.get('error') == 'local_delivery_unavailable' else 'unknown'
+            pytest.fail(f'original query after product: HTTP {status}, category={category}')
+        assert receipt['state']=='fulfilled'
+        while not admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]:
+            assert time.monotonic()<deadline
+            time.sleep(.2)
+        assert f['executor'].read_effect_receipt(intent_id=intent)['business_action_success'] is True
+        assert list(f['root'].glob('*.export.json'))==[f['root']/(intent+'.export.json')]
+        assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
+
+
+@pytest.mark.parametrize('cut',['normal','lost_response','before_manifest','handoff_closed'])
+def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,cut):
+    import os
+    import socket
+    import subprocess
+    import sys
+    from nexloop_eios.delivery_tasks import DeliveryTasks
+
+    f = delivery_plan
+    cfg = f['server_config']
+    intent = submit(f)['intent_id']
+    root = tmp_path/'issued'
+    root.mkdir(mode=0o700)
+    profile = f['provider'].profile_digest
+    tasks = DeliveryTasks(root,tenant=f['manifest']['tenant_id'],executor=f['executor_principal'],
+                          profile=profile,generation='dedicated',root_identity=f'{root.stat().st_dev}:{root.stat().st_ino}')
+    authority = DeliveryAuthorityPort(f['provider_backend'],f['credential_file'],profile,
+                                      task_identity=(tasks.scope.tenant,tasks.scope.executor))
+    server = make_server(cfg,authority,f['store'],tasks=tasks)
+    requests = []
+    handler = server.RequestHandlerClass
+    respond = handler._respond
+    def observe(self,status,value):
+        requests.append((self.command,self.path))
+        if self.command=='POST' and cut=='lost_response' and status==200:
+            self.close_connection = True
+            return
+        respond(self,status,value)
+    monkeypatch.setattr(handler,'_respond',observe)
+    if cut=='before_manifest':
+        def interrupted(*args):
+            raise DeliveryUnavailable()
+        monkeypatch.setattr(f['store'],'deliver',interrupted)
+    thread = threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.05})
+    thread.start()
+    dsn = private(tmp_path,'issuer-dsn',make_conninfo(f['manifest_pg'],user='nexloop_action_worker'))
+    args = [sys.executable,'-m','nexloop_eios.task_consumer']
+    issuer = ['issue','--profile',profile,'--task-root',str(root),'--task-root-identity',tasks.root_identity,
+              '--executor',tasks.scope.executor,'--tenant',tasks.scope.tenant,'--generation',tasks.scope.generation,
+              '--database-url-file',str(dsn),'--signing-key-id','explicit-configuration',
+              '--signing-key-file',str(f['publication_paths']['backend_signing']),'--service-credential-file',str(f['credential_file']),
+              '--artifact-root',str(tmp_path/'issuer-artifacts')]
+    env = {'PYTHONPATH':os.environ['PYTHONPATH'],'PYTHONDONTWRITEBYTECODE':'1'}
+    def start(mode,channel):
+        return subprocess.Popen(args+mode+['--channel-fd',str(channel.fileno())],env=env,
+                                pass_fds=(channel.fileno(),),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        sender, recipient = socket.socketpair()
+        with sender, recipient:
+            if cut=='handoff_closed':
+                # Keep the peer connected through admission, but prevent handoff.
+                sender.setblocking(False)
+                with pytest.raises(BlockingIOError):
+                    while True:
+                        sender.send(b'x' * 8192)
+                sender.setblocking(True)
+            else:
+                consumer = start(['receive','--profile',profile,'--origin',cfg.origin,'--ca-file',str(cfg.certificate_file)],recipient)
+                recipient.close()
+            broker = start(issuer,sender)
+            sender.close()
+            out,err = broker.communicate(timeout=20)
+            assert not err and out.strip()==('pending' if cut=='handoff_closed' else 'queued_for_receiver')
+            if cut!='handoff_closed':
+                out,err = consumer.communicate(timeout=20)
+                assert not err and out.strip()==('observed_fulfilled' if cut in ('normal','lost_response') else 'pending')
+        expected = [] if cut=='handoff_closed' else [('POST','/v1/effects')]
+        if cut in ('before_manifest','lost_response'):
+            expected.append(('GET','/v1/effects/'+intent))
+        assert requests == expected
+        assert bool(list(root.glob('*.sent'))) == (cut!='handoff_closed')
+        assert len(list(root.glob('*.task')))==1
+        registered = (root/(intent+'.task')).stat()
+        await_original_action_expiry(admin,intent)
+        recovery = BoundedDeliveryRecovery(authority,f['store'],include_products=True)
+        assert recovery.run_once()==int(cut in ('normal','lost_response'))
+        finalized, = admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()
+        assert finalized == (cut in ('normal','lost_response'))
+        assert (f['root']/(intent+'.manifest.json')).exists()==finalized
+        if not finalized:
+            sender,recipient = socket.socketpair()
+            with sender,recipient:
+                broker = start(issuer,sender)
+                sender.close()
+                out,err = broker.communicate(timeout=20)
+                assert not err and out.strip() in ('idle','pending')
+                assert recipient.recv(1)==b''
+            assert (root/(intent+'.task')).stat().st_mtime_ns == registered.st_mtime_ns
+            assert not list(f['root'].glob('*.export.json'))
+            assert requests == expected
+            assert admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==(False,)
+        assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
