@@ -497,6 +497,8 @@ def test_actual_sigkill_after_recovery_reserve_commit_same_intent_recovers_no_ne
 
 @pytest.mark.parametrize('delivery_plan',['paired-task'],indirect=True)
 def test_task_keeper_lost_reply_query_original_only(delivery_plan,admin,tmp_path):
+    import fcntl
+    import os
     from http.client import HTTPSConnection
     import ssl
     from urllib.parse import urlsplit
@@ -553,7 +555,24 @@ def test_task_keeper_lost_reply_query_original_only(delivery_plan,admin,tmp_path
         while not (f['root']/(intent+'.export.json')).is_file():
             assert time.monotonic()<deadline
             time.sleep(.05)
-        assert request('GET','/v1/effects/'+intent)[1]['state']=='fulfilled'
+        # Product rename precedes POST authorization release. Observe that release
+        # before issuing the single GET; this fixture owns the delegation directory.
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < deadline, 'POST authorization still active'
+                    time.sleep(.01)
+        finally:
+            os.close(fd)
+        status, receipt = request('GET','/v1/effects/'+intent)
+        if status != 200:
+            category = 'unavailable' if receipt.get('error') == 'local_delivery_unavailable' else 'unknown'
+            pytest.fail(f'original query after product: HTTP {status}, category={category}')
+        assert receipt['state']=='fulfilled'
         while not admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]:
             assert time.monotonic()<deadline
             time.sleep(.2)
