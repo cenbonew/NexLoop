@@ -205,6 +205,10 @@ def test_actual_kill_recovery_manifest_has_exact_parameters_profile_and_get_is_r
         store.deliver(intent, DIGEST, manifest[0]['parameters'], PROFILE)
         assert store.query(intent, DIGEST)['state'] == 'fulfilled'
         assert store.recovery_candidates(PROFILE) == []
+        assert store.recovery_candidates(PROFILE, include_products=True) == manifest
+        assert store.recovery_candidates('b' * 64, include_products=True) == []
+        (delivery_root / (intent + '.export.json')).write_bytes(b'{}')
+        assert store.recovery_candidates(PROFILE, include_products=True) == []
     finally: store.close()
 
 

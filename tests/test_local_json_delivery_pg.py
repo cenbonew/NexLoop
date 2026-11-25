@@ -169,27 +169,45 @@ def fault_delivery(f,tmp_path,suffix):
 
 
 @contextmanager
-def recovery_cli(f,tmp_path):
+def recovery_cli(f,tmp_path,mode="combined",*,store_identity=None):
     import subprocess,sys
     dsn=private(tmp_path,'delivery-cli-dsn',make_conninfo(f['manifest_pg'],user='nexloop_action_worker'))
     c=f['server_config']
-    argv=[sys.executable,'-m','nexloop_eios.local_json_delivery','--origin',c.origin,
+    argv=[sys.executable,'-m','nexloop_eios.local_json_delivery','--origin',c.origin,'--mode',mode,
         '--database-url-file',str(dsn),'--signing-key-file',str(f['publication_paths']['backend_signing']),
         '--signing-key-id','explicit-configuration','--service-credential-file',str(f['credential_file']),
         '--artifact-root',str(tmp_path/'delivery-cli-artifacts'),'--delivery-root',str(f['root']),
-        '--certificate-file',str(c.certificate_file),'--tls-key-file',str(c.key_file),
         '--provider-ca-file',str(c.certificate_file),'--provider-credential-file',str(c.credential_file)]
+    if mode != "combined":
+        info = f["root"].stat()
+        argv.extend(["--store-identity",store_identity or f"{info.st_dev}:{info.st_ino}"])
+    if mode != "keeper":
+        argv.extend(["--certificate-file",str(c.certificate_file),"--tls-key-file",str(c.key_file)])
     process=subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:yield process
     finally:
         process.terminate()
         stdout,stderr=process.communicate(timeout=20)
-        assert process.returncode==0 and stdout==stderr==''
+        if store_identity is None:
+            assert process.returncode==0 and stdout==stderr==''
+        else:
+            assert process.returncode==1 and json.loads(stdout)["error"]=="local_delivery_unavailable" and not stderr
 
 
+def test_keeper_refuses_other_private_store_before_recovery(delivery_plan,tmp_path):
+    other = tmp_path / 'other-store'
+    other.mkdir(mode=0o700)
+    info = other.stat()
+    with recovery_cli(delivery_plan,tmp_path,'keeper',store_identity=f'{info.st_dev}:{info.st_ino}') as process:
+        assert process.wait(timeout=10) == 1
+    assert not (delivery_plan['root'] / '.service-owner.lock').exists()
+
+
+@pytest.mark.parametrize('mode',['combined','keeper'])
 @pytest.mark.parametrize('suffix',['.manifest.json','.export.json'])
-def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_quota(delivery_plan,admin,tmp_path,suffix):
+def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_quota(delivery_plan,admin,tmp_path,suffix,mode):
     import signal
+    from nexloop_eios.effect_provider import EffectProviderQueryUnavailable
     from concurrent.futures import ThreadPoolExecutor
     f=delivery_plan;intent=submit(f)['intent_id']
     cfg=f['provider'].configuration
@@ -206,13 +224,13 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
     manifest=f['root']/(intent+'.manifest.json');product=f['root']/(intent+'.export.json')
     assert manifest.exists()
     old_revision=admin.execute('select action_claim_revision from runtime.nexloop_effect_attempts where intent_id=%s',(intent,)).fetchone()[0]
-    with recovery_cli(f,tmp_path) as process:
+    with recovery_cli(f,tmp_path,mode) as process:
         deadline=time.monotonic()+12
         while time.monotonic()<deadline:
             assert process.poll() is None
             finalized=admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]
             if finalized:break
-            if suffix=='.export.json':
+            if suffix=='.export.json' and mode=='combined':
                 # Existing real product: original Worker query-only reconciliation.
                 EffectDispatcher(f['executor'],provider,lease_seconds=3).run_once()
             time.sleep(.15)
@@ -221,7 +239,27 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
         assert receipt['business_action_success'] is True and receipt['governed_claim_finalized'] is True
         digest=admin.execute('select provider_payload_digest from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()[0]
         before=_snapshot(f['root'])
-        assert provider.query(intent_id=intent,payload_digest=digest).state=='fulfilled'
+        if mode=='combined':
+            assert provider.query(intent_id=intent,payload_digest=digest).state=='fulfilled'
+        else:
+            contender = BoundedDeliveryRecovery(f['authority'], f['store'])
+            with pytest.raises(DeliveryUnavailable):
+                contender.start()
+            assert contender.owner_fd is None
+            # A receiver can listen while the independent keeper owns recovery.
+            receiver_root = tmp_path / 'receiver'
+            receiver_root.mkdir()
+            with recovery_cli(f,receiver_root,'receiver') as receiver:
+                deadline = time.monotonic() + 8
+                while True:
+                    assert receiver.poll() is None
+                    try:
+                        observed = provider.query(intent_id=intent,payload_digest=digest)
+                        if observed.state == 'fulfilled': break
+                    except EffectProviderQueryUnavailable:
+                        pass
+                    if time.monotonic() >= deadline: pytest.fail('receiver did not become ready')
+                    time.sleep(.1)
         assert _snapshot(f['root'])==before
     assert calls==[intent]
     assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
@@ -287,13 +325,13 @@ def test_actual_active_original_claim_recovery_does_not_occupy_new_effect_lease(
     before=admin.execute('select fence,lease_until,lease_credential,state from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()
     claim=admin.execute("select (claim->>'lease_expires_at')::timestamptz>clock_timestamp() from runtime.nexloop_action_claims where intent_id=%s",(intent,)).fetchone()[0]
     assert claim is True
-    assert f['authority'].recover_one(f['store'],manifest) is False
+    assert BoundedDeliveryRecovery(f['authority'], f['store'], include_products=True).run_once() == 0
     assert admin.execute('select fence,lease_until,lease_credential,state from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()==before
     assert admin.execute('select count(*) from runtime.nexloop_local_delivery_recoveries where intent_id=%s',(intent,)).fetchone()==(0,)
     assert not (f['root']/(intent+'.export.json')).exists()
 
 
-@pytest.mark.parametrize('revocation',['source_send','executor_send','source_run_expired'])
+@pytest.mark.parametrize('revocation',['source_send','executor_send','source_run_expired','intent_mismatch'])
 def test_actual_recovery_current_authority_revocation_denies_real_new_claim_and_file(delivery_plan,admin,monkeypatch,revocation):
     f=delivery_plan
     # timeout / lease rule is enforced by Dispatcher, not relaxed in tests (manifest_window).
@@ -303,10 +341,13 @@ def test_actual_recovery_current_authority_revocation_denies_real_new_claim_and_
     if revocation=='source_run_expired':
         # Disposable technical authentication fault, never a business object write.
         admin.execute("update authz.nexloop_run_credentials set expires_at=clock_timestamp()-interval '1 second' where run_id=%s",(f['run'].run_id,))
+    elif revocation=='intent_mismatch':
+        path = f['root'] / (intent + '.manifest.json')
+        path.rename(f['root'] / (str(uuid.uuid4()) + '.manifest.json'))
     else:
         principal=f['source_principal'] if revocation=='source_send' else f['executor_principal']
         revoke_grant(f,admin,principal,'eios:action:nexloop.service.request:1')
-    assert f['authority'].recover_one(f['store'],manifest) is False
+    assert BoundedDeliveryRecovery(f['authority'], f['store'], include_products=True).run_once() == 0
     assert not (f['root']/(intent+'.export.json')).exists()
     assert admin.execute('select claim from runtime.nexloop_action_claims where intent_id=%s',(intent,)).fetchone()[0]==before
     assert admin.execute('select count(*) from runtime.nexloop_local_delivery_recoveries where intent_id=%s',(intent,)).fetchone()==(0,)
