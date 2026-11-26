@@ -583,7 +583,7 @@ def test_task_keeper_lost_reply_query_original_only(delivery_plan,admin,tmp_path
 
 @pytest.mark.parametrize('cut',['normal','lost_response','before_manifest','handoff_closed'])
 def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,cut):
-    import os
+    from pathlib import Path
     import socket
     import subprocess
     import sys
@@ -623,7 +623,8 @@ def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,c
               '--database-url-file',str(dsn),'--signing-key-id','explicit-configuration',
               '--signing-key-file',str(f['publication_paths']['backend_signing']),'--service-credential-file',str(f['credential_file']),
               '--artifact-root',str(tmp_path/'issuer-artifacts')]
-    env = {'PYTHONPATH':os.environ['PYTHONPATH'],'PYTHONDONTWRITEBYTECODE':'1'}
+    source_root = Path(__file__).resolve().parents[1] / 'packages' / 'eios-core' / 'src'
+    env = {'PYTHONPATH':str(source_root),'PYTHONDONTWRITEBYTECODE':'1'}
     def start(mode,channel):
         return subprocess.Popen(args+mode+['--channel-fd',str(channel.fileno())],env=env,
                                 pass_fds=(channel.fileno(),),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
