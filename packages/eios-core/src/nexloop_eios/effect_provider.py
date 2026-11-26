@@ -41,6 +41,8 @@ class EffectProviderConfiguration:
     test_loopback_http: bool = False
     connect_address: str | None = None
 
+    task_token: str | None = field(default=None, repr=False)
+
     def __post_init__(self):
         try:
             parsed = urlsplit(self.origin)
@@ -55,9 +57,11 @@ class EffectProviderConfiguration:
             if self.test_loopback_http:
                 if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or port is None:
                     raise ValueError()
-                if self.credential_file is not None:
+                if self.credential_file is not None or self.task_token is not None:
                     raise ValueError()
-            elif parsed.scheme != 'https' or self.credential_file is None:
+            elif parsed.scheme != 'https' or (self.credential_file is None) == (self.task_token is None):
+                raise ValueError()
+            if self.task_token is not None and re.fullmatch('[A-Za-z0-9_-]{43}', self.task_token) is None:
                 raise ValueError()
             address = ipaddress.ip_address(self.connect_address or parsed.hostname)
             if self.test_loopback_http and str(address) != '127.0.0.1':
@@ -164,8 +168,10 @@ class HttpEffectProvider:
             if body is not None:
                 headers.update({'Content-Type': 'application/json', 'Content-Length': str(len(body)),
                                 'Idempotency-Key': intent_id})
+            credential = self.configuration.task_token
             if self.configuration.credential_file is not None:
                 credential = read_private_text(self.configuration.credential_file, maximum=4096)
+            if credential is not None:
                 if re.fullmatch('[A-Za-z0-9._~-]{16,4096}', credential) is None:
                     raise ValueError()
                 headers['Authorization'] = 'Bearer ' + credential

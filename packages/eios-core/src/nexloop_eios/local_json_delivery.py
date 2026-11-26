@@ -5,7 +5,7 @@ Its journal contains technical idempotency/product evidence only. No HTTP input
 chooses a path, source identity, endpoint, shell command or business database row.
 Requires unregistered candidate migration 0051; never migrates on startup.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 import argparse
 import fcntl
@@ -27,6 +27,7 @@ from nexloop_eios.action_definitions import PostgresActionDefinitionReader
 from nexloop_eios.authorization import _identity
 from nexloop_eios.assembly import verify_application_role
 from nexloop_eios.backend import open_backend
+from nexloop_eios.delivery_tasks import DeliveryTasks
 from nexloop_eios.effect_execution import EffectExecutionPort, SEND, QUERY, _send
 from nexloop_eios.effect_provider import EffectProviderConfiguration, HttpEffectProvider
 from nexloop_eios.postgres_artifacts import canonical_payload
@@ -81,12 +82,16 @@ class DeliveryAuthorityPort:
     Private metadata is admitted only by 0051 for this executor's committed
     attempt/owned lease. The service never loads a caller-supplied Run digest.
     """
-    def __init__(self, backend, credential_file, profile_digest):
+    def __init__(self, backend, credential_file, profile_digest, *, task_identity=None):
+        self.task_identity = task_identity
         self.backend, self.credential_file = backend, credential_file
         self.profile_digest = _digest(profile_digest)
 
     def _port(self):
         service = self.backend.authenticate(read_private_text(self.credential_file, maximum=4096), world='real')
+        identity = service._session.authentication
+        if self.task_identity is not None and self.task_identity != (identity.tenant_id, identity.subject_principal_id):
+            raise DeliveryUnavailable()
         return EffectExecutionPort(self.backend._pool, service._session, self.backend._signer)
 
     def _envelope(self, port, verb, target, intent_id, **parameters):
@@ -220,7 +225,8 @@ class DeliveryAuthorityPort:
 
 class BoundedDeliveryRecovery:
     """Independent bounded loop. GET has no access to this operation."""
-    def __init__(self, authority, store):
+    def __init__(self, authority, store, *, include_products=False):
+        self.include_products = include_products
         if type(authority) is not DeliveryAuthorityPort: raise DeliveryUnavailable()
         self.authority, self.store = authority, store
         self.stop = threading.Event()
@@ -229,7 +235,7 @@ class BoundedDeliveryRecovery:
 
     def run_once(self):
         recovered = 0
-        for manifest in self.store.recovery_candidates(self.authority.profile_digest, limit=4):
+        for manifest in self.store.recovery_candidates(self.authority.profile_digest, limit=4, include_products=self.include_products):
             if self.stop.is_set(): break
             recovered += int(self.authority.recover_one(self.store, manifest))
         return recovered
@@ -386,7 +392,7 @@ class JsonExportStore:
             self._immutable(intent_id + '.export.json', product)
             return self._receipt(intent_id, digest, 'fulfilled')
 
-    def recovery_candidates(self, profile_digest, *, limit=4):
+    def recovery_candidates(self, profile_digest, *, limit=4, include_products=False):
         _digest(profile_digest)
         if type(limit) is not int or not 1 <= limit <= 4: raise DeliveryUnavailable()
         self._check()
@@ -416,8 +422,9 @@ class JsonExportStore:
                     product = self._product(intent, digest, parameters)
                     if (hashlib.sha256(canonical_payload(parameters).encode()).hexdigest() != digest
                         or type(manifest['product_size']) is not int or manifest['product_size'] != len(product)
-                        or manifest['product_sha256'] != hashlib.sha256(product).hexdigest()
-                        or self._read(intent + '.export.json', pending=True) is not None): continue
+                        or manifest['product_sha256'] != hashlib.sha256(product).hexdigest()): continue
+                    stored = self._read(intent + '.export.json', pending=True)
+                    if stored is not None and (not include_products or stored != product): continue
                     self._recover_link(name, raw, cleanup=False)
                     result.append(manifest)
             except Exception: continue
@@ -515,7 +522,10 @@ class _HeaderReader:
     def close(self): self.stream.close()
 
 
-def make_server(configuration, authority, store):
+def make_server(configuration, authority, store, *, tasks=None):
+    if tasks is not None and (authority.task_identity != (tasks.scope.tenant, tasks.scope.executor)
+                              or authority.profile_digest != tasks.scope.profile):
+        raise DeliveryUnavailable()
     if type(configuration) is not DeliveryServerConfiguration or type(authority) is not DeliveryAuthorityPort or type(store) is not JsonExportStore:
         raise DeliveryUnavailable()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -560,12 +570,16 @@ def make_server(configuration, authority, store):
                 or self.headers.get_all('Origin') is not None or len(self.headers.get_all('Authorization') or []) != 1
                 or self.headers.get_all('Transfer-Encoding') is not None or self.headers.get_all('Content-Encoding') is not None):
                 raise DeliveryUnavailable()
+            if tasks is not None:
+                header = self.headers["Authorization"]
+                if not header.startswith("Bearer "): raise DeliveryUnavailable()
+                return header[7:]
             expected = read_private_text(configuration.credential_file, maximum=4096)
             if re.fullmatch('[A-Za-z0-9._~-]{16,4096}', expected) is None or not hmac.compare_digest(self.headers['Authorization'], 'Bearer ' + expected):
                 raise DeliveryUnavailable()
         def do_POST(self):
             try:
-                self._authenticate()
+                bearer = self._authenticate()
                 length = self.headers.get_all('Content-Length') or []
                 if (self.path != '/v1/effects' or len(length) != 1 or not re.fullmatch('[0-9]{1,6}', length[0])
                     or not 1 <= int(length[0]) <= MAXIMUM + 1024
@@ -576,23 +590,31 @@ def make_server(configuration, authority, store):
                 if type(value) is not dict or set(value) != {'intent_id', 'payload_digest', 'parameters'}: raise DeliveryUnavailable()
                 intent = _intent(value['intent_id']); digest = _digest(value['payload_digest'])
                 if self.headers.get_all('Idempotency-Key') != [intent]: raise DeliveryUnavailable()
-                with authority.delivery(intent, digest, value['parameters']) as actual:
-                    receipt = store.deliver(intent, actual['payload_digest'], actual['parameters'], authority.profile_digest)
+                if tasks is not None and hashlib.sha256(canonical_payload(_parameters(value['parameters'])).encode()).hexdigest() != digest:
+                    raise DeliveryUnavailable()
+                with (tasks.authorize(bearer, intent, digest=digest) if tasks else nullcontext()) as fresh:
+                    with authority.delivery(intent, digest, value['parameters']) as actual:
+                        if fresh: fresh()
+                        receipt = store.deliver(intent, actual['payload_digest'], actual['parameters'], authority.profile_digest)
+                        if fresh: fresh()
+                    if fresh: fresh()
                 self._respond(200, receipt)
             except DeliveryConflict: self._respond(409, {'error': 'local_delivery_conflict'})
             except Exception: self._respond(503, {'error': 'local_delivery_unavailable'})
         def do_GET(self):
             try:
-                self._authenticate()
-                if self.path == '/v1/health' and self.headers.get_all('Content-Length') in (None, ['0']):
+                bearer = self._authenticate()
+                if tasks is None and self.path == '/v1/health' and self.headers.get_all('Content-Length') in (None, ['0']):
                     # NX-037 start guard: authenticated liveness (credential, current executor authority, the export store).
                     authority.health(); store._check()
                     return self._respond(200, {'state': 'ok'})
                 if self.headers.get_all('Content-Length') not in (None, ['0']) or not self.path.startswith('/v1/effects/'):
                     raise DeliveryUnavailable()
                 intent = _intent(self.path.removeprefix('/v1/effects/'))
-                actual = authority.query(intent)
-                receipt = store.query(intent, actual['payload_digest'], authority.profile_digest)
+                with (tasks.authorize(bearer, intent) if tasks else nullcontext()) as fresh:
+                    actual = authority.query(intent)
+                    receipt = store.query(intent, actual['payload_digest'], authority.profile_digest)
+                    if fresh: fresh()
                 self._respond(404 if receipt['state'] == 'not_found' else 200, receipt)
             except DeliveryConflict: self._respond(409, {'error': 'local_delivery_conflict'})
             except Exception: self._respond(503, {'error': 'local_delivery_unavailable'})
@@ -605,13 +627,26 @@ def make_server(configuration, authority, store):
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description='Local real governed JSON export service; no bootstrap/migration')
     for name in ('database-url-file', 'signing-key-file', 'service-credential-file', 'artifact-root', 'delivery-root',
-                 'certificate-file', 'tls-key-file', 'provider-ca-file', 'provider-credential-file'):
+                 'provider-ca-file', 'provider-credential-file'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--certificate-file', type=Path)
+    parser.add_argument('--tls-key-file', type=Path)
+    parser.add_argument('--mode', choices=('combined', 'receiver', 'keeper', 'task-keeper'), default='combined',
+                        help='Trusted executor process duties only. Split modes require the same private store.')
+    for name in ('task-root', 'task-generation', 'task-root-identity', 'task-tenant', 'task-executor'):
+        parser.add_argument('--' + name)
+    parser.add_argument('--store-identity', help='Trusted device:inode of the shared private directory for split roles')
     parser.add_argument('--origin', required=True)
     parser.add_argument('--signing-key-id', default='active')
     # NX-037 stage service (deploy/stage/connection-budget.v1.json, webchat-delivery): one process, a small pool.
     parser.add_argument('--pool-max', type=int, default=2)
     args = parser.parse_args(argv)
+    if args.mode == 'task-keeper' and not all((args.task_root, args.task_root_identity, args.task_generation, args.task_tenant, args.task_executor)):
+        parser.error('task scope required')
+    if args.mode != 'combined' and not args.store_identity:
+        parser.error('split roles require the shared store identity')
+    if args.mode != 'keeper' and (args.certificate_file is None or args.tls_key_file is None):
+        parser.error('server certificate and key required')
     if not 1 <= args.pool_max <= 8:
         parser.error('pool size')
     return args
@@ -621,24 +656,43 @@ def main(argv=None):
     args = arguments(argv)
     server = store = recovery = None
     try:
-        config = DeliveryServerConfiguration(args.origin, args.certificate_file, args.tls_key_file, args.provider_credential_file)
         profile = HttpEffectProvider(EffectProviderConfiguration(args.origin, credential_file=str(args.provider_credential_file),
             ca_file=str(args.provider_ca_file))).profile_digest
         with open_backend(database_url=read_private_text(args.database_url_file, maximum=8192), artifact_root=args.artifact_root,
             signing_key_file=args.signing_key_file, signing_key_id=args.signing_key_id, pool_max_size=args.pool_max) as backend:
-            authority = DeliveryAuthorityPort(backend, args.service_credential_file, profile)
+            tasks = None
+            identity = None
+            if args.mode == 'task-keeper':
+                tasks = DeliveryTasks(args.task_root, tenant=args.task_tenant, executor=args.task_executor,
+                                      generation=args.task_generation, profile=profile, root_identity=args.task_root_identity)
+                identity = (args.task_tenant, args.task_executor)
+            authority = DeliveryAuthorityPort(backend, args.service_credential_file, profile, task_identity=identity)
             authority._port()  # Current actual executor + role before listening.
             store = JsonExportStore(args.delivery_root)
-            server = make_server(config, authority, store)
-            recovery = BoundedDeliveryRecovery(authority, store)
-            recovery.start()
-            # Signal handler does not call shutdown from serve_forever's thread.
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                signal.signal(sig, lambda unused_sig, unused_frame: threading.Thread(target=server.shutdown, daemon=True).start())
-            try: server.serve_forever(poll_interval=.2)
-            finally:
+            if args.store_identity is not None:
+                device, inode = store.identity
+                if args.store_identity != f'{device}:{inode}':
+                    raise DeliveryUnavailable()
+            if args.mode == 'keeper':
+                stopped = threading.Event()
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    signal.signal(sig, lambda *_: stopped.set())
+                recovery = BoundedDeliveryRecovery(authority, store, include_products=True)
+                recovery.start()
+                stopped.wait()
                 recovery.close()
-                server.server_close()  # Drain admitted handlers before Backend/PG/store close.
+            else:
+                config = DeliveryServerConfiguration(args.origin, args.certificate_file, args.tls_key_file, args.provider_credential_file)
+                server = make_server(config, authority, store, tasks=tasks)
+                if args.mode in ('combined', 'task-keeper'):
+                    recovery = BoundedDeliveryRecovery(authority, store, include_products=tasks is not None)
+                    recovery.start()
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    signal.signal(sig, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+                try: server.serve_forever(poll_interval=.2)
+                finally:
+                    if recovery is not None: recovery.close()
+                    server.server_close()
         return 0
     except Exception:
         print('{"error":"local_delivery_unavailable","product_ready":false}')
