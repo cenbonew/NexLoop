@@ -9,8 +9,18 @@ from nexloop_eios import task_launcher as launcher
 
 # Only the business child is substituted. Keep the supervisor's actual Popen
 # kwargs, stream inheritance, child exit, signal handling and reaping.
-CHILD = """
-import json,os,signal,socket,sys,time
+FD3_PROBE = """
+def fd3_object():
+    try:
+        info = os.fstat(3)
+    except OSError:
+        return None
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_rdev]
+"""
+
+CHILD = "import os\n" + FD3_PROBE + """
+early_fd3 = fd3_object()
+import json,signal,socket,sys,time
 from pathlib import Path
 root, mode, fd, scenario = sys.argv[1:]
 fd = int(fd)
@@ -19,7 +29,7 @@ for candidate in range(3, 256):
     try: os.fstat(candidate)
     except OSError: continue
     extra.append(candidate)
-Path(root,mode).write_text(json.dumps([os.getpid(),fd,extra]))
+Path(root,mode).write_text(json.dumps([os.getpid(),fd,extra,early_fd3,fd3_object()]))
 with socket.socket(fileno=fd) as channel:
     if scenario == 'interrupt' and mode == 'issue':
         os.kill(os.getppid(),signal.SIGTERM)
@@ -45,6 +55,7 @@ def test_one_shot_real_pipes(tmp_path, monkeypatch, capsys, scenario):
     calls = []
     ends = []
     children = []
+    parent_fd3 = {}
     def parent_closed():
         for fd, info in ends:
             try: current = os.fstat(fd)
@@ -64,6 +75,12 @@ def test_one_shot_real_pipes(tmp_path, monkeypatch, capsys, scenario):
             raise OSError('synthetic spawn failure')
         # The stdlib-only probe enumerates FDs after interpreter startup.
         # Skip site hooks so their process-local opens do not count as inherited.
+        try:
+            info = os.fstat(3)
+        except OSError:
+            parent_fd3[mode] = None
+        else:
+            parent_fd3[mode] = [info.st_dev, info.st_ino, info.st_mode, info.st_rdev]
         child = original([sys.executable,'-I','-S','-c',CHILD,str(tmp_path),mode,str(fd),scenario], **kwargs)
         children.append(child)
         if mode == 'issue':
@@ -85,5 +102,8 @@ def test_one_shot_real_pipes(tmp_path, monkeypatch, capsys, scenario):
     parent_closed()
     if scenario=='normal':
         for mode in calls:
-            _, own, inherited = json.loads((tmp_path/mode).read_text())
-            assert inherited == [own]
+            _, own, inherited, early_fd3, late_fd3 = json.loads((tmp_path/mode).read_text())
+            assert inherited == [own], (
+                f"{mode} fd3 parent={parent_fd3[mode]} before_imports={early_fd3} "
+                f"after_imports={late_fd3} observed={inherited} expected={[own]}"
+            )
