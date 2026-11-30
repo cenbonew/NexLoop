@@ -656,6 +656,12 @@ def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,c
         assert len(list(root.glob('*.task')))==1
         registered = (root/(intent+'.task')).stat()
         await_original_action_expiry(admin,intent)
+        # The outbox lease starts later in the claim transaction. Recovery needs both leases free.
+        deadline = time.monotonic() + 10
+        while admin.execute('select lease_until > clock_timestamp() from runtime.nexloop_effect_outbox where intent_id=%s',
+                            (intent,)).fetchone()[0]:
+            assert time.monotonic() < deadline, 'fixture original outbox lease did not expire'
+            time.sleep(.05)
         recovery = BoundedDeliveryRecovery(authority,f['store'],include_products=True)
         assert recovery.run_once()==int(cut in ('normal','lost_response'))
         finalized, = admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()
