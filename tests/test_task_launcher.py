@@ -12,10 +12,13 @@ from nexloop_eios import task_launcher as launcher
 # Only the business child is substituted. Keep the supervisor's actual Popen
 # kwargs, stream inheritance, child exit, signal handling and reaping.
 CHILD = """
-import os,signal,socket,sys,time
+import json,os,signal,socket,sys,time
+from pathlib import Path
 root, mode, fd, scenario = sys.argv[1:]
 fd = int(fd)
 with socket.socket(fileno=fd) as channel:
+    st = os.fstat(channel.fileno())
+    Path(root,mode).write_text(json.dumps([st.st_dev, st.st_ino]))
     if scenario == 'interrupt' and mode == 'issue':
         os.kill(os.getppid(),signal.SIGTERM)
         time.sleep(30)
@@ -115,3 +118,61 @@ def test_one_shot_real_pipes(tmp_path, monkeypatch, capsys, scenario, channel_pr
     assert all(child.poll() is not None for child in children)
     parent_closed()
     assert all(child.returncode not in (2, 3) for child in children)
+    if scenario == 'normal':
+        endpoints = [(info.st_dev, info.st_ino) for _, info in ends]
+        assert endpoints[0] != endpoints[1]
+        for mode, endpoint in zip(calls, endpoints, strict=True):
+            assert tuple(json.loads((tmp_path / mode).read_text())) == endpoint
+
+
+@pytest.mark.parametrize("mode", ["issue", "receive"])
+def test_start_executes_actual_consumer(mode, tmp_path, monkeypatch, channel_probe):
+    keys = launcher.ISSUER if mode == "issue" else launcher.RECEIVER
+    config = {key: str(tmp_path / key) for key in keys}
+    config["profile"] = "synthetic"
+    original = subprocess.Popen
+    channel, peer = socket.socketpair()
+    with channel, peer:
+        expected = [
+            sys.executable, "-I", "-B", "-c", launcher.BOOT,
+            str(Path(launcher.__file__).resolve().parents[1]), mode,
+            "--profile", "synthetic", "--channel-fd", str(channel.fileno()),
+        ]
+        for key in keys:
+            expected.extend(("--" + key, config[key]))
+
+        def transparent(args, **kwargs):
+            assert args == expected
+            return original([channel_probe, str(channel.fileno()), *args], **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", transparent)
+        with launcher._start(mode, config, channel) as proc:
+            output, _ = proc.communicate(timeout=10)
+            assert (proc.returncode, output) == (1, b"pending\n")
+
+
+def test_issue_receive_business_handoff(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from nexloop_eios import task_consumer
+    from nexloop_eios.delivery_tasks import TaskScope
+
+    profile = 'a' * 64
+    tasks = Mock(scope=TaskScope('tenant', 'real', 'executor', 'generation', profile))
+    auth = SimpleNamespace(tenant_id='tenant', subject_principal_id='executor')
+    ledger = Mock(_session=SimpleNamespace(authentication=auth, world='real'))
+    ledger.claim_effect.return_value = dict(stage='fresh', action='nexloop.service.request', intent_id='intent')
+    tasks.issue.return_value = ('s' * 43, dict(provider_payload_digest='digest', parameters={'value': 5}))
+    provider = Mock(profile_digest=profile)
+    provider.dispatch.return_value = SimpleNamespace(state='fulfilled')
+    factory = Mock(return_value=provider)
+    monkeypatch.setattr(task_consumer, 'HttpEffectProvider', factory)
+
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        assert task_consumer.issue_one(ledger, tasks, sender) == 'queued_for_receiver'
+        assert task_consumer.receive_one(receiver, 'https://127.0.0.1', tmp_path/'ca', profile) == 'observed_fulfilled'
+    assert factory.call_args.args[0].task_token == 's' * 43
+    provider.dispatch.assert_called_once_with(intent_id='intent', payload_digest='digest', parameters={'value': 5})
+    provider.query.assert_not_called()
