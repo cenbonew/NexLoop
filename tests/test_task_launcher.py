@@ -62,7 +62,9 @@ def test_one_shot_real_pipes(tmp_path, monkeypatch, capsys, scenario):
         ends.append((fd, os.fstat(fd)))
         if mode == 'issue' and scenario == 'spawn_error':
             raise OSError('synthetic spawn failure')
-        child = original([sys.executable,'-I','-c',CHILD,str(tmp_path),mode,str(fd),scenario], **kwargs)
+        # The stdlib-only probe enumerates FDs after interpreter startup.
+        # Skip site hooks so their process-local opens do not count as inherited.
+        child = original([sys.executable,'-I','-S','-c',CHILD,str(tmp_path),mode,str(fd),scenario], **kwargs)
         children.append(child)
         if mode == 'issue':
             poll = child.poll
