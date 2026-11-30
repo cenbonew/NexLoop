@@ -684,3 +684,90 @@ def test_dedicated_consumer_processes(delivery_plan,admin,tmp_path,monkeypatch,c
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_whole_launcher_restart_before_manifest(delivery_plan,admin,tmp_path,monkeypatch,record_property):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from nexloop_eios.delivery_tasks import DeliveryTasks
+
+    f = delivery_plan
+    intent = submit(f)['intent_id']
+    root = tmp_path/'registration'
+    root.mkdir(mode=0o700)
+    def identity(directory):
+        info = directory.stat()
+        return f'{info.st_dev}:{info.st_ino}'
+    tasks = DeliveryTasks(root,tenant=f['manifest']['tenant_id'],executor=f['executor_principal'],
+                          profile=f['provider'].profile_digest,generation='restart',root_identity=identity(root))
+    authority = DeliveryAuthorityPort(f['provider_backend'],f['credential_file'],tasks.scope.profile,
+                                      task_identity=(tasks.scope.tenant,tasks.scope.executor))
+    cfg = f['server_config']
+    server = make_server(cfg,authority,f['store'],tasks=tasks)
+    requests = []
+    handler = server.RequestHandlerClass
+    respond = handler._respond
+    def counted(self,status,value):
+        requests.append((self.command,self.path))
+        respond(self,status,value)
+    def interrupt(*args):
+        raise DeliveryUnavailable()
+    monkeypatch.setattr(handler,'_respond',counted)
+    monkeypatch.setattr(f['store'],'deliver',interrupt)
+    thread = threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.05})
+    thread.start()
+    try:
+        dsn = private(tmp_path,'issuer-dsn',make_conninfo(f['manifest_pg'],user='nexloop_action_worker'))
+        config = private(tmp_path,'config',json.dumps({
+            'tenant':tasks.scope.tenant,'executor':tasks.scope.executor,'profile':tasks.scope.profile,
+            'generation':tasks.scope.generation,'task-root':str(root),'task-root-identity':identity(root),
+            'database-url-file':str(dsn),'artifact-root':str(tmp_path/'artifacts'),
+            'signing-key-id':'explicit-configuration','signing-key-file':str(f['publication_paths']['backend_signing']),
+            'service-credential-file':str(f['credential_file']),'origin':cfg.origin,'ca-file':str(cfg.certificate_file)}))
+        tests = Path(__file__).resolve().parent
+        pids = set()
+        for turn in (1,2):
+            if turn == 2:
+                await_original_action_expiry(admin,intent)
+                # The second launcher must be eligible to claim the original outbox row.
+                deadline = time.monotonic() + 10
+                while admin.execute('select lease_until > clock_timestamp() from runtime.nexloop_effect_outbox where intent_id=%s',
+                                    (intent,)).fetchone()[0]:
+                    assert time.monotonic() < deadline, 'original outbox lease did not expire'
+                    time.sleep(.05)
+                assert BoundedDeliveryRecovery(authority,f['store'],include_products=True).run_once()==0
+            log = tmp_path/f'round-{turn}'
+            before = len(requests)
+            launch = subprocess.run([sys.executable,str(tests/'support/task_restart_observer.py'),str(log),
+                                     '--run-once','--config',str(config)],capture_output=True,text=True,timeout=75,
+                                    env={'PYTHONPATH':str(tests.parent/'packages/eios-core/src'),'PYTHONDONTWRITEBYTECODE':'1'})
+            assert (launch.returncode,launch.stdout,launch.stderr)==(1,'pending\n','')
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+            exits = [r for r in rows if r['event']=='child_exit']
+            assert [r['mode'] for r in exits]==['receive','issue']
+            assert all(type(r['code']) is int for r in exits)
+            parent, = [r for r in rows if r['event']=='launcher_exit']
+            current = {parent['pid'],*(r['child_pid'] for r in exits)}
+            assert len(current)==3 and pids.isdisjoint(current)
+            pids.update(current)
+            claim, = [r for r in rows if r['event']=='claim']
+            assert (claim['intent'],claim['stage'])==(intent,'fresh' if turn==1 else 'reconcile')
+            issues = [r['intent'] for r in rows if r['event']=='issued']
+            assert issues == ([intent] if turn==1 else [])
+            reads = [r['length'] for r in rows if r['event']=='recv']
+            assert reads and reads[-1]==0 and (sum(reads)>0)==(turn==1)
+            delta = requests[before:]
+            assert delta == ([('POST','/v1/effects'),('GET','/v1/effects/'+intent)] if turn==1 else [])
+            assert (root/(intent+'.sent')).is_file() and (root/(intent+'.task')).is_file()
+            assert not (f['root']/(intent+'.manifest.json')).exists() and not list(f['root'].glob('*.export.json'))
+            assert admin.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==(False,)
+            assert admin.execute('select count(*) from runtime.nexloop_effect_control_reservations where intent_id=%s',(intent,)).fetchone()==(1,)
+            assert admin.execute('select reserved_units from control.nexloop_effect_control_ledger where control_id=%s',(f['control'],)).fetchone()==(1,)
+            record_property(f'round_{turn}',json.dumps(dict(launcher=parent,children=exits,claim=claim['stage'],
+                            issued=len(issues),bytes=sum(reads),post=sum(m=='POST' for m,_ in delta),
+                            get=sum(m=='GET' for m,_ in delta),reserved_units=1,finalized=False,products=0)))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
