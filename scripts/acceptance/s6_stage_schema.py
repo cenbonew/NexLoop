@@ -439,9 +439,11 @@ def check_fixture_type(ports, inputs, r, *, publish=False):
     pid = ports.freeze_proposal(freeze_body(cid, 'add_object_type', n, copy.deepcopy(FIXTURE_CHANGE)))['proposal']['proposal_id']
     _gates_and_permit(ports, inputs, r, cid, pid, before)
     status, check = ports.owner_get(f'/api/v1/workbench/schema-proposals/{pid}/check')
+    actions = _response_field(check, 'successor_actions')
+    no_actions = status == 200 and type(actions) is int and actions == 0
     r.step('fixture_type_publishes_no_action', 'the next version carries 0 Actions',
-           {'status': status, 'successor_actions': check.get('successor_actions') if status == 200 else None}, status == 200 and check.get('successor_actions') == 0)
-    if publish:
+           {'status': status, 'successor_actions': actions if type(actions) is int else None}, no_actions)
+    if publish and no_actions:
         status, out = ports.owner_post(f'/api/v1/workbench/schema-proposals/{pid}/publish', {'rationale': 'NX-038 P5 synthetic fixture type'},
                                        'p5-fixture-type-' + pid.replace('-', '')[:24])
         published = ports.verify()
@@ -483,6 +485,15 @@ def check_r10(ports, inputs, r):
                v['allowed'] is False and v['change_class'] == 'major' and code in v['codes'])
 
 
+def _release_version(value):
+    # 0249 stores three nonnegative PostgreSQL integer components in canonical decimal form.
+    if isinstance(value, str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,9})(?:[.](?:0|[1-9][0-9]{0,9})){2}', value):
+        parts = tuple(map(int, value.split('.')))
+        if max(parts) <= 2147483647:
+            return parts
+    return None
+
+
 def check_r6(ports, inputs, r):
     sem = inputs.get('semantic') or {}
     if not sem.get('candidate_id') or not sem.get('items'):
@@ -500,11 +511,16 @@ def check_r6(ports, inputs, r):
     if not target:
         raise Blocked('no earlier release version to roll back to (the first release of the tenant)')
     status, back = ports.owner_post('/api/v1/workbench/actions/rollback_semantic_release', {'target_version': target, 'reason': 'S6-R6 回退（合成）'}, key + '-r')
-    report = (back or {}).get('report') or {} if isinstance(back, dict) else {}
+    report = _response_field(back, 'report')
+    changed = _response_field(report, 'claims_changed')
+    published = _release_version(_response_field(pub, 'version'))
+    rollback = _release_version(_response_field(back, 'version'))
     r.step('rollback_is_a_new_higher_version_and_changes_no_claim', 'a new version above the published one; claims_changed 0',
            {'status': status, 'version': back.get('version') if isinstance(back, dict) else None, 'rolled_back_to': back.get('rolled_back_to') if isinstance(back, dict) else None,
-            'claims_changed': report.get('claims_changed'), 'claim_count': report.get('claim_count')},
-           status == 200 and isinstance(back, dict) and back.get('version') not in (None, pub.get('version'), target) and report.get('claims_changed') == 0)
+            'claims_changed': changed if type(changed) is int else None, 'claim_count': _response_field(report, 'claim_count')},
+           status == 200 and published is not None and rollback is not None and rollback > published
+           and _release_version(target) is not None and back.get('rolled_back_to') == target and back.get('version') != target
+           and type(changed) is int and changed == 0)
     status, after = ports.owner_get('/api/v1/workbench/semantic-review')
     watch = (after or {}).get('watch') or {} if isinstance(after, dict) else {}
     r.step('the_watch_is_active', 'release watch active >= 1 (firing: local positive control)', {'status': status, 'active': watch.get('active'),

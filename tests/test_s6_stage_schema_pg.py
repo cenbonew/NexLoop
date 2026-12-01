@@ -494,3 +494,40 @@ def test_at024_owner_response_types(tmp_path, route, status, payload, expected):
         original = payload.get('compatibility', payload)['codes']
         assert 'synthetic unknown report marker' not in json.dumps(doc)
         assert step['observed']['codes'] == [code for code in original if code != 'synthetic unknown report marker']
+
+
+@pytest.mark.parametrize('count,expected', [(0, True), (False, False), (0.0, False), (1, False)])
+def test_fixture_successor_count_contract(tmp_path, monkeypatch, count, expected):
+    from unittest.mock import Mock
+    ports = Mock()
+    ports.propose.return_value = {'candidate': {'candidate_id': 'c'}}
+    ports.freeze_proposal.return_value = {'proposal': {'proposal_id': 'p'}}
+    ports.owner_get.return_value = (200, {'successor_actions': count})
+    template = tmp_path / 'template.json'
+    template.write_text('{"candidate": {}, "patch": {}}')
+    template.chmod(0o600)
+    monkeypatch.setattr(S, '_gates_and_permit', lambda *args: None)
+    inputs = {'fixture': {'type_name': 'S6SyntheticTest'}, 'candidate_template': str(template)}
+    ports.owner_post.return_value = (200, {'published': True, 'version_after': 1, 'successor_actions': []})
+    ports.verify.return_value = {}
+    code, doc = run(tmp_path, 'fixture-type', ports, inputs, '--publish')
+    assert ports.owner_post.call_count == int(expected)
+    assert steps(doc)['fixture_type_publishes_no_action']['passed'] is expected
+    assert (code == 0) is expected
+
+
+@pytest.mark.parametrize('changes,expected', [
+    ({}, True), ({'report': {'claims_changed': False}}, False), ({'report': {'claims_changed': 0.0}}, False),
+    ({'version': None}, False), ({'version': '0.1.8'}, False), ({'version': False}, False),
+    ({'rolled_back_to': None}, False), ({'rolled_back_to': '0.1.7'}, False),
+])
+def test_r6_rollback_response_contract(tmp_path, changes, expected):
+    from unittest.mock import Mock
+    ports = Mock()
+    back = {'version': '0.1.10', 'rolled_back_to': '0.1.0', 'report': {'claims_changed': 0}, **changes}
+    back = {key: value for key, value in back.items() if value is not None}
+    ports.owner_get.side_effect = [(200, {'current': '0.1.0'}), (200, {'watch': {'active': 1}})]
+    ports.owner_post.side_effect = [(200, {'version': '0.1.9'}), (200, back)]
+    code, doc = run(tmp_path, 'r6', ports, {'semantic': {'candidate_id': 'c', 'items': ['i']}})
+    assert steps(doc)['rollback_is_a_new_higher_version_and_changes_no_claim']['passed'] is expected
+    assert (code == 0) is expected
