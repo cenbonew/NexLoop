@@ -304,24 +304,55 @@ def resolve_follow(roles, lineage):
     return derived, refused
 
 
+def follow_version(version, derived):
+    """ADR-047 §2.1 (L6 W1): the effective roles version of followed roles, in the one thousand-wide slot of the roles manifest version N
+    (roles_version is at most 1000000, 0116/0387): N x 1000 + 100 + 10 x k + s, where s is the stage owner grants' manifest version
+    (ADR-045 merged roles arrive as N x 1000 + s, s 1..9) and k the number of derived (role, successor) pairs (0..89). Every offset is
+    below 1000, so a higher N is always higher; plain (N) and stage-only (N x 1000 + s) roles are always lower, so dropping the follow
+    declaration or the stage manifest, or a successor (k down - a deactivation, ADR-047 §2.3), is a version going back and refused (0287),
+    never a silent withdrawal. Outside those bounds: refused, nothing written."""
+    base, stage = (version // 1000, version % 1000) if version >= 1000 else (version, 0)
+    if not 0 <= stage <= 9:
+        raise WorkbenchRolesRejected('follow_latest_version: stage manifest version above 9')
+    if not 0 <= derived <= 89:
+        raise WorkbenchRolesRejected('follow_latest_version: more than 89 derived grants')
+    effective = base * 1000 + 100 + 10 * derived + stage
+    if effective > 1000000:
+        raise WorkbenchRolesRejected('follow_latest_version: roles version above 1000000')
+    return effective
+
+
 def with_follow(roles, lineage):
     """ADR-047 §2.1: the roles with each declared Action's followed successors added to every role that holds it. A refused successor
     refuses the whole run (follow_latest_refused), before anything is written. The role templates are published per roles version with
-    their sha256 (0335), so roles that follow get a version of their own that rises with what they follow: manifest_version x 1000 + the
-    number of derived (role, successor) pairs (at most 999); successors are only ever added, so it never goes back. Without a
-    declaration the roles are unchanged. Revocation covers every version: revoke_member empties the grant set of every Action of the
-    effective roles."""
+    their sha256 (0335), so roles that follow get a version of their own (follow_version). Without a declaration the roles are unchanged.
+    Revocation covers every version: revoke_member empties the grant set of every Action of the effective roles."""
     if not roles.get(FOLLOW):
         return roles
     derived, refused = resolve_follow(roles, lineage)
     if refused:
         raise WorkbenchRolesRejected('follow_latest_refused: ' + ', '.join(f"{r['successor']} ({r['reason']})" for r in refused))
-    if len(derived) > 999:
-        raise WorkbenchRolesRejected('follow_latest_version: more than 999 derived grants')
+    version = follow_version(roles['manifest_version'], len(derived))
     out = {role: list(actions) for role, actions in roles['roles'].items()}
     for role, rid in derived:
         out[role].append(rid)
-    return validate_roles({**roles, 'manifest_version': roles['manifest_version'] * 1000 + len(derived), 'roles': out})
+    return validate_roles({**roles, 'manifest_version': version, 'roles': out})
+
+
+def follow_preview(roles, lineage):
+    """Read-only (ADR-047 §2.1, L6 W3): what with_follow would do, refusals reported instead of raised. {manifest_version (as given),
+    effective_manifest_version (null when refused), added {role: [:N...]}, refused [{base, successor, reason}]}. Nothing is written."""
+    derived, refused = resolve_follow(roles, lineage) if roles.get(FOLLOW) else ([], [])
+    added = {role: [rid for r, rid in derived if r == role] for role in sorted(roles['roles'])}
+    effective = None
+    if roles.get(FOLLOW) and not refused:
+        try:
+            effective = follow_version(roles['manifest_version'], len(derived))
+        except WorkbenchRolesRejected as error:
+            refused = [{'base': None, 'successor': None, 'reason': str(error)}]
+    elif not roles.get(FOLLOW):
+        effective = roles['manifest_version']
+    return {'manifest_version': roles['manifest_version'], 'effective_manifest_version': effective, 'added': added, 'refused': refused}
 
 
 def followed(roles, database_url_file, tenant):
@@ -521,6 +552,8 @@ def main(argv=None, *, window=None):
     mode.add_argument('--compile-facts', action='store_true', help='print the authority_facts for the 0050 manifest')
     mode.add_argument('--apply-members', action='store_true')
     mode.add_argument('--apply', action='store_true', help='members, grant facts and the business application row (G-WORKBENCH-AUTH)')
+    mode.add_argument('--preview', action='store_true',
+                      help='ADR-047: read only - the followed successors each role would get, the effective roles version, refused successors')
     p.add_argument('--configurator-dsn-file', type=Path)
     p.add_argument('--bootstrap-dsn-file', type=Path)
     p.add_argument('--signing-key-file', type=Path)
@@ -541,6 +574,22 @@ def main(argv=None, *, window=None):
         if a.members is None:
             raise WorkbenchRolesRejected('members file required')
         members = load(a.members)
+        if a.preview:
+            if (a.configurator_dsn_file is None) == (a.bootstrap_dsn_file is None):
+                raise WorkbenchRolesRejected('preview needs one of --configurator-dsn-file / --bootstrap-dsn-file')
+            validate_members(members, roles)
+            from nexloop_eios import service_grants as SG
+            def show(dsn):
+                lineage = SG.action_lineage(dsn, members['tenant_id']) if roles.get(FOLLOW) else []
+                return follow_preview(roles, lineage)
+            if a.bootstrap_dsn_file is not None:
+                if window is None:
+                    raise WorkbenchRolesRejected('--bootstrap-dsn-file: use scripts/deploy/workbench_roles.py')
+                with window(a.bootstrap_dsn_file) as dsn:
+                    print(json.dumps(show(dsn), sort_keys=True))
+            else:
+                print(json.dumps(show(a.configurator_dsn_file), sort_keys=True))
+            return 0
         if a.revoke_member and not a.apply:
             raise WorkbenchRolesRejected('--revoke-member needs --apply')
         if a.compile_facts:

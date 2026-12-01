@@ -27,14 +27,14 @@ def test_a_human_publication_moves_the_declared_workbench_grant_to_the_successor
     roles = W.validate_roles({**roles, W.FOLLOW: sorted(roles[W.FOLLOW] + [EDIT1])})
     dsn = configurator(f)
     before = W.followed(roles, dsn, TENANT)
-    assert before['roles'] == roles['roles'] and before['manifest_version'] == roles['manifest_version'] * 1000
+    assert before['roles'] == roles['roles'] and before['manifest_version'] == W.follow_version(roles['manifest_version'], 0)
     publication = published(f)
     lineage = G.action_lineage(dsn, TENANT)
     assert next(r for r in lineage if r['resource_id'] == EDIT2)['schema_publication_id'] == publication
     after = W.followed(roles, dsn, TENANT)
     assert after['roles']['operator'] == roles['roles']['operator'] + [EDIT2]
     assert after['roles']['owner'] == roles['roles']['owner'] and after['roles']['reviewer'] == roles['roles']['reviewer']
-    assert after['manifest_version'] == roles['manifest_version'] * 1000 + 1 > before['manifest_version']
+    assert after['manifest_version'] == W.follow_version(roles['manifest_version'], 1) > before['manifest_version']
     # Undeclared: the same lineage moves nothing.
     plain = W.validate_roles({**roles, W.FOLLOW: [a for a in roles[W.FOLLOW] if a != EDIT1]})
     assert EDIT2 not in W.followed(plain, dsn, TENANT)['roles']['operator']

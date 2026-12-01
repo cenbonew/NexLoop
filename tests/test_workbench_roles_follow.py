@@ -36,10 +36,10 @@ def test_successors_join_every_role_holding_the_base_and_the_version_rises():
     assert GOAL2 in owner and GOAL3 in owner and owner[:len(ROLES['roles']['owner'])] == ROLES['roles']['owner']
     for role in ('operator', 'reviewer'):
         assert effective['roles'][role] == ROLES['roles'][role]
-    assert effective['manifest_version'] == ROLES['manifest_version'] * 1000 + 2
+    assert effective['manifest_version'] == ROLES['manifest_version'] * 1000 + 100 + 20
     assert W.with_follow(ROLES, chain((2, {})))['manifest_version'] < effective['manifest_version']  # more successors, never back
     # Nothing published yet: same grants, the follow version of its own.
-    assert W.with_follow(ROLES, [])['roles'] == ROLES['roles'] and W.with_follow(ROLES, [])['manifest_version'] == ROLES['manifest_version'] * 1000
+    assert W.with_follow(ROLES, [])['roles'] == ROLES['roles'] and W.with_follow(ROLES, [])['manifest_version'] == ROLES['manifest_version'] * 1000 + 100
 
 
 def goal_moves(d):
@@ -107,3 +107,27 @@ def test_grants_application_and_revocation_cover_every_followed_version():
     templates = W.role_templates(effective, 't')
     assert templates['owner']['roles_manifest_version'] == effective['manifest_version']
     assert GOAL2 in {r['key'][1] for r in templates['owner']['revoke_facts']}
+
+
+def test_the_preview_reports_what_apply_would_add_and_writes_nothing():
+    """L6 W3: the read-only preview - per role the followed successors, the effective version, refused successors (not raised)."""
+    out = W.follow_preview(ROLES, chain((2, {}), (3, {})))
+    assert out['added']['owner'] == [GOAL2, GOAL3] and out['added']['operator'] == [] and out['added']['reviewer'] == []
+    assert out['effective_manifest_version'] == W.with_follow(ROLES, chain((2, {}), (3, {})))['manifest_version'] and out['refused'] == []
+    bad = W.follow_preview(ROLES, chain((2, {'active': False})))
+    assert bad['effective_manifest_version'] is None and bad['refused'] == [{'base': GOAL1, 'successor': GOAL2, 'reason': 'successor_inactive'}]
+    plain = {k: v for k, v in copy.deepcopy(ROLES).items() if k != W.FOLLOW}
+    assert W.follow_preview(plain, chain((2, {}))) == {'manifest_version': plain['manifest_version'], 'effective_manifest_version': plain['manifest_version'],
+                                                       'added': {'operator': [], 'owner': [], 'reviewer': []}, 'refused': []}
+
+
+def test_the_follow_version_stays_in_the_manifest_slot_and_orders_every_way_back():
+    """L6 W1: N x 1000 + 100 + 10k + s, at most 1000000 (0116/0387): plain < stage-only < follow; stage on top rises; k down, the
+    declaration or the stage manifest dropped all go back; outside the bounds refused."""
+    n = ROLES['manifest_version']
+    v = W.follow_version
+    assert n < n * 1000 + 1 < v(n, 0) < v(n * 1000 + 1, 0) < v(n, 1) < v(n * 1000 + 1, 1) < v(n + 1, 0)
+    assert v(n * 1000 + 1, 2) == n * 1000 + 121 and v(999 * 1000 + 9, 89) == 999999
+    for args in ((n, 90), (n * 1000 + 10, 0), (1000 * 1000 + 1, 0)):
+        with pytest.raises(W.WorkbenchRolesRejected):
+            v(*args)

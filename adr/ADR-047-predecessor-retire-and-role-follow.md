@@ -12,7 +12,7 @@
   - 迁移：0430（D23 一对一替换）、0432（发布后继共存）、0446（A′）、0449（`effect_successor_admissible`）、0451（准入表）、0453（M2.1）。
   - 关联 ADR：ADR-046（A′ 过渡规则）。规则沿用 NX-068 N2，即 FOLLOWABLE 逐条声明。
   - 实现：`packages/eios-core/src/nexloop_eios/workbench_roles.py`（`WORKBENCH_FOLLOWABLE`、`resolve_follow`、`with_follow`、`followed`）；`deploy/authorization/workbench-roles.v1.json`（`follow_latest_version`）。
-  - 测试：`tests/test_workbench_roles_follow.py`、`tests/test_workbench_roles_follow_pg.py`。
+  - 测试：`tests/test_workbench_roles_follow.py`、`tests/test_workbench_roles_follow_pg.py`、`tests/test_workbench_roles_follow_stage_pg.py`。
 - **修订**：NX-040 设计 §5“发布不写授权、不写 active”保持不变。停用是发布之后的另一个受治理决定，见 §2.3。
 
 ## 1. 背景
@@ -44,8 +44,13 @@
   - 只移动 Consumer 的版本，否则判为 `successor_scope_other_type`。
 - **加入范围**：通过检查的后继加入**每一个持有 `:k` 的角色**。owner-only 的 Action 只在 owner 角色里，所以它的后继也只会进 owner。
 - **拒绝**：任何一步不满足，整次运行以 `follow_latest_refused` 拒绝，在写入任何东西之前退出。
-- **有效版本**：角色模板按角色清单版本带 sha256 发布（0335），同一版本内容不同会报 `manifest_conflict`。所以跟随后的角色使用自己的有效版本：`manifest_version × 1000 + 派生出的（角色，后继）对数`，对数上限 999。后继只会增加，有效版本因此只升不降。这与 R71 的 stage 合并（`× 1000 + stage 版本`）是同一种做法。
-  - 注意：一个部署一旦启用跟随，以后撤掉声明时要把 `manifest_version` 抬到上一个有效版本之上，否则会被 0287 以“不能回退”拒绝。
+- **有效版本**（L6 W1 修订）：角色模板按角色清单版本带 sha256 发布（0335），同一版本内容不同会报 `manifest_conflict`；`roles_version` 又被 0116/0387 限制在 1000000 以内。因此跟随后的角色使用单层编码 `follow_version`：
+  - **公式**：`N × 1000 + 100 + 10k + s`。N 是 `manifest_version`；s 是 ADR-045 stage 清单的版本（合并后的角色以 `N × 1000 + s` 进来，s 限 1–9）；k 是派生出的（角色，后继）对数（0–89）。超出范围就拒绝，不写任何东西。
+  - **为什么不叠乘**：最初的实现（63a1b5c0）是先 `N × 1000 + s`，再 `× 1000 + k`。这样 stage 上会得到 57001000 以上，超过 1000000，会被数据库约束拒绝。本修订把两者放进同一个千位槽，不再叠乘。
+  - **只升不降**：所有偏移都小于 1000，所以 N 增大一定更高。普通角色（N）和只合并了 stage 的角色（`N × 1000 + s`）一定低于任何跟随角色。stage 叠加在跟随之上时版本上升，k 增大时也上升。
+  - **失败关闭**：已经应用过跟随角色的库上，去掉跟随声明、去掉 stage 清单，或者某个后继被停用导致 k 变小，下一次 apply 都会被 0287 以“版本回退”拒绝，授权**不会**被静默撤回。需要撤回时，先把 `manifest_version` 抬高。测试见 `tests/test_workbench_roles_follow_stage_pg.py`。
+  - **容量**：k 最多 89。首批 6 条都在 owner 角色里，每次 Consumer 发布最多增加 6 对。接近上限时需要另立决定，例如提高 `roles_version` 的上限，这需要迁移。
+- **只读预览**（L6 W3）：`workbench_roles --preview` 经 configurator 读 lineage，打印每个角色将新增的 `:N`、有效版本和被拒的后继，不写任何东西。部署单（OPERATIONS §8a.11 第 3 步、run-assembly §2）要求每次 apply 之前先预览，由负责人确认后再 apply。
 - **撤销**：`revoke_member` 和 `apply_revocations` 用的是有效角色，所以撤销会清空所有版本的授权集合。
 - **不改的东西**：0432 的选择规则保留，作为跟随生效之前的兼容层。§2.1 不碰发布事务，也不停用任何定义。
 
@@ -64,6 +69,7 @@
   3. **没有进行中的引用（D3 (a)）**：没有未过期的 effect context、在途 intent 或已签发 Run 的 `allowed_resources` 引用 `:k`，否则拒绝，等它们过期。判定只针对 `:k`；其他版本的引用不影响 `:k` 的判定。
   4. **没有配置写死 `:k`（D4 (a)）**：写死版本的配置清单必须已改为按 stable_name 读取，或已出新版本清单。
 - **顺序**：从旧到新逐个停用。最新的 active 版本永远不能停用。
+- **停用会让工作台的有效版本回退**（L6 W2）：停用一个后继之后，工作台角色不再派生它，k 变小，§2.1 的有效版本随之回退，下一次 apply 会被拒绝。因此停用步骤必须同时提升角色清单的 `manifest_version`，并在同一次部署里先预览、再 apply。§2.3 实施时补测试：停用后不抬版本，apply 被拒；抬版本后 apply 成功，被停用版本的授权被撤销。
 - **执行与回退**：只改 `active`，已发布的定义保持不可变（0008）。每次写一条修订，记录谁、何时、哪次发布、判定摘要。回退由 reactivate 承担。
 - **已经存在的并存对**：不写批量修复迁移，因为迁移读不到授权的实时状态。用同一个步骤逐个处理，先跑 dry-run，列出可停用和被拒绝的项及原因。
 - **新增 Action 的影响**：
@@ -88,7 +94,7 @@
 
 ## 4. 影响
 
-- **§2.1 上线**：下一次工作台 apply 时，有效版本变为 `manifest_version × 1000 + n`；带 stage capabilities 的部署是 `(manifest_version × 1000 + stage 版本) × 1000 + n`。部署单要写明这一点，并说明撤掉声明时版本必须抬高。没有后继时 n = 0，授权内容不变。
+- **§2.1 上线**：下一次工作台 apply 之前先跑 `--preview`，由负责人确认。之后有效版本变为 `N × 1000 + 100 + 10k + s`（stage 上 s = 1）。没有后继时 k = 0，授权内容不变，只是版本上升。撤掉声明、去掉 stage 清单或停用后继时，必须先抬高 `manifest_version`。
 - **§2.3 的前置任务**：
   - 任务 B 余项：Role 签发补项、后端 effects 接受精确 resource、Python pack 构建函数出 v8、M2.3、B5、M3、M4；
   - NX-040 正式发布、回退、观察（R8/R10）；
