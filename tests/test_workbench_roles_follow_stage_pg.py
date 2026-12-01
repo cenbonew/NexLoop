@@ -70,3 +70,19 @@ def test_the_preview_command_reads_the_lineage_and_writes_nothing(workbench, tmp
     assert shown['refused'] == [] and shown['manifest_version'] == ROLES['manifest_version']
     assert shown['effective_manifest_version'] == W.follow_version(ROLES['manifest_version'], sum(len(v) for v in shown['added'].values()))
     assert w['admin'].execute('select count(*) from control.nexloop_workbench_configurations').fetchone()[0] == before
+
+
+def test_a_lower_stage_manifest_with_more_successors_is_refused_before_writing(workbench, tmp_path, monkeypatch):
+    """L6 W4 on PostgreSQL: applied k 1 with stage s 2; then s 1 with k 2 would be a higher version (121 > 112) - refused, nothing written."""
+    w = workbench
+    members = members_file((w['owner'], 'owner'))
+    tenant = members['tenant_id']
+    staged = W.with_stage_owner_actions(ROLES, STAGE, marker(tmp_path, 'stage'))
+    high = W.validate_roles({**staged, 'manifest_version': ROLES['manifest_version'] * 1000 + 2})
+    first = W.with_follow(high, lineage(2))
+    W.apply_members(first, members, database_url_file=w['configurator'])
+    lower = W.with_follow(staged, lineage(2, 3))
+    assert lower['manifest_version'] > first['manifest_version']
+    with pytest.raises(W.WorkbenchRolesRejected, match='stage_manifest_lowered'):
+        W.apply_members(lower, members, database_url_file=w['configurator'])
+    assert roles_version(w, tenant) == first['manifest_version']

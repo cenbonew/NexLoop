@@ -49,6 +49,7 @@
   - **为什么不叠乘**：最初的实现（63a1b5c0）是先 `N × 1000 + s`，再 `× 1000 + k`。这样 stage 上会得到 57001000 以上，超过 1000000，会被数据库约束拒绝。本修订把两者放进同一个千位槽，不再叠乘。
   - **只升不降**：所有偏移都小于 1000，所以 N 增大一定更高。普通角色（N）和只合并了 stage 的角色（`N × 1000 + s`）一定低于任何跟随角色。stage 叠加在跟随之上时版本上升，k 增大时也上升。
   - **失败关闭**：已经应用过跟随角色的库上，去掉跟随声明、去掉 stage 清单，或者某个后继被停用导致 k 变小，下一次 apply 都会被 0287 以“版本回退”拒绝，授权**不会**被静默撤回。需要撤回时，先把 `manifest_version` 抬高。测试见 `tests/test_workbench_roles_follow_stage_pg.py`。
+  - **stage 版本不许下降**（L6 W4）：编码里 k 在高位、s 在低位，所以 s 下降而 k 上升时（例如 k=1、s=9 得 119，变成 k=2、s=1 得 121），总版本仍然上升，0287 不会拒绝，stage 授权会被悄悄撤回。为此 `apply_members` 在写入之前，读取上一次发布的角色版本（`control.nexloop_workbench_template_revision`）。在同一个 N 内，如果 s 下降，就以 `stage_manifest_lowered` 拒绝，什么都不写；N 提高时重新计算。测试见 `tests/test_workbench_roles_follow.py` 和 `tests/test_workbench_roles_follow_stage_pg.py`。
   - **容量**：k 最多 89。首批 6 条都在 owner 角色里，每次 Consumer 发布最多增加 6 对。接近上限时需要另立决定，例如提高 `roles_version` 的上限，这需要迁移。
 - **只读预览**（L6 W3）：`workbench_roles --preview` 经 configurator 读 lineage，打印每个角色将新增的 `:N`、有效版本和被拒的后继，不写任何东西。部署单（OPERATIONS §8a.11 第 3 步、run-assembly §2）要求每次 apply 之前先预览，由负责人确认后再 apply。
 - **撤销**：`revoke_member` 和 `apply_revocations` 用的是有效角色，所以撤销会清空所有版本的授权集合。

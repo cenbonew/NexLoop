@@ -322,6 +322,24 @@ def follow_version(version, derived):
     return effective
 
 
+def stage_of(version):
+    """The stage manifest version s inside a roles version: 0 for plain N, s for stage-only N x 1000 + s, the last digit for followed
+    N x 1000 + 100 + 10k + s (follow_version)."""
+    if version < 1000:
+        return 0
+    offset = version % 1000
+    return offset % 10 if offset >= 100 else offset
+
+
+def assert_stage_not_lowered(previous, version):
+    """L6 W4: k sits above s in follow_version, so a lower stage manifest with more followed successors (k 1, s 9 = 119 -> k 2, s 1 = 121)
+    would still rise and withdraw stage grants silently. Within one roles manifest version N, the stage manifest version may never go
+    down; a higher N starts afresh (the stage grants are then re-declared by its own stage merge)."""
+    if previous and previous // 1000 == version // 1000 and version >= 1000 and stage_of(version) < stage_of(previous):
+        raise WorkbenchRolesRejected(f'stage_manifest_lowered: roles version {previous} -> {version} lowers the stage manifest version '
+                                     f'{stage_of(previous)} -> {stage_of(version)}; raise manifest_version to withdraw stage grants')
+
+
 def with_follow(roles, lineage):
     """ADR-047 §2.1: the roles with each declared Action's followed successors added to every role that holds it. A refused successor
     refuses the whole run (follow_latest_refused), before anything is written. The role templates are published per roles version with
@@ -408,6 +426,7 @@ def apply_members(roles, members, *, database_url_file, named_revocations=()):
     with db:
         with db.transaction():
             expected = db.execute('select control.nexloop_workbench_template_revision(%s)', (tenant,)).fetchone()[0]
+        assert_stage_not_lowered(expected, roles['manifest_version'])
         try:
             return _apply_members_locked(db, roles, members, roles_payload, members_payload, tenant, expected, named_revocations)
         except psycopg.errors.LockNotAvailable:

@@ -131,3 +131,18 @@ def test_the_follow_version_stays_in_the_manifest_slot_and_orders_every_way_back
     for args in ((n, 90), (n * 1000 + 10, 0), (1000 * 1000 + 1, 0)):
         with pytest.raises(W.WorkbenchRolesRejected):
             v(*args)
+
+
+def test_the_stage_manifest_version_never_goes_down_within_one_manifest_version():
+    """L6 W4: k above s would let k 1, s 9 (119) -> k 2, s 1 (121) rise while lowering the stage manifest; refused. A higher N, the same
+    or a higher s, and plain or stage-only predecessors pass."""
+    n = ROLES['manifest_version']
+    v = W.follow_version
+    assert [W.stage_of(x) for x in (n, n * 1000 + 3, v(n * 1000 + 9, 1), v(n, 4))] == [0, 3, 9, 0]
+    with pytest.raises(W.WorkbenchRolesRejected, match='stage_manifest_lowered'):
+        W.assert_stage_not_lowered(v(n * 1000 + 9, 1), v(n * 1000 + 1, 2))
+    with pytest.raises(W.WorkbenchRolesRejected, match='stage_manifest_lowered'):
+        W.assert_stage_not_lowered(n * 1000 + 5, v(n * 1000 + 2, 3))
+    for previous, version in ((v(n * 1000 + 9, 1), v((n + 1) * 1000 + 1, 0)), (v(n * 1000 + 1, 1), v(n * 1000 + 1, 2)),
+                              (n * 1000 + 1, v(n * 1000 + 2, 0)), (n, v(n, 0)), (0, v(n * 1000 + 1, 0))):
+        W.assert_stage_not_lowered(previous, version)
