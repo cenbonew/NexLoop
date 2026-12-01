@@ -214,6 +214,7 @@ docker run $COMMON $WINDOW "$BACKEND_IMAGE" /opt/release/scripts/deploy/workbenc
   --members /stage/workbench-members.json --apply --bootstrap-dsn-file /run/bootstrap-dsn --signing-key-file /stage/management/signing.key.hex --signing-key-id $KEY_ID
 ```
 
+- **先预览（ADR-047 §2.1）**：同一条命令把 `--apply` 换成 `--preview` 先跑一次。它只读，打印各角色将新增的后继 `:N`、有效版本和被拒的后继。由负责人确认后再 apply（见 OPERATIONS §8a.11 第 3 步）。
 - **入口**：`workbench_roles.main(window=…)`。执行顺序按 0140：先成员，再 grant 事实（0050），最后工作台的 0045 业务应用行。
 - **预期**：成功退出；再执行一次结果相同。
 - **核对**：

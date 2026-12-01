@@ -460,6 +460,8 @@ docker compose -p nexloop-app -f $NEXLOOP_ROOT/compose.app.yaml --env-file $NEXL
 
    带连接文件的 `--dry-run` 只把编译出的业务对象类型与 Action 目录和库中已发布的状态比较，什么都不写；不带连接文件时只输出编译计数（`compared: false`），不能代替预演。比较结果里有变化时，再去掉 `--dry-run` 正式发布；发布前后各记录一次计数。
 3. **角色清单升版本时应用工作台角色**：`deploy/authorization/workbench-roles.v1.json` 的 `manifest_version` 比 stage 上已应用的版本高时（例如发布 17 的 v13），用 `scripts/deploy/workbench_roles.py --roles deploy/authorization/workbench-roles.v1.json --members <私有成员文件> --apply --bootstrap-dsn-file <BOOTSTRAP_DSN_FILE> --signing-key-id <SIGNING_KEY_ID> --signing-key-file <SIGNING_KEY_FILE>` 应用。它在 configurator 登录窗口内先写成员，再写成员授权，窗口随后关闭。只发布 Action、不应用角色时，新 Action 没有任何人持有授权。
+   - **apply 之前先预览（ADR-047 §2.1，L6 W3）**：角色清单声明了 `follow_latest_version`，所以 apply 会把被跟随 Action 的已发布后继（`:N`）加进持有它的角色，并换成新的有效版本。每次 apply 之前，先用同一组参数把 `--apply` 换成 `--preview` 跑一次。它只读：经 configurator 读 lineage，打印每个角色将新增的 `:N`（`added`）、有效版本（`effective_manifest_version`）和被拒的后继（`refused`），不写任何东西。由负责人确认输出之后才执行 `--apply`。`refused` 不为空时 apply 会整次拒绝，先查原因。
+   - **有效版本只升不降**：有效版本是 `manifest_version × 1000 + 100 + 10k + s`（k 是派生数，s 是 stage 清单版本）。之后如果去掉跟随声明、去掉 stage 清单，或者某个后继被停用导致 k 变小，apply 都会以“版本回退”被拒绝，授权不会被静默撤回；这时要先把 `manifest_version` 抬高再 apply。
 4. **镜像与重建**：镜像只按已签名清单中的 digest 载入；重建时遵守 [§8a.10](#8a10-共用网络命名空间的服务一起重建1016-踩坑)。
 5. **租户配置随版本下发**（在新镜像运行之后）：告警规则或试运行配置升版本时（发布 18：告警规则 v5、试运行配置 v4），用 `real_tenant_init.py configure` 下发（[§9.2](#92-真实租户初始化scriptsnx037real_tenant_initpy)）。发布 18 起，`configure` 还包含候选合并配置这一步：先只读核对，缺失时才应用（幂等），并报告 `in_sync`、`applied` 或 `blocked`。
    - 合并配置要求租户当前生效的召回 profile 就是校准过的 embedding profile，所以要等新的召回索引服务运行过一次（§8a.12）。在此之前执行，会得到 `blocked`（`embedding_profile_mismatch`），什么都不写；等服务运行后重跑即可。
