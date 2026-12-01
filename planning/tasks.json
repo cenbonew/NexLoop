@@ -5577,9 +5577,16 @@
     "modules": [
       "M23"
     ],
-    "deliverable": "ADR：F3 schema 发布时停用被取代的前驱 Action（发布与授权跟随在同一治理决定内，修订 NX-040 设计 §5「发布不写授权」）以及 workbench roles 的 follow 支持；草稿见 docs/planning-drafts/nx040-predecessor-retire-adr-draft-20261109.md；负责人 2026-11-09 决定（3A）排在 NX-038/039/040 收尾之后，不进 R74 急修",
-    "status": "not_started",
-    "evidence": []
+    "deliverable": "ADR-047（负责人 2026-12-01 接受，D1–D6 按提案推荐）：workbench roles 的 follow 支持（§2.1，逐条白名单，只读 --preview 后再 apply）；F3 schema 发布之后经独立受治理步骤停用被取代的前驱 Action（D2(b)：发布事务不变，NX-040 设计 §5「发布不写授权」不改），停用前须提升 manifest_version、进行中 Run 绑定旧版本时拒绝停用（D3(a)）、写死版本的配置须先改按 stable_name（D4(a)）；§2.1 先实施，§2.3 停用仍排在 NX-038/039/040 收尾之后（D6(b) 修订 2026-11-09 的 3A）",
+    "status": "in_progress",
+    "evidence": [
+      {
+        "type": "commit",
+        "ref": "96b29223014225a01d93278cf62f5dc53ca30bec",
+        "summary": "批次 190：ADR-047 落库（负责人 2026-12-01 接受）与 §2.1 工作台角色跟随（63a1b5c0、acc26c35、e618a2ab），CI 683 9717/9717，merge 684 合入；§2.3 停用未实施。",
+        "recorded_at": "2026-12-01T23:34:08+08:00"
+      }
+    ]
   },
   {
     "id": "NX-067",

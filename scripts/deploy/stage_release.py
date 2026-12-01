@@ -21,6 +21,12 @@ Steps, in order (each runnable alone or as a range; each stops the run at the fi
   gate      gate_dir, then the doctor deploy gate: its JSON `checks` (name: bool, nested allowed); the failed names are recorded.
             A failure not listed in expected_gate_failures stops the run.
   promote   only when the latest gate of this release in the log failed on expected items alone (and ran); then promote (JSON ok).
+  register  the deployment registration (DEPLOY-REGISTRATION-DESIGN r2): the lane relay's identity readback (JSON ok with
+            tenant_id; it must equal vars.tenant_id - the configured value only compares), the live projection (JSON running,
+            claimants, run_profile_sha256), then archive.py register on the release host with the inputs on its stdin (JSON ok with
+            registration_id and registration_sha256, which this step's log line keeps: the second external anchor). The entry file
+            (`registration_entry`, private: lane name/queue, not_deployed, read_entry, readers) comes from the owner-approved entry
+            registration. A failure stops here; promote is not rolled back (the deployment then has no registration).
   post      post_deploy_check (JSON pass: true) and the log error statistics (JSON counts; any above the configured maximum stops).
 
 Every host, address, path, user, tenant id and command lives in the private configuration (deploy/examples/stage-release.example.json
@@ -43,7 +49,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-STEPS = ('build', 'sign', 'backup', 'precheck', 'migrate', 'publish', 'roles', 'rebuild', 'gate', 'promote', 'post')
+STEPS = ('build', 'sign', 'backup', 'precheck', 'migrate', 'publish', 'roles', 'rebuild', 'gate', 'promote', 'register', 'post')
 HOSTS = ('ci', 'app', 'data', 'local')
 # The commands each step needs from the configuration (`commands.<step>.<name>`), in the order they run.
 REQUIRED = {
@@ -57,6 +63,7 @@ REQUIRED = {
     'rebuild': ('load', 'loaded_digests', 'manifest_digests', 'env_backup', 'config_check', 'up'),
     'gate': ('gate_dir', 'doctor'),
     'promote': ('promote',),
+    'register': ('readback', 'running', 'register'),
     'post': ('post_deploy_check', 'log_errors'),
 }
 _SECRETISH = re.compile(r'(postgres(?:ql)?://\S+|(?:password|passwd|pwd|secret|token)\s*[=:]\s*\S+|\b(?:host|user|dbname|sslkey|sslcert)=\S+)', re.I)
@@ -134,10 +141,10 @@ class SshExecutor:
     def __init__(self, timeout=3600):
         self.timeout = timeout
 
-    def run(self, host, user, argv):
+    def run(self, host, user, argv, stdin=None):
         command = (['sudo', '-n', '-u', user, '--'] if user else []) + list(argv)
         full = ['ssh', '-o', 'BatchMode=yes', host, '--', shlex.join(command)] if host else command
-        done = subprocess.run(full, capture_output=True, text=True, timeout=self.timeout)
+        done = subprocess.run(full, capture_output=True, text=True, timeout=self.timeout, input=stdin)
         return done.returncode, done.stdout
 
 
@@ -246,6 +253,23 @@ class Runner:
         if self.dry_run:
             return None
         code, stdout = self.executor.run(host, user, argv)
+        item.update(exit=code, output_sha256=hashlib.sha256((stdout or '').encode()).hexdigest())
+        if code != 0:
+            raise Stop(f'{step}.{name} exited {code}')
+        return stdout or ''
+
+    def command_stdin(self, step, name, record, data):
+        """As command, with `data` on the command's stdin (never in argv or the log; the log keeps its sha256)."""
+        spec = self.config['commands'][step][name]
+        argv = self.expand(spec['argv'])
+        host = None if spec['host'] == 'local' else self.config['hosts'][spec['host']]['ssh']
+        user = self.config['users'][spec['user']] if spec.get('user') else None
+        item = {'name': name, 'host': spec['host'], 'user': spec.get('user'), 'argv': self.redact(argv),
+                'stdin_sha256': hashlib.sha256(data.encode()).hexdigest()}
+        record['commands'].append(item)
+        if self.dry_run:
+            return None
+        code, stdout = self.executor.run(host, user, argv, stdin=data)
         item.update(exit=code, output_sha256=hashlib.sha256((stdout or '').encode()).hexdigest())
         if code != 0:
             raise Stop(f'{step}.{name} exited {code}')
@@ -362,7 +386,54 @@ class Runner:
             if self.facts['gate_unexpected']:
                 raise Stop('promote: the latest gate had unexpected failures')
         r['facts'] = {'gate_failed': self.facts.get('gate_failed')}
-        self.ok_json('promote', 'promote', r)
+        out = self.ok_json('promote', 'promote', r)
+        if out is not None:  # the registration's effective_at: the moment promote answered ok, UTC seconds
+            r['carry'] = {'promoted_at': datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')}
+            self.facts.update(r['carry'])
+
+    def _promote_line_sha256(self):
+        """sha256 of this release's latest successful promote log line (deploy_log_record_sha256)."""
+        if not self.log_path.exists():
+            return None
+        found = None
+        for line in self.log_path.read_text().splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get('step') == 'promote' and entry.get('ok') and not entry.get('dry_run') and entry.get('sha') == self.facts['sha']:
+                found = hashlib.sha256(line.encode()).hexdigest()
+        return found
+
+    def step_register(self, r):
+        path = self.config.get('registration_entry')
+        if not path:
+            raise Refused('registration_entry: the owner-approved entry registration file')
+        entry = json.loads(read_private(path))
+        if not isinstance(entry, dict) or not isinstance(entry.get('lane'), dict):
+            raise Refused('registration_entry: {lane: {name, queue, not_deployed}, read_entry, readers}')
+        if not self.dry_run and not self.facts.get('promoted_at'):
+            raise Stop('register: no successful promote of this release in the log')
+        readback = self.ok_json('register', 'readback', r)
+        running = self.command('register', 'running', r)
+        if readback is None:
+            self.command_stdin('register', 'register', r, '{}')
+            return
+        expected = (self.config.get('vars') or {}).get('tenant_id')
+        if not expected or readback.get('tenant_id') != expected:
+            raise Stop('register: the server-side tenant readback differs from the configured tenant')
+        live = last_json(running)
+        if not isinstance(live, dict) or not all(k in live for k in ('running', 'claimants', 'run_profile_sha256')):
+            raise Stop('register: the live projection needs running, claimants and run_profile_sha256')
+        inputs = {'kind': 'deployment', 'release_id': self.facts.get('release_id'), 'effective_at': self.facts['promoted_at'],
+                  'lane': {**entry['lane'], 'claimants': live['claimants'], 'run_profile_sha256': live['run_profile_sha256']},
+                  'running': live['running'], 'readback': readback, 'expected_tenant_id': expected,
+                  'entry': {'read_entry': entry.get('read_entry'), 'readers': entry.get('readers')},
+                  'deploy_log_record_sha256': self._promote_line_sha256()}
+        out = last_json(self.command_stdin('register', 'register', r, json.dumps(inputs, sort_keys=True)))
+        if not isinstance(out, dict) or out.get('ok') is not True or not re.fullmatch(r'[0-9a-f]{64}', str(out.get('registration_sha256', ''))):
+            raise Stop('register: no JSON with ok: true and registration_sha256')
+        r['facts'] = {'registration': {'registration_id': out.get('registration_id'), 'registration_sha256': out['registration_sha256']}}
 
     def step_post(self, r):
         self.ok_json('post', 'post_deploy_check', r, key='pass')

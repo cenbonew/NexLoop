@@ -29,6 +29,7 @@
   },
   "log": "<LOCAL_LOG_PATH>.jsonl",
   "precheck_sql": "<AUDIT_PRECHECK_SQL_LIST>.json",
+  "registration_entry": "<OWNER_APPROVED_REGISTRATION_ENTRY>.json",
   "expected_gate_failures": ["<doctor check name expected to fail>"],
   "max_log_errors": 0,
   "definer_ok_pattern": "\\b0 problems\\b",
@@ -76,6 +77,11 @@
     },
     "promote": {
       "promote": {"host": "app", "user": "deploy", "argv": ["python3", "{app_checkout}/scripts/deploy/deploy.py", "promote", "--release-root", "{release_root}", "--release-id", "{release_id}", "--allowed-signers", "{allowed_signers}"]}
+    },
+    "register": {
+      "readback": {"host": "app", "user": "deploy", "argv": ["docker", "exec", "<LANE_RELAY_CONTAINER>", "python", "-m", "nexloop_eios.identity_readback", "--database-url-file", "<CONTAINER_DSN_FILE>", "--credential-file", "<CONTAINER_SERVICE_CREDENTIAL_FILE>", "--world", "real"]},
+      "running": {"host": "app", "user": "deploy", "argv": ["<command printing JSON {running: [{role, instance, image_id, manifest_digest}], claimants: [{role, instance, image_id}], run_profile_sha256}>"]},
+      "register": {"host": "ci", "user": "release", "argv": ["python3", "{release_tools}/scripts/release/archive.py", "register", "--root", "{release_root}", "--key", "{signing_key}", "--input", "-"]}
     },
     "post": {
       "post_deploy_check": {"host": "app", "user": "deploy", "argv": ["python3", "{app_checkout}/scripts/deploy/post_deploy_check.py", "--stage-env", "{stage_env}", "--database-url-file", "{readonly_dsn_file}"]},
