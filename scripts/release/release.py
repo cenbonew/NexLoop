@@ -215,28 +215,38 @@ def _ssh_keygen():
     return tool
 
 
-def sign(release_dir, key):
-    release_dir = Path(release_dir)
-    manifest = release_dir / 'manifest.json'
-    if (release_dir / 'manifest.json.sig').exists():
+def sign_file(path, key, *, namespace=NAMESPACE):
+    """ssh-keygen -Y sign <path> -> <path>.sig. The namespace keeps one kind of signed file from standing in for another (the
+    deployment registration signs under its own namespace, never the manifest's)."""
+    path = Path(path)
+    if Path(str(path) + '.sig').exists():
         raise InputError('already signed')
     try:
-        subprocess.run([_ssh_keygen(), '-Y', 'sign', '-n', NAMESPACE, '-f', str(key), str(manifest)], capture_output=True, check=True)
+        subprocess.run([_ssh_keygen(), '-Y', 'sign', '-n', namespace, '-f', str(key), str(path)], capture_output=True, check=True)
     except subprocess.CalledProcessError as error:
         raise InputError('signing failed') from error
-    return {'signed': True, 'signature_sha256': sha256_file(release_dir / 'manifest.json.sig')}
+    return sha256_file(Path(str(path) + '.sig'))
 
 
-def verify_signature(release_dir, allowed_signers):
-    release_dir = Path(release_dir)
-    signature = release_dir / 'manifest.json.sig'
+def verify_file(path, allowed_signers, *, namespace=NAMESPACE, what='manifest'):
+    path = Path(path)
+    signature = Path(str(path) + '.sig')
     if not signature.exists():
-        raise Refused('manifest is not signed')
-    with open(release_dir / 'manifest.json', 'rb') as data:
-        result = subprocess.run([_ssh_keygen(), '-Y', 'verify', '-f', str(allowed_signers), '-I', SIGNER_IDENTITY, '-n', NAMESPACE, '-s', str(signature)],
+        raise Refused(f'{what} is not signed')
+    with open(path, 'rb') as data:
+        result = subprocess.run([_ssh_keygen(), '-Y', 'verify', '-f', str(allowed_signers), '-I', SIGNER_IDENTITY, '-n', namespace, '-s', str(signature)],
                                 stdin=data, capture_output=True)
     if result.returncode != 0:
-        raise Refused('manifest signature invalid')
+        raise Refused(f'{what} signature invalid')
+
+
+def sign(release_dir, key, *, namespace=NAMESPACE):
+    release_dir = Path(release_dir)
+    return {'signed': True, 'signature_sha256': sign_file(release_dir / 'manifest.json', key, namespace=namespace)}
+
+
+def verify_signature(release_dir, allowed_signers, *, namespace=NAMESPACE):
+    verify_file(Path(release_dir) / 'manifest.json', allowed_signers, namespace=namespace)
 
 
 def verify(release_dir, *, allowed_signers, deploy_sha, deploy_images, deployed_elsewhere=()):

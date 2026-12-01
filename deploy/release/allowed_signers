@@ -1,1 +1,1 @@
-nexloop-release namespaces="nexloop-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPm5DEER2pTpi1LDSA1bzJsqQFVfzNUhUPVKTfh6dlYb
+nexloop-release namespaces="nexloop-release,nexloop-deploy-registration" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPm5DEER2pTpi1LDSA1bzJsqQFVfzNUhUPVKTfh6dlYb

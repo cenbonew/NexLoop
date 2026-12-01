@@ -7,7 +7,9 @@ Layout under <RELEASE_ROOT> (a parameter; never a path written in the repository
     releases/<release_id>/manifest.json, manifest.json.sig, images/<name>.tar, sbom/<name>.{spdx,findings}.json,
                           preflight/{preflight,licenses,source.spdx}.json
     index.json            one entry per sealed release, rebuilt from the directories (derived; safe to delete)
-    deployments.json      append-only deployment records written by the deploy tool (release_id, deployed_at, known_good)
+    deployments.json      append-only deployment records written by the deploy tool (release_id, deployed_at, known_good), and one
+                          anchor entry per deployment registration (registration_id, registration_sha256, kind, release_id; no deployed_at)
+    registrations/        append-only signed deployment registrations (registration.py; DEPLOY-REGISTRATION-DESIGN r2)
     current               symbolic link to releases/<release_id>: the release deployed now
     known_good            symbolic link to releases/<release_id>: the release that was current before it (the rollback target)
                           Both are switched only by promote (deploy.py promote, after the deploy gate passed), atomically.
@@ -17,6 +19,9 @@ Layout under <RELEASE_ROOT> (a parameter; never a path written in the repository
     archive.py index  --root R                                       rebuild and print the index
     archive.py record-deployment --root R --release-id ID [--known-good] [--at ISO]
     archive.py prune  --root R [--apply] [--now ISO]                 image archives outside retention (dry run by default)
+    archive.py register --root R --key K --input -|F                 write one deployment registration (+ its deployments.json anchor)
+    archive.py check-registration --root R --allowed-signers F [--deploy-log F] [--current F --tenant T --lane L --at UTC]
+    archive.py show-registration --root R --tenant T --lane L --at UTC --reader NAME   the restricted entry's projection
 
 Each command prints one JSON object. Exit codes: 0 ok, 1 refused, 2 input or environment error, 3 a required tool is missing.
 """
@@ -31,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import registration  # noqa: E402
 import release  # noqa: E402
 
 RETENTION = ROOT / 'deploy/release/retention.v1.json'
@@ -123,9 +129,19 @@ def check(root, release_id, allowed_signers):
             'preflight': manifest['preflight']['category']}
 
 
-def _deployments(root):
+def _deployments(root, *, anchors=False):
+    """The deployment records; the registration anchor entries (no deployed_at) only with anchors=True."""
     path = Path(root) / 'deployments.json'
-    return json.loads(path.read_text()) if path.is_file() else []
+    records = json.loads(path.read_text()) if path.is_file() else []
+    return records if anchors else [r for r in records if 'deployed_at' in r]
+
+
+def record_registration_anchor(root, anchor):
+    """D2 anchor 1: append the registration's id and sha256 to deployments.json (append-only; earlier entries unchanged)."""
+    records = _deployments(root, anchors=True)
+    records.append({k: anchor[k] for k in ('registration_id', 'registration_sha256', 'kind', 'release_id')})
+    _write_atomic(Path(root) / 'deployments.json', records)
+    return records[-1]
 
 
 def rebuild_index(root):
@@ -222,7 +238,7 @@ def record_deployment(root, release_id, *, known_good=False, at=None):
     directory = _release_dir(root, release_id)
     if not _is_sealed(directory):
         raise release.Refused('only a sealed release can be recorded as deployed')
-    records = _deployments(root)
+    records = _deployments(root, anchors=True)
     at = at or datetime.now(UTC)
     records.append({'release_id': release_id, 'deployed_at': at.isoformat().replace('+00:00', 'Z'), 'known_good': bool(known_good)})
     _write_atomic(Path(root) / 'deployments.json', records)
@@ -283,9 +299,22 @@ def prune(root, *, apply=False, now=None, policy=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('seal', 'check', 'index', 'record-deployment', 'prune'):
+    for name in ('seal', 'check', 'index', 'record-deployment', 'prune', 'register', 'check-registration', 'show-registration'):
         p = sub.add_parser(name)
         p.add_argument('--root', required=True, type=Path)
+        if name == 'register':
+            p.add_argument('--key', required=True, type=Path)
+            p.add_argument('--input', required=True, help="the register inputs: '-' for stdin (stage_release) or a private 0600 file")
+        if name == 'check-registration':
+            p.add_argument('--allowed-signers', required=True, type=Path)
+            p.add_argument('--deploy-log', type=Path)
+            p.add_argument('--current', type=Path, help='the live projection (claimants, running, run_profile_sha256) as JSON')
+        if name in ('check-registration', 'show-registration'):
+            p.add_argument('--tenant')
+            p.add_argument('--lane')
+            p.add_argument('--at')
+        if name == 'show-registration':
+            p.add_argument('--reader', required=True)
         if name in ('seal', 'check', 'record-deployment'):
             p.add_argument('--release-id', required=True)
         if name in ('seal', 'check'):
@@ -304,6 +333,28 @@ def main(argv=None):
             result = check(args.root, args.release_id, args.allowed_signers)
         elif args.command == 'index':
             result = rebuild_index(args.root)
+        elif args.command == 'register':
+            if args.input == '-':
+                text = sys.stdin.read(1048576)
+            else:
+                info = os.lstat(args.input)
+                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+                    raise release.InputError('--input: a regular 0600 file')
+                text = Path(args.input).read_text()
+            result = registration.register(args.root, json.loads(text), args.key,
+                                           record_anchor=lambda a: record_registration_anchor(args.root, a))
+        elif args.command == 'check-registration':
+            lines = args.deploy_log.read_text().splitlines() if args.deploy_log else None
+            current_view = json.loads(args.current.read_text()) if args.current else None
+            result = registration.check(args.root, args.allowed_signers, deployments=_deployments(args.root, anchors=True), log_lines=lines,
+                                        current=current_view, tenant=args.tenant, lane=args.lane, at=args.at)
+            if result['problems']:
+                print(json.dumps({'ok': False, **result}, sort_keys=True))
+                return 1
+        elif args.command == 'show-registration':
+            if not (args.tenant and args.lane and args.at):
+                raise release.InputError('--tenant, --lane and --at')
+            result = registration.show(args.root, tenant=args.tenant, lane=args.lane, at=args.at, reader=args.reader)
         elif args.command == 'record-deployment':
             at = datetime.fromisoformat(args.at.replace('Z', '+00:00')) if args.at else None
             result = record_deployment(args.root, args.release_id, known_good=args.known_good, at=at)

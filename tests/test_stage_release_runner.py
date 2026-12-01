@@ -32,7 +32,7 @@ def config(tmp_path, **over):
          'hosts': {'ci': {'ssh': PRIVATE['ci']}, 'app': {'ssh': PRIVATE['app']}, 'data': {'ssh': PRIVATE['data']}},
          'users': {'ci': PRIVATE['user_ci'], 'release': PRIVATE['user_rel'], 'deploy': PRIVATE['user_dep']},
          'vars': {'root': PRIVATE['root'], 'tenant_id': PRIVATE['tenant']},
-         'log': str(tmp_path / 'run.jsonl'), 'precheck_sql': str(tmp_path / 'precheck.json'),
+         'log': str(tmp_path / 'run.jsonl'), 'precheck_sql': str(tmp_path / 'precheck.json'), 'registration_entry': str(tmp_path / 'entry.json'),
          'expected_gate_failures': ['backup_status'], 'max_log_errors': 0,
          'commands': {
              'build': {'ci_result_sha256': cmd('ci', 'digest-ci', '{root}/ci/{sha}', user='ci'), 'build': cmd('ci', 'release-build', '{sha}', user='ci')},
@@ -49,11 +49,14 @@ def config(tmp_path, **over):
                          'config_check': cmd('app', 'config-q'), 'up': cmd('app', 'up-d')},
              'gate': {'gate_dir': {'host': 'app', 'argv': ['sudo', '-n', 'gate-dir', '{root}/gate']}, 'doctor': cmd('app', 'doctor')},
              'promote': {'promote': cmd('app', 'promote', '{release_id}')},
+             'register': {'readback': cmd('app', 'readback'), 'running': cmd('app', 'running'), 'register': cmd('ci', 'register', user='release')},
              'post': {'post_deploy_check': cmd('app', 'post-check'), 'log_errors': cmd('app', 'log-errors')}}}
     c.update(over)
     (tmp_path / 'precheck.json').write_text(json.dumps([{'name': 'trigger_count', 'sql': 'select count(*) from pg_trigger', 'expect': '7'},
                                                         {'name': 'versions', 'sql': 'select max(version) from control.schema_migrations'}]))
     (tmp_path / 'precheck.json').chmod(0o600)
+    (tmp_path / 'entry.json').write_text(json.dumps(ENTRY))
+    (tmp_path / 'entry.json').chmod(0o600)
     path = tmp_path / 'stage-release.json'
     path.write_text(json.dumps(c))
     path.chmod(0o600)
@@ -70,8 +73,18 @@ OK = {
     'loaded-digests': '{"backend": "sha256:1", "gateway": "sha256:2"}', 'manifest-digests': '{"backend": "sha256:1", "gateway": "sha256:2"}',
     'env-backup': '', 'config-q': '', 'up-d': '',
     'doctor': json.dumps({'checks': {'release_verified': True, 'backup_status': False, 'observability': {'alerts': True}}}),
-    'promote': '{"ok": true}', 'post-check': '{"pass": true, "failed": []}', 'log-errors': '{"backend": 0, "gateway": 0}',
+    'promote': '{"ok": true}',
+    'readback': json.dumps({'ok': True, 'tenant_id': PRIVATE['tenant'], 'subject_principal_id': 'relay-principal', 'world': 'real', 'read_at': '2026-12-01T00:00:00Z'}),
+    'running': json.dumps({'running': [], 'claimants': [], 'run_profile_sha256': 'c' * 64}),
+    'register': json.dumps({'ok': True, 'registration_id': 'stage-20261021-1:lane-a:1', 'registration_sha256': 'd' * 64}),
+    'post-check': '{"pass": true, "failed": []}', 'log-errors': '{"backend": 0, "gateway": 0}',
 }
+
+
+ENTRY = {'lane': {'name': 'lane-a', 'queue': 'queue-a', 'not_deployed': ['keeper']},
+         'read_entry': {'name': 'show-registration', 'kind': 'registration_projection', 'reads': 'deployment_registration_only',
+                        'role': 'reader-a', 'fields': ['tenant', 'lane', 'release', 'effective_at', 'registration_id']},
+         'readers': [{'reader': 'reader-a', 'tenant_id': PRIVATE['tenant'], 'fields': ['lane', 'release', 'effective_at', 'registration_id']}]}
 
 
 class Fake:
@@ -80,8 +93,9 @@ class Fake:
     def __init__(self, **answers):
         self.calls, self.answers = [], {**OK, **answers}
 
-    def run(self, host, user, argv):
+    def run(self, host, user, argv, stdin=None):
         self.calls.append((host, user, list(argv)))
+        self.stdin = getattr(self, 'stdin', []) + ([stdin] if stdin is not None else [])
         word = argv[2] if argv[:2] == ['sudo', '-n'] and argv[2] != 'systemctl' else argv[0]
         answer = self.answers[word if word in self.answers else 'sudo']
         if isinstance(answer, tuple):
