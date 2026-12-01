@@ -280,8 +280,12 @@ def decide(ports, config, r, prior=None):
         raise Blocked('no inbound real event copied into the shadow world (it needs real inbound traffic while on)')
     batch = batch_sha(keys_doc['keys'])
     outs = [ports.decide(state['shadow_world'], k, state['strategies']['candidate'], d.get('kind') or 'reply') for k in keys_doc['keys']]
+    flags = [o.get('sent') if isinstance(o, dict) else None for o in outs]
+    unsent = sum(flag is False for flag in flags)
+    sent = sum(flags) if all(type(flag) is bool for flag in flags) else None
     r.step('shadow_decisions_recorded', 'recorded only, never sent (D7)',
-           {'decisions': len(outs), 'sent': sum(1 for o in outs if o.get('sent'))}, bool(outs) and not any(o.get('sent') for o in outs), batch_sha=batch)
+           {'decisions': len(outs), 'sent': sent}, bool(outs) and unsent == len(outs),
+           batch_sha=batch, explicit_unsent=unsent)
 
 
 def probe_after(ports, config, r, prior):
@@ -683,6 +687,7 @@ class ShadowResult(Result):
                 return positive(obs.get('copied'))
             if name == 'shadow_decisions_recorded':
                 return (positive(obs.get('decisions')) and type(obs.get('sent')) is int and obs['sent'] == 0
+                        and positive(evidence.get('explicit_unsent')) and evidence['explicit_unsent'] == obs['decisions']
                         and self.expected_count in (None, obs['decisions']))
             return (obs.get('decisions') == 'some' and obs.get('matches_decide') is True
                     and obs.get('stand_in_only') is True and positive(evidence.get('landed'))
