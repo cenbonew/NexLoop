@@ -240,13 +240,14 @@ def verify_file(path, allowed_signers, *, namespace=NAMESPACE, what='manifest'):
         raise Refused(f'{what} signature invalid')
 
 
-def sign(release_dir, key, *, namespace=NAMESPACE):
+def sign(release_dir, key):
+    """The manifest is signed under the release namespace only (never another kind of signed file's)."""
     release_dir = Path(release_dir)
-    return {'signed': True, 'signature_sha256': sign_file(release_dir / 'manifest.json', key, namespace=namespace)}
+    return {'signed': True, 'signature_sha256': sign_file(release_dir / 'manifest.json', key, namespace=NAMESPACE)}
 
 
-def verify_signature(release_dir, allowed_signers, *, namespace=NAMESPACE):
-    verify_file(Path(release_dir) / 'manifest.json', allowed_signers, namespace=namespace)
+def verify_signature(release_dir, allowed_signers):
+    verify_file(Path(release_dir) / 'manifest.json', allowed_signers, namespace=NAMESPACE)
 
 
 def verify(release_dir, *, allowed_signers, deploy_sha, deploy_images, deployed_elsewhere=()):

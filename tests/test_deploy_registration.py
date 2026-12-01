@@ -178,6 +178,23 @@ def test_a_registration_signed_under_the_manifest_namespace_does_not_verify(arc)
         release.verify_file(arc['root'] / 'releases' / arc['rid'] / 'manifest.json', arc['allowed'], namespace=G.NAMESPACE)
 
 
+def test_a_signature_of_one_namespace_never_stands_in_for_the_other(arc):
+    # A registration-namespace signature presented as the manifest signature is refused...
+    d = arc['tmp'] / 'fake-release'
+    d.mkdir()
+    (d / 'manifest.json').write_text('{"release_id": "x"}')
+    release.sign_file(d / 'manifest.json', arc['key'], namespace=G.NAMESPACE)
+    with pytest.raises(release.Refused, match='manifest signature invalid'):
+        release.verify_signature(d, arc['allowed'])
+    # ...and a manifest (release-namespace) signature presented as a registration signature is refused too.
+    e = arc['tmp'] / 'fake-registration.json'
+    e.write_text('{}')
+    release.sign_file(e, arc['key'], namespace=release.NAMESPACE)
+    with pytest.raises(release.Refused, match='registration signature invalid'):
+        release.verify_file(e, arc['allowed'], namespace=G.NAMESPACE, what='registration')
+    assert 'namespace' not in release.sign.__code__.co_varnames and 'namespace' not in release.verify_signature.__code__.co_varnames
+
+
 @pytest.mark.parametrize('value', ['10.1.2.3', 'app.nexloop.lan', 'postgresql://x', 'password=hunter2xx', 'deploy@relay-box', 'host=db1'])
 def test_an_address_host_user_credential_or_dsn_is_refused(arc, value):
     doc = inputs(arc['rid'])
