@@ -133,6 +133,14 @@
       "eios:action:ontology.schema.review:1"
     ]
   },
+  "follow_latest_version": [
+    "eios:action:Budget.set:1",
+    "eios:action:Contact.release:1",
+    "eios:action:Control.set:1",
+    "eios:action:Goal.propose:1",
+    "eios:action:Goal.publish:1",
+    "eios:action:Metric.approve:1"
+  ],
   "read_types": {
     "operator": [],
     "owner": [

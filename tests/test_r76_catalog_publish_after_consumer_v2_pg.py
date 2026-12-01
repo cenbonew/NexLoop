@@ -2,7 +2,7 @@
 published without the ten Actions of batches 152b-160 (NX-062 M2b/M4a/M5c, NX-067), then the owner's real F3 publication of Consumer v2
 (not in the repository manifests, which declare Consumer v1 only) and register deriving the :2 grants. The real publish command's dry
 run plans exactly the ten Actions with no conflict and no Consumer type change; the real publish adds them and leaves the Consumer v2
-publication, its successor Actions and the derived :2 grants as they were; after workbench_roles --apply the owner reaches each of the
+publication, its successor Actions and the derived :2 grants as they were; after workbench_roles --apply (ADR-047 §2.1: also the owner's grants on the followed Actions' :2) the owner reaches each of the
 ten Actions (action_for: published and granted, not 404) and executes every one of them at :1 although they bind Consumer:1 and every
 Consumer is at v2 (L6 C1: their handlers never touch a Consumer object). Synthetic data."""
 import json
@@ -14,6 +14,7 @@ import pytest
 
 from test_stage_secrets import S  # noqa: F401  (puts scripts/deploy on sys.path)
 import assembly_dryrun_fixture as A  # noqa: E402
+from nexloop_eios import workbench_roles as W
 from test_assembly_dryrun_pg import TENANT, assemble, owner_workbench, stage, tree  # noqa: F401
 from test_consumer_v2_stage_path_pg import owner_publishes_consumer_v2, register
 from test_machine_reads_pg import commitment, put
@@ -141,4 +142,12 @@ def test_publish_after_the_owners_consumer_v2_adds_only_the_ten_actions(stage_be
     assert admin.execute('select count(*) from authz.nexloop_machine_clients where tenant_id=%s', (TENANT,)).fetchone() == (1,)
     assert admin.execute('select count(*) from runtime.nexloop_object_notes where tenant_id=%s and object_id=%s', (TENANT, target)).fetchone() == (1,)
     assert admin.execute("select schema_version from ontology.objects where tenant_id=%s and object_id=%s", (TENANT, consumer)).fetchone() == (2,)
-    assert consumer_state(admin) == after
+    final = consumer_state(admin)
+    assert {k: v for k, v in final.items() if k != 'grants'} == {k: v for k, v in after.items() if k != 'grants'}
+    # ADR-047 §2.1: the workbench apply adds only the owner's grants on the followed Actions' :2 successors; every earlier :2 grant stays.
+    added = [row for row in final['grants'] if row not in after['grants']]
+    assert all(row in final['grants'] for row in after['grants'])
+    followed = {r.rsplit(':', 1)[0] + ':2' for r in W.WORKBENCH_FOLLOWABLE}
+    assert added and {key[1] for key, _ in added} <= followed
+    owners = {m['principal_id'] for m in json.loads((st.root / 'workbench-members.json').read_text())['members'] if m['role'] == 'owner'}
+    assert {key[0] for key, _ in added} <= owners

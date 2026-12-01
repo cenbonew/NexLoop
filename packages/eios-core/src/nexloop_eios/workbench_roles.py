@@ -43,6 +43,17 @@ class WorkbenchRolesRejected(ValueError):
     pass
 
 
+# ADR-047 §2.1 (owner 2026-12-01, D1 (b)): the workbench Actions whose role grants may follow a later version, one by one, with the same
+# re-binding rule as service-grants (service_grants._rebinding_reason: a governed human publication with an unchanged permission digest,
+# everything but object type versions equal) and the NX-068 N2 discipline (a closed list; deploy/authorization/workbench-roles declares
+# exactly this set, tests assert both equal). Each is bound to Consumer only (system_catalog.ACTIONS), and a successor may move only
+# Consumer's version (successor_scope_other_type otherwise). Widening the list is a manifest and code change, reviewed like any grant.
+WORKBENCH_FOLLOWABLE = frozenset({'eios:action:Budget.set:1', 'eios:action:Contact.release:1', 'eios:action:Control.set:1',
+                                  'eios:action:Goal.propose:1', 'eios:action:Goal.publish:1', 'eios:action:Metric.approve:1'})
+FOLLOW = 'follow_latest_version'
+FOLLOW_TYPE = 'Consumer'
+
+
 def validate_roles(value):
     if (type(value) is not dict or value.get('schema_version') != ROLES_SCHEMA or type(value.get('manifest_version')) is not int
             or value['manifest_version'] < 1 or type(value.get('roles')) is not dict or tuple(sorted(value['roles'])) != ROLE_NAMES):
@@ -130,6 +141,13 @@ def validate_roles(value):
                 type(names) is not list or len(names) > 64 or names != sorted(set(names))
                 or any(type(n) is not str or not _TYPE.fullmatch(n) for n in names) for names in listed.values()):
             raise WorkbenchRolesRejected('read_types')
+    # ADR-047 §2.1 (D1 (b)): the Actions whose grants follow a later version, declared one by one; each one in WORKBENCH_FOLLOWABLE and in
+    # at least one role. Absent: nothing follows.
+    if FOLLOW in value:
+        declared = value[FOLLOW]
+        if (type(declared) is not list or declared != sorted(set(declared)) or any(type(a) is not str or a not in WORKBENCH_FOLLOWABLE for a in declared)
+                or any(not any(a in actions for actions in value['roles'].values()) for a in declared)):
+            raise WorkbenchRolesRejected(FOLLOW)
     return value
 
 
@@ -257,6 +275,67 @@ def configuration_payloads(roles, members):
                    'members': [{'principal_id': m['principal_id'], 'role': m['role']} for m in members['members']]}
 
 
+def resolve_follow(roles, lineage):
+    """Pure (ADR-047 §2.1): (derived, refused) for the declared Actions. derived: [(role, successor resource)] for every successor :N of a
+    declared :k in a role holding :k, walking :k+1, :k+2, ... while each step is a pure re-binding that moves only Consumer's version;
+    refused: [{base, successor, reason}] at the first step that is not. lineage: control.nexloop_service_grant_action_lineage rows."""
+    from nexloop_eios import service_grants as SG
+    versions = {(row['stable_name'], row['version']): row for row in lineage if row['world'] == 'real'}
+    derived, refused = [], []
+    for base in roles.get(FOLLOW, []):
+        name, version = SG._ACTION.fullmatch(base).groups()
+        version = int(version)
+        pred = versions.get((name, version))
+        if pred is None:
+            continue  # not published in this tenant yet: nothing to follow
+        successors = []
+        while (name, version + 1) in versions:
+            succ = versions[(name, version + 1)]
+            reason = SG._rebinding_reason(pred, succ) or (
+                'successor_scope_other_type' if any(d['type'] != FOLLOW_TYPE for d in SG.scope_diff(pred, succ)) else None)
+            if reason:
+                refused.append({'base': base, 'successor': succ['resource_id'], 'reason': reason})
+                break
+            successors.append(succ['resource_id'])
+            pred, version = succ, version + 1
+        for role in sorted(roles['roles']):
+            if base in roles['roles'][role]:
+                derived += [(role, rid) for rid in successors if rid not in roles['roles'][role]]
+    return derived, refused
+
+
+def with_follow(roles, lineage):
+    """ADR-047 §2.1: the roles with each declared Action's followed successors added to every role that holds it. A refused successor
+    refuses the whole run (follow_latest_refused), before anything is written. The role templates are published per roles version with
+    their sha256 (0335), so roles that follow get a version of their own that rises with what they follow: manifest_version x 1000 + the
+    number of derived (role, successor) pairs (at most 999); successors are only ever added, so it never goes back. Without a
+    declaration the roles are unchanged. Revocation covers every version: revoke_member empties the grant set of every Action of the
+    effective roles."""
+    if not roles.get(FOLLOW):
+        return roles
+    derived, refused = resolve_follow(roles, lineage)
+    if refused:
+        raise WorkbenchRolesRejected('follow_latest_refused: ' + ', '.join(f"{r['successor']} ({r['reason']})" for r in refused))
+    if len(derived) > 999:
+        raise WorkbenchRolesRejected('follow_latest_version: more than 999 derived grants')
+    out = {role: list(actions) for role, actions in roles['roles'].items()}
+    for role, rid in derived:
+        out[role].append(rid)
+    return validate_roles({**roles, 'manifest_version': roles['manifest_version'] * 1000 + len(derived), 'roles': out})
+
+
+def followed(roles, database_url_file, tenant):
+    """with_follow over the tenant's Action lineage (read through the technical configurator); no declaration, no read."""
+    if not roles.get(FOLLOW):
+        return roles
+    from nexloop_eios import service_grants as SG
+    try:
+        lineage = SG.action_lineage(database_url_file, tenant)
+    except SG.ServiceGrantsRejected as error:
+        raise WorkbenchRolesRejected(str(error)) from None
+    return with_follow(roles, lineage)
+
+
 # NX-058 (design v7 §1c, ADR-020 §3 amendment): the placeholders of a role template; the governed SQL replaces them with one member.
 TEMPLATE_PRINCIPAL = 'nexloop-template-principal'
 TEMPLATE_SUBJECT = 'nexloop-template-subject'
@@ -353,13 +432,15 @@ def publish_human_authority(tenant, *, authority_facts, business_application, hu
     return result['authority_revision']
 
 
-def apply(roles, members, *, database_url_file, signing_key_file, signing_key_id, named_revocations=()):
+def apply(roles, members, *, database_url_file, signing_key_file, signing_key_id, named_revocations=(), follow=True):
     """G-WORKBENCH-AUTH: the whole workbench configuration in one run, in the order the SQL requires: the workbench caller application
     fact and its 0045 business row (0050; control.nexloop_configure_workbench refuses an application that is not a published browser
     business application), then the members (configure_workbench), then the members' grant facts (0050, 0140: grants follow the
     member list). Same input, same state."""
     validate_roles(roles)
     validate_members(members, roles)
+    if follow:
+        roles = followed(roles, database_url_file, members['tenant_id'])  # ADR-047 §2.1
     facts = compile_members(roles, members)
     application = [f for f in facts if f['kind'] == 'application']
     common = dict(business_application={'application_id': members['application_id'], 'caller_application_id': members['caller_application_id'],
@@ -386,13 +467,14 @@ def apply_revocations(roles, members, revoked, *, database_url_file, signing_key
     if still:
         raise WorkbenchRolesRejected('the members file still lists a revoked member: ' + ', '.join(still))
     tenant = members['tenant_id']
+    roles = followed(roles, database_url_file, tenant)  # ADR-047 §2.1: the revocation empties every followed version too
     facts = [{'kind': kind, 'key': key, 'payload': fact.model_dump(mode='json')} for r in sorted(revoked) for kind, key, fact in revoke_member(roles, tenant, r)]
     business = {'application_id': members['application_id'], 'caller_application_id': members['caller_application_id'], 'application_version': '1',
                 'requested_scopes': ['action.execute']}
     revision = publish_human_authority(tenant, authority_facts=facts, business_application=business, humans=sorted(revoked), label='workbench-revoke',
                                        database_url_file=database_url_file, signing_key_file=signing_key_file, signing_key_id=signing_key_id)
     applied = apply(roles, members, database_url_file=database_url_file, signing_key_file=signing_key_file, signing_key_id=signing_key_id,
-                    named_revocations=sorted(revoked))
+                    named_revocations=sorted(revoked), follow=False)
     return {**applied, 'revoked': sorted(revoked), 'revoked_grant_sets': len(facts), 'revocation_revision': revision}
 
 
@@ -482,6 +564,7 @@ def main(argv=None, *, window=None):
             return 0
         if a.database_url_file is None:
             raise WorkbenchRolesRejected('database url file required')
+        roles = followed(roles, a.database_url_file, members['tenant_id'])  # ADR-047 §2.1
         print(json.dumps(apply_members(roles, members, database_url_file=a.database_url_file)))
         return 0
     except Exception as error:
