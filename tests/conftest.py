@@ -81,25 +81,44 @@ def _discard_failed_pg_setup(root, prefix, failure):
         failure.add_note('PG setup cleanup failed: ' + type(cleanup_failure).__name__)
 
 
+def _stop_immediately(bindir, data):
+    """Best effort after a failed setup: a server pg_ctl may have left running must not keep the directory busy."""
+    try:
+        subprocess.run([str(bindir / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop'],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except BaseException:
+        pass
+
+
 def _template_directory(bindir):
-    """This process's bootstrapped data directory (built once): initdb, loopback declaration, bootstrap, clean stop."""
+    """This process's bootstrapped data directory (built once): initdb, loopback declaration, bootstrap, clean stop.
+
+    Any failure stops whatever was started, removes this attempt's mkdtemp root and is remembered: later calls raise the
+    same error instead of building (and leaking) one more template per pg test.
+    """
+    if 'failure' in _TEMPLATE:
+        failure = _TEMPLATE['failure']
+        raise RuntimeError('PG template setup already failed in this process (first failure above)') from failure
     if 'data' not in _TEMPLATE:
         from support.loopback_effects import install as declare_loopback_effects
         import nexloop_eios.bootstrap as _nexloop_bootstrap
         root = pathlib.Path(tempfile.mkdtemp(prefix='nexloop-pg-template-'))
         data = root / 'data'
+        start_attempted = False
         try:
             subprocess.run([str(bindir / 'initdb'), '-D', str(data), '-U', 'nexloop_bootstrap', '--auth=trust', '--no-locale', '-E', 'UTF8'], check=True, stdout=subprocess.DEVNULL)
-        except BaseException as failure:
-            _discard_failed_pg_setup(root, 'nexloop-pg-template-', failure)
-            raise
-        dsn = _start(bindir, data, root)
-        try:
+            start_attempted = True
+            dsn = _start(bindir, data, root)
             declare_loopback_effects(dsn)
             with psycopg.connect(dsn, autocommit=True) as connection:
                 _nexloop_bootstrap.bootstrap(connection)
-        finally:
             subprocess.run([str(bindir / 'pg_ctl'), '-D', str(data), '-m', 'fast', '-w', 'stop'], check=True, stdout=subprocess.DEVNULL)
+        except BaseException as failure:
+            if start_attempted:
+                _stop_immediately(bindir, data)
+            _discard_failed_pg_setup(root, 'nexloop-pg-template-', failure)
+            _TEMPLATE['failure'] = failure
+            raise
         _TEMPLATE.update(data=data, root=root)
     return _TEMPLATE['data']
 
@@ -145,10 +164,16 @@ def pg(request):
         if audit:
             with open(audit,'a') as stream:stream.write(f'{request.node.nodeid}\t{int(_APPLIED[0])}\n')
         if started and _compare.enabled():_compare.record(dsn,request.node.nodeid)
-        if started:subprocess.run([str(bindir/'pg_ctl'),'-D',str(data),'-m','fast','-w','stop'],check=True,stdout=subprocess.DEVNULL)
-        # Only the exact test-owned mkdtemp directory; no persistent cleanup.
-        assert root.name.startswith('nexloop-pg-') and root.parent==pathlib.Path(tempfile.gettempdir())
-        shutil.rmtree(root)
+        stopped=False
+        try:
+            if started:subprocess.run([str(bindir/'pg_ctl'),'-D',str(data),'-m','fast','-w','stop'],check=True,stdout=subprocess.DEVNULL)
+            stopped=started
+        finally:
+            # A failed start (pg_ctl -w may give up with the server still coming up) or failed stop still frees the root.
+            if not stopped:_stop_immediately(bindir,data)
+            # Only the exact test-owned mkdtemp directory; no persistent cleanup.
+            assert root.name.startswith('nexloop-pg-') and root.parent==pathlib.Path(tempfile.gettempdir())
+            shutil.rmtree(root)
 
 @pytest.fixture
 def admin(pg):
