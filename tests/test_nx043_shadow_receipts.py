@@ -4,18 +4,19 @@ import io
 import json
 
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/acceptance"))
 
-from nx043_stage import CHAIN, main, save_state
-from s6_common import CONFIG_SCHEMA, RESULT_SCHEMA
+from nx043_stage import CHAIN, decide, main, save_state
+from s6_common import CONFIG_SCHEMA, RESULT_SCHEMA, Result
 
 
 @pytest.mark.parametrize('fault', [None, 'missing_guard', 'wrong_release', 'zero_decisions', 'early_end', 'missing_scope',
-                                   'sent', 'early_stop', 'other_batch', 'failed_part'])
+                                   'sent', 'legacy_sent', 'partial_unsent', 'boolean_count', 'early_stop', 'other_batch', 'failed_part'])
 def test_incomplete_shadow_observation_never_passes_merge(tmp_path, fault):
     cfg = dict(schema=CONFIG_SCHEMA, release='fixture', executor='fixture', tenant_id='tenant-demo',
                results_dir=str(tmp_path))
@@ -35,7 +36,7 @@ def test_incomplete_shadow_observation_never_passes_merge(tmp_path, fault):
         'real_side_quiet': ({'quiet': True}, {}),
         'real_digest_before': ({'tables': 1}, {'digests': {'fixture': 'c'*32}, 'switches': 'd'*32, 'taken_at': state['ends_at']}),
         'shadow_events_copied': ({'copied': 1}, batch),
-        'shadow_decisions_recorded': ({'decisions': 1, 'sent': 0}, batch),
+        'shadow_decisions_recorded': ({'decisions': 1, 'sent': 0}, {**batch, 'explicit_unsent': 1}),
         'guard_stops_at_the_end': ({'stopped_by_guard': True, 'reason': 'guardrail: ended'}, {'recorded_at': state['ends_at']}),
         'shadow_sends_nothing': ({'real_sends': 0, 'stand_in_intents': 'none'}, {}),
         'shadow_decisions_landed': ({'decisions': 'some', 'matches_decide': True, 'stand_in_only': True}, {**batch, 'landed': 1}),
@@ -66,6 +67,10 @@ def test_incomplete_shadow_observation_never_passes_merge(tmp_path, fault):
                 del doc['shadow_binding']
         if fault=='early_end':
             doc['executed_at']=f'2025-12-31T23:59:0{i}+00:00'
+        if i == 2 and fault == 'legacy_sent':
+            del steps[0]['evidence']['explicit_unsent']
+        if i == 2 and fault in ('partial_unsent', 'boolean_count'):
+            steps[0]['evidence']['explicit_unsent'] = 0 if fault == 'partial_unsent' else True
         if i==2 and fault=='zero_decisions':
             steps[0]['observed']['decisions']=0
         path=tmp_path / part
@@ -73,3 +78,20 @@ def test_incomplete_shadow_observation_never_passes_merge(tmp_path, fault):
         args.extend(['--from',str(path)])
     expected = 0 if fault is None else 1 if fault == 'failed_part' else 2
     assert main(args, out=io.StringIO()) == expected
+
+
+@pytest.mark.parametrize('reply', [{}, {'sent': None}, {'sent': 0}, {'sent': ''}, None, {'sent': True}, {'sent': False}])
+def test_decide_needs_an_explicit_boolean_for_every_reply(tmp_path, reply):
+    config = {'results_dir': str(tmp_path)}
+    save_state(config, {'run': 'abcdefgh', 'shadow_world': 'shadow:fixture', 'strategies': {'candidate': {}}})
+    path = tmp_path / 'nx043-shadow-keys.json'
+    path.write_text(json.dumps({'run_nonce': 'abcdefgh', 'keys': ['a' * 64, 'b' * 64]}))
+    path.chmod(0o600)
+    responses = iter([{'sent': False}, reply])
+    result = Result('decide', [], config)
+    decide(SimpleNamespace(decide=lambda *args: next(responses)), config, result)
+    step, = result.steps
+    flag = reply.get('sent') if isinstance(reply, dict) else None
+    assert step['passed'] is (flag is False)
+    assert step['observed']['sent'] == (int(flag) if type(flag) is bool else None)
+    assert step['evidence']['explicit_unsent'] == 1 + (flag is False)
