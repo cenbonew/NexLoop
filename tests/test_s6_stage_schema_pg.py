@@ -496,8 +496,8 @@ def test_at024_owner_response_types(tmp_path, route, status, payload, expected):
         assert step['observed']['codes'] == [code for code in original if code != 'synthetic unknown report marker']
 
 
-@pytest.mark.parametrize('count,expected', [(0, True), (False, False), (0.0, False), (1, False)])
-def test_fixture_successor_count_contract(tmp_path, monkeypatch, count, expected):
+@pytest.mark.parametrize('count,gate_ok,expected', [(0, True, True), (False, True, False), (0.0, True, False), (1, True, False), (0, False, False)])
+def test_fixture_successor_count_contract(tmp_path, monkeypatch, count, gate_ok, expected):
     from unittest.mock import Mock
     ports = Mock()
     ports.propose.return_value = {'candidate': {'candidate_id': 'c'}}
@@ -506,13 +506,16 @@ def test_fixture_successor_count_contract(tmp_path, monkeypatch, count, expected
     template = tmp_path / 'template.json'
     template.write_text('{"candidate": {}, "patch": {}}')
     template.chmod(0o600)
-    monkeypatch.setattr(S, '_gates_and_permit', lambda *args: None)
+    def record_gate(ports, inputs, result, *args):
+        result.step('catalog_and_verify_unchanged', 'unchanged', {}, gate_ok)
+
+    monkeypatch.setattr(S, '_gates_and_permit', record_gate)
     inputs = {'fixture': {'type_name': 'S6SyntheticTest'}, 'candidate_template': str(template)}
     ports.owner_post.return_value = (200, {'published': True, 'version_after': 1, 'successor_actions': []})
     ports.verify.return_value = {}
     code, doc = run(tmp_path, 'fixture-type', ports, inputs, '--publish')
     assert ports.owner_post.call_count == int(expected)
-    assert steps(doc)['fixture_type_publishes_no_action']['passed'] is expected
+    assert steps(doc)['fixture_type_publishes_no_action']['passed'] is (type(count) is int and count == 0)
     assert (code == 0) is expected
 
 
@@ -531,3 +534,17 @@ def test_r6_rollback_response_contract(tmp_path, changes, expected):
     code, doc = run(tmp_path, 'r6', ports, {'semantic': {'candidate_id': 'c', 'items': ['i']}})
     assert steps(doc)['rollback_is_a_new_higher_version_and_changes_no_claim']['passed'] is expected
     assert (code == 0) is expected
+
+
+@pytest.mark.parametrize('status,version,target', [
+    (409, '0.1.9', '0.1.0'), (200, False, '0.1.0'), (200, 'invalid', '0.1.0'),
+    (200, '0.1.9', 'invalid'), (200, '0.1.9', '0.1.9'), (200, '0.1.9', '0.1.10'),
+])
+def test_r6_uncertain_publication_or_target_stops_before_rollback(tmp_path, status, version, target):
+    from unittest.mock import Mock
+    ports = Mock()
+    ports.owner_get.return_value = (200, {'current': target})
+    ports.owner_post.return_value = (status, {'version': version})
+    code, doc = run(tmp_path, 'r6', ports, {'semantic': {'candidate_id': 'c', 'items': ['i']}})
+    assert [call.args[0] for call in ports.owner_post.call_args_list] == ['/api/v1/workbench/actions/publish_semantic_release']
+    assert code != 0 and doc['passed'] is not True

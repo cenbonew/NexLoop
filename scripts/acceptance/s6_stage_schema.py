@@ -443,7 +443,7 @@ def check_fixture_type(ports, inputs, r, *, publish=False):
     no_actions = status == 200 and type(actions) is int and actions == 0
     r.step('fixture_type_publishes_no_action', 'the next version carries 0 Actions',
            {'status': status, 'successor_actions': actions if type(actions) is int else None}, no_actions)
-    if publish and no_actions:
+    if publish and all(step['passed'] is True for step in r.steps):
         status, out = ports.owner_post(f'/api/v1/workbench/schema-proposals/{pid}/publish', {'rationale': 'NX-038 P5 synthetic fixture type'},
                                        'p5-fixture-type-' + pid.replace('-', '')[:24])
         published = ports.verify()
@@ -505,21 +505,27 @@ def check_r6(ports, inputs, r):
     key = 's6-r6-' + sem['candidate_id'].replace('-', '')[:24]
     status, pub = ports.owner_post('/api/v1/workbench/actions/publish_semantic_release',
                                    {'candidate_id': sem['candidate_id'], 'items': sem['items'], 'reason': sem.get('reason') or 'S6-R6 发布（合成）'}, key + '-p')
-    r.step('publish_a_semantic_release', 'a new version', {'status': status, 'version': pub.get('version') if isinstance(pub, dict) else None, 'previous': v0},
-           status == 200 and isinstance(pub, dict) and bool(pub.get('version')))
-    target = v0 or (pub.get('previous_version') if isinstance(pub, dict) else None)
-    if not target:
+    version = _response_field(pub, 'version')
+    published = _release_version(version)
+    if not r.step('publish_a_semantic_release', 'a new version', {'status': status, 'version': version, 'previous': v0},
+                  status == 200 and published is not None):
+        return
+    target = v0 if v0 is not None else _response_field(pub, 'previous_version')
+    if target is None:
         raise Blocked('no earlier release version to roll back to (the first release of the tenant)')
+    previous = _release_version(target)
+    if not r.step('rollback_target_precedes_publication', 'a valid target version below the published version',
+                  {'target': target, 'published': version}, previous is not None and previous < published):
+        return
     status, back = ports.owner_post('/api/v1/workbench/actions/rollback_semantic_release', {'target_version': target, 'reason': 'S6-R6 回退（合成）'}, key + '-r')
     report = _response_field(back, 'report')
     changed = _response_field(report, 'claims_changed')
-    published = _release_version(_response_field(pub, 'version'))
     rollback = _release_version(_response_field(back, 'version'))
     r.step('rollback_is_a_new_higher_version_and_changes_no_claim', 'a new version above the published one; claims_changed 0',
            {'status': status, 'version': back.get('version') if isinstance(back, dict) else None, 'rolled_back_to': back.get('rolled_back_to') if isinstance(back, dict) else None,
             'claims_changed': changed if type(changed) is int else None, 'claim_count': _response_field(report, 'claim_count')},
-           status == 200 and published is not None and rollback is not None and rollback > published
-           and _release_version(target) is not None and back.get('rolled_back_to') == target and back.get('version') != target
+           status == 200 and rollback is not None and rollback > published
+           and back.get('rolled_back_to') == target
            and type(changed) is int and changed == 0)
     status, after = ports.owner_get('/api/v1/workbench/semantic-review')
     watch = (after or {}).get('watch') or {} if isinstance(after, dict) else {}
