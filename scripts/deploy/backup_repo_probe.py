@@ -193,8 +193,9 @@ def save_state(path, value):
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream)
         os.replace(tmp, path)
-    except OSError:
-        pass
+    except OSError as error:
+        return type(error).__name__
+    return None
 
 
 def local_alarm(err, message):
@@ -227,7 +228,9 @@ def main(argv=None, connect=None, statvfs=os.statvfs, ismount=os.path.ismount, o
     if not any(v['observed'] for v in volumes):
         findings.append(('blind', 'volumes', f'observed=0 expected={len(volumes)}'))
     if not a.dry_run:
-        save_state(config['state_file'], state)
+        failed = save_state(config['state_file'], state)
+        if failed:  # no baseline next round: the failed_count delta could never fire again
+            findings.append(('state_unwritable', 'state', f'error={failed}'))
     for kind, name, detail in findings:
         local_alarm(err, f'{kind} host={host} item={name} {detail}')
     print(json.dumps({'host_label': host, 'volumes': volumes, 'archiver': archiver, 'findings': [f'{k}:{n}' for k, n, _ in findings],

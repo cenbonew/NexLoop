@@ -185,3 +185,12 @@ def test_shipped_example_is_accepted_shape(tmp_path):
     path.write_text(json.dumps(example))
     os.chmod(path, 0o600)
     P.load_config(str(path))
+
+
+def test_unwritable_state_is_a_finding(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise PermissionError
+    monkeypatch.setattr(P.os, 'replace', refuse)
+    code, summary, err = run(config(tmp_path))
+    assert code == 1 and summary['findings'] == ['state_unwritable:state'] and 'state_unwritable host=stage' in err
+    assert 'error=PermissionError' in err and str(tmp_path) not in err
