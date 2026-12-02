@@ -376,9 +376,17 @@ def check(root, allowed_signers, *, deployments, log_lines=None, current=None, t
     return result
 
 
-def show(root, *, tenant, lane, at, reader):
-    """The restricted entry's output: the record in effect, cut to the named reader's fields (D4)."""
+def show(root, *, tenant, lane, at, reader, allowed_signers=None):
+    """The restricted entry's output: the record in effect, cut to the named reader's fields (D4). With allowed_signers every record
+    of the chain (deployments, revocations, corrections) must carry a valid registration signature first: an unsigned or altered
+    record can neither be shown nor hide the record in effect."""
     chain = records(root)
+    if allowed_signers is not None:
+        for path, _, r in chain:
+            try:
+                release.verify_file(path, allowed_signers, namespace=NAMESPACE, what='registration')
+            except release.Refused:
+                raise Refused('registration signature: ' + str(r.get('registration_id'))) from None
     found = effective(chain, tenant, lane, at)
     if found is None:
         raise Refused('no registration in effect')
