@@ -4,7 +4,9 @@
     post_deploy_check.py --stage-env <private stage.env> [--compose deploy/stage/compose.app.example.yaml] [--project nexloop-app]
                          [--route /api/v1/workbench/x ... | --routes-file routes.txt] [--control-route /api/v1/<absent>]
                          [--log-minutes 30] [--database-url-file <read-only DSN file> --expected-revision NNNN] [--cacert <gateway CA>]
-                         [--clock-skew-warn 0.5] [--clock-skew-fail 2.0]
+                         [--clock-skew-warn 0.5] [--clock-skew-fail 2.0] [--resolve-address <gateway IP>]
+                         [--database-container-image <backend image> --database-container-network container:<app-net container>]
+    post_deploy_check.py --database-only --database-url-file <file> --expected-revision NNNN ...   checks 6-7 alone (the container mode)
     post_deploy_check.py --capture capture.json ...      the same decisions on saved docker / curl outputs (tests, review)
 
 Checks (each pass or fail, with its evidence as counts, codes and container names):
@@ -24,11 +26,21 @@ Checks (each pass or fail, with its evidence as counts, codes and container name
 8. data_dirs    (D-LEDGER) every ${NEXLOOP_ROOT}/data directory the Compose file binds exists, is a directory and is owned (rwx) by
                 the account of the services binding it (data_dirs.py; NEXLOOP_ROOT and AGENT_HOST_UID from the stage env). Missing,
                 root-owned (Docker created it) or no directory found at all fails.
+The database DSN (--database-url-file) must log in as a read-only role with SELECT on control.schema_migrations (the lineage
+read); the metrics role has no such right and the check then fails with InsufficientPrivilege. Checks 6-7 need psycopg: on a host
+whose python lacks it, the run stops with an input error (exit 2) naming the container mode instead of crashing; with
+--database-container-image the two checks run in a one-off backend container (as the doctor does: --rm, read-only, no capability,
+no new privileges, the DSN file and this checkout's sources mounted read-only, the network of an app-net container), which prints
+only their JSON. The container runs as the image's default user, which must be able to read the DSN file (a 0600 file
+owned by another account gives container_failed); the DSN file path must not contain ':' (docker -v splits on it). When APP_HOST_NAME does not resolve on this host, --resolve-address <IP> pins it for checks 3-4 (curl --resolve,
+so TLS still verifies APP_HOST_NAME by SNI); the address is never printed.
 It never writes, never prints a secret, a log line, an address or a credential: addresses and ports come from the stage env or the
 arguments. Reuses running_snapshot (docker CLI, Compose labels), deploy (stage env) and bootstrap (catalog, verify).
 Prints one JSON object. Exit 0 pass, 1 fail, 2 input error.
 """
 import argparse
+import importlib.util
+import ipaddress
 import json
 import re
 import subprocess
@@ -55,8 +67,8 @@ class InputError(ValueError):
 
 # ---- the outside world: docker and curl (a live runner, or a saved capture) ----
 class Live:
-    def __init__(self, cacert=None):
-        self.cacert = cacert
+    def __init__(self, cacert=None, resolve=None):
+        self.cacert, self.resolve = cacert, resolve  # resolve: [host:port:address] for curl --resolve
 
     def docker(self, *args):
         result = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=60)
@@ -69,11 +81,21 @@ class Live:
         command = ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '10', '--proto', '=http,https']
         if self.cacert:
             command += ['--cacert', str(self.cacert)]
+        for entry in self.resolve or ():
+            command += ['--resolve', entry]
         result = subprocess.run([*command, url], capture_output=True, text=True, timeout=20)
         return int(result.stdout) if result.stdout.strip().isdigit() else 0
 
     def stat(self, path):
         return data_dirs.live_stat(path)
+
+    def database_in_container(self, argv):
+        """Runs checks 6-7 in a one-off container (argv from container_argv); returns their JSON, or a failure class."""
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        try:
+            return json.loads(result.stdout.strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            return {'error': 'container_failed'}
 
 
 class Capture:
@@ -94,6 +116,11 @@ class Capture:
 
     def stat(self, path):
         return self.value.get('stat', {}).get(path)
+
+    def database_in_container(self, argv):
+        if 'database_container' not in self.value:
+            return {'error': 'container_failed'}
+        return self.value['database_container']
 
 
 # ---- the checks ----
@@ -164,9 +191,16 @@ def check_logs(run, rows, minutes):
     return {'pass': not counts, 'minutes': minutes, 'containers': len(rows), 'hits': counts}
 
 
+def psycopg_available():
+    return importlib.util.find_spec('psycopg') is not None
+
+
 def check_database(database_url, expected_revision):
     from nexloop_eios.bootstrap import verify
-    import psycopg
+    try:
+        import psycopg
+    except ImportError:
+        return {'pass': False, 'reason': 'psycopg_unavailable', 'expected_revision': expected_revision}
     try:
         with psycopg.connect(database_url, connect_timeout=5) as db, db.transaction():
             db.execute('set transaction read only')
@@ -191,7 +225,10 @@ def estimate_clock_skew(sample, samples=5):
 
 def check_clock_skew(database_url, warn_seconds=0.5, fail_seconds=2.0, samples=5, clock=time.time):
     """The database clock minus this host's clock (seconds; positive: the database is ahead). Only the skew and round trip print."""
-    import psycopg
+    try:
+        import psycopg
+    except ImportError:
+        return {'pass': False, 'reason': 'psycopg_unavailable'}
     try:
         with psycopg.connect(database_url, connect_timeout=5, autocommit=True) as db:
             db.execute('select 1')  # the connection's first round trip is not a sample
@@ -289,8 +326,31 @@ def check_sim_roles(dsns, required=None):
     return {'pass': ok, 'dsns': out}
 
 
+CONTAINER_SRC, CONTAINER_SCRIPTS = '/opt/nexloop-src', '/opt/nexloop-deploy'
+
+
+def container_argv(image, network, database_url_file, expected_revision, clock_skew):
+    """The docker run argv for checks 6-7 in a one-off backend container (the doctor's shape: run-metrics-gate §2.2)."""
+    dsn = str(Path(database_url_file).resolve())
+    return ['docker', 'run', '--rm', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--network', network,
+            '-v', f'{dsn}:{dsn}:ro', '-v', f'{ROOT / "packages/eios-core/src"}:{CONTAINER_SRC}:ro', '-v', f'{ROOT / "scripts/deploy"}:{CONTAINER_SCRIPTS}:ro',
+            '-e', f'PYTHONPATH={CONTAINER_SRC}', '--entrypoint', 'python3', image, f'{CONTAINER_SCRIPTS}/post_deploy_check.py', '--database-only',
+            '--database-url-file', dsn, '--expected-revision', expected_revision,
+            '--clock-skew-warn', str(clock_skew[0]), '--clock-skew-fail', str(clock_skew[1])]
+
+
+def database_checks_in_container(run, argv):
+    """{'database': ..., 'clock_skew': ...} from the container; anything else fails both, by class only."""
+    got = run.database_in_container(argv)
+    checks = (got or {}).get('checks') or {}
+    if not all(type(checks.get(k)) is dict and 'pass' in checks[k] for k in ('database', 'clock_skew')):
+        reason = (got or {}).get('error') or 'container_output_unexpected'
+        return {k: {'pass': False, 'reason': reason, 'mode': 'container'} for k in ('database', 'clock_skew')}
+    return {k: {**checks[k], 'mode': 'container'} for k in ('database', 'clock_skew')}
+
+
 def run_checks(run, *, project, compose, https_base, http_base, routes, control, minutes, database_url=None, expected_revision=None, sim_dsns=None,
-               sim_required=None, clock_skew=(0.5, 2.0), data_directories=None):
+               sim_required=None, clock_skew=(0.5, 2.0), data_directories=None, database_container=None):
     results = {}
     try:
         rows = containers(run, project)
@@ -305,7 +365,9 @@ def run_checks(run, *, project, compose, https_base, http_base, routes, control,
         results['logs'] = check_logs(run, rows, minutes)
     except RuntimeError as error:
         results['logs'] = {'pass': False, 'reason': str(error)}
-    if database_url is not None:
+    if database_container is not None:
+        results.update(database_checks_in_container(run, database_container))
+    elif database_url is not None:
         results['database'] = check_database(database_url, expected_revision)
         results['clock_skew'] = check_clock_skew(database_url, *clock_skew)
     if data_directories is not None:
@@ -326,9 +388,29 @@ def _routes(args):
     return routes
 
 
+def database_only(args):
+    """Checks 6-7 alone (run inside the one-off container): one JSON object, exit 0 pass, 1 fail, 2 input error."""
+    from nexloop_eios.private_configuration import read_private_text
+    try:
+        if not args.database_url_file or not args.expected_revision:
+            raise InputError('--database-only needs --database-url-file and --expected-revision')
+        if not psycopg_available():
+            raise InputError('psycopg is not importable here')
+        database_url = read_private_text(args.database_url_file, maximum=4096).strip()
+    except (InputError, OSError, ValueError) as error:
+        print(json.dumps({'schema': 'nexloop-post-deploy-check/1', 'pass': False, 'error': type(error).__name__,
+                          'detail': str(error) if isinstance(error, InputError) else None}))
+        return 2
+    results = {'database': check_database(database_url, args.expected_revision),
+               'clock_skew': check_clock_skew(database_url, args.clock_skew_warn, args.clock_skew_fail)}
+    failed = sorted(k for k, v in results.items() if not v['pass'])
+    print(json.dumps({'schema': 'nexloop-post-deploy-check/1', 'database_only': True, 'pass': not failed, 'failed': failed, 'checks': results}, sort_keys=True))
+    return 0 if not failed else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Read-only post-deploy check (APP_HOST)')
-    parser.add_argument('--stage-env', required=True, help='the private stage env (APP_HOST_NAME, GATEWAY_HTTPS_PORT, GATEWAY_REDIRECT_PORT)')
+    parser.add_argument('--stage-env', help='the private stage env (APP_HOST_NAME, GATEWAY_HTTPS_PORT, GATEWAY_REDIRECT_PORT)')
     parser.add_argument('--compose', default=str(COMPOSE))
     parser.add_argument('--project')
     parser.add_argument('--route', action='append')
@@ -341,9 +423,17 @@ def main(argv=None):
     parser.add_argument('--clock-skew-fail', type=float, default=2.0, help='seconds of DB/APP_HOST clock skew that fail')
     parser.add_argument('--sim-secret-dir', help='NX-041: the simulation secret directory; each sim_*_dsn file in it must log in as its sim role')
     parser.add_argument('--cacert')
+    parser.add_argument('--resolve-address', help='the gateway IP to use for APP_HOST_NAME (curl --resolve; TLS still verifies the name)')
+    parser.add_argument('--database-only', action='store_true', help='only checks 6-7 (the container mode runs this)')
+    parser.add_argument('--database-container-image', help='run checks 6-7 in a one-off container of this backend image')
+    parser.add_argument('--database-container-network', help='docker --network for that container, e.g. container:<app-net container>')
     parser.add_argument('--capture')
     args = parser.parse_args(argv)
+    if args.database_only:
+        return database_only(args)
     try:
+        if not args.stage_env:
+            raise InputError('--stage-env is required')
         from deploy import _env
         env = _env(args.stage_env)
         host, https_port, http_port = env.get('APP_HOST_NAME'), env.get('GATEWAY_HTTPS_PORT'), env.get('GATEWAY_REDIRECT_PORT')
@@ -362,16 +452,39 @@ def main(argv=None):
         project = args.project or yaml.safe_load(Path(args.compose).read_text()).get('name')
         if not project:
             raise InputError('the Compose project name')
-        database_url = expected = None
+        database_url = expected = container = None
+        if bool(args.database_container_image) != bool(args.database_container_network):
+            raise InputError('--database-container-image and --database-container-network go together')
+        if args.database_container_image and not args.database_url_file:
+            raise InputError('--database-container-image needs --database-url-file')
+        if args.database_container_image and ':' in str(Path(args.database_url_file).resolve()):
+            raise InputError('the DSN file path must not contain ":" (docker -v separates on it)')
+        if args.database_container_network and not re.fullmatch(r'container:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', args.database_container_network):
+            raise InputError('--database-container-network is container:<name>')
         if args.database_url_file:
             from nexloop_eios.bootstrap import catalog
-            from nexloop_eios.private_configuration import read_private_text
-            database_url = read_private_text(args.database_url_file, maximum=4096).strip()
             expected = args.expected_revision or catalog()[-1].version
+            if args.database_container_image:
+                container = container_argv(args.database_container_image, args.database_container_network, args.database_url_file, expected,
+                                           (args.clock_skew_warn, args.clock_skew_fail))
+            elif not psycopg_available():
+                raise InputError('psycopg is not importable on this host: the database and clock_skew checks need it; run them in a '
+                                 'one-off backend container (--database-container-image, --database-container-network)')
+            else:
+                from nexloop_eios.private_configuration import read_private_text
+                database_url = read_private_text(args.database_url_file, maximum=4096).strip()
+        resolve = None
+        if args.resolve_address:
+            try:
+                address = ipaddress.ip_address(args.resolve_address)
+            except ValueError:
+                raise InputError('--resolve-address is an IP address') from None
+            literal = f'[{address}]' if address.version == 6 else str(address)
+            resolve = [f'{host}:{https_port}:{literal}', f'{host}:{http_port}:{literal}']
         sim_dsns = sim_required = None
         if args.sim_secret_dir:
             sim_dsns, sim_required = sim_dsn_files(args.sim_secret_dir), required_sim_dsns()
-        runner = Capture(json.loads(Path(args.capture).read_text())) if args.capture else Live(args.cacert)
+        runner = Capture(json.loads(Path(args.capture).read_text())) if args.capture else Live(args.cacert, resolve)
     except (InputError, OSError, ValueError) as error:
         print(json.dumps({'schema': 'nexloop-post-deploy-check/1', 'pass': False, 'error': type(error).__name__,
                           'detail': str(error) if isinstance(error, InputError) else None}))
@@ -379,7 +492,7 @@ def main(argv=None):
     out = run_checks(runner, project=project, compose=args.compose, https_base=f'https://{host}:{https_port}', http_base=f'http://{host}:{http_port}',
                      routes=routes, control=args.control_route, minutes=args.log_minutes, database_url=database_url, expected_revision=expected,
                      sim_dsns=sim_dsns, sim_required=sim_required, clock_skew=(args.clock_skew_warn, args.clock_skew_fail),
-                     data_directories=data_directories)
+                     data_directories=data_directories, database_container=container)
     print(json.dumps(out, ensure_ascii=False, sort_keys=True))
     return 0 if out['pass'] else 1
 
