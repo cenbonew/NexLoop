@@ -5,6 +5,7 @@ never inherits planner, queue or executor rights from a role mapping, and never
 issues a new Run implicitly on a replay. Callers retain the existing trusted Run
 vault; raw credentials are neither emitted nor put into Context/queue payload.
 """
+from nexloop_eios.lane_queue import lane_choice
 from nexloop_eios.role_runs import bind_role_run
 from nexloop_eios.role_context_artifacts import RoleContextArtifactProducer,RoleContextV6ArtifactProducer
 
@@ -19,7 +20,8 @@ def activate_role_plan(*,source,queue_service,run,command,body,consumer_id,role_
     if command['run_id']!=run.run_id or command['tenant_id']!=auth.tenant_id or command['world_id']!='real' or command['mode']!='real':
         raise PermissionError('role activation unavailable')
     selected=bind_role_run(source,run_id=run.run_id,consumer_id=consumer_id,role_id=role_id,link_id=link_id,step_id=step_id)
-    command={**command,'role_ref':selected['role_ref'],'consumer_ref':'consumer:'+consumer_id,'credential_ref':'run:'+run.run_id}
+    queue,profile=lane_choice(queue_service,consumer_id,queue,command['runtime_profile'])
+    command={**command,'runtime_profile':profile,'role_ref':selected['role_ref'],'consumer_ref':'consumer:'+consumer_id,'credential_ref':'run:'+run.run_id}
     # NX-023: an explicit strategy selects Context v6 (frozen v3/v5 core + Engine sections).
     producer=RoleContextArtifactProducer(source) if context_strategy is None else RoleContextV6ArtifactProducer(source,context_strategy)
     pack=producer.prepare(run_token=run.token,command=command,body=body,offering_id=offering_id,binding_id=binding_id,control_id=control_id)

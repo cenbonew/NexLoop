@@ -5,6 +5,8 @@ caller value; a missing persona falls back to the real lane. Check mode records 
 the synthetic queue must run deterministic-test (enqueue, and again at lease); leasing the synthetic queue needs an active claimant
 row written only through the configurator's definer functions."""
 import copy
+import uuid
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -12,6 +14,16 @@ from eios.authz.operations import Operation
 from eios.authz.resources import ResourceType
 from psycopg.conninfo import make_conninfo
 
+from local_message_assembly_fixture import assembled_message, business_plan, configured  # noqa: F401
+from role_run_fixture import role_runtime_plan  # noqa: F401
+from runtime_effect_fixture import runtime_effect_plan  # noqa: F401
+from test_context_artifacts import context_message  # noqa: F401
+from test_context_v6_pg import v6  # noqa: F401
+from test_plan_role_launcher_pg import role_planning, role_settings, within_ceiling  # noqa: F401
+from nexloop_eios.context_runtime_bridge import ContextConversationRuntimeBridge
+from nexloop_eios.message_relay import MessageRelay, MessageRelayUnavailable
+from nexloop_eios.role_activation import activate_role_plan
+from nexloop_eios.role_policies import issue_role_run
 from message_runtime_fixture import message_plan  # noqa: F401
 from runtime_effect_fixture import seed_multi_uuid, QUEUE
 from nexloop_eios.effect_contexts import EFFECT
@@ -23,7 +35,6 @@ SYNTHETIC = 'NexLoop.queue.synthetic'
 
 
 def configurator(f):
-    f['api']._pool  # the fixture's pools are open
     return psycopg.connect(make_conninfo(f['pg'], user='nexloop_configurator'), autocommit=True)
 
 
@@ -255,3 +266,159 @@ def test_the_manifest_claimants_are_validated_and_applied_through_the_definer_fu
     assert G.apply_queue_claimants(claimed, tenant, database_url_file=dsn) == []
     with configurator(message_plan) as db:
         assert [r[0] for r in db.execute('select principal_id from control.nexloop_queue_claimants_active(%s,%s,%s)', (tenant, 'real', 'synthetic'))] == [lane['principal_id']]
+
+
+ROLE_BINDING = """select consumer_id from authz.nexloop_role_run_bindings
+    where tenant_id=%s and world='real' and run_id=%s"""
+MESSAGE_ROUTE = """select c.consumer_id from runtime.nexloop_message_routes r
+    join control.nexloop_effect_contexts c using (tenant_id, world, context_id)
+    where r.tenant_id=%s and r.world='real' and r.run_id=%s"""
+
+
+def assignment_binding(table):
+    return f"""select o.properties->>'consumer_id' from authz.{table} i
+        join ontology.objects o on (o.tenant_id,o.world,o.object_id)=(i.tenant_id,i.world,i.assignment_id)
+        where i.tenant_id=%s and i.world='real' and i.run_id=%s and o.type_name='MessageAssignment'"""
+
+
+def configure_lane(admin, f, persona, *actions):
+    publish_system_catalog(admin, f['tenant'], (), (SYNTHETIC,))
+    targets = [('eios:action:' + name + ':1', ResourceType.ACTION, Operation.EXECUTE)
+               for name in (QUEUE, SYNTHETIC, *actions)]
+    token = seed_multi_uuid(admin, f['tenant'], targets, suffix='-lane-admission')
+    set_persona(admin, f, persona)
+    set_mode(f, 'enforce')
+    return token
+
+
+@contextmanager
+def check_admission(admin, f, service, persona, bindings, monkeypatch):
+    """Probe committed prerequisites before calling the real accept + register transaction."""
+    expected = 'synthetic' if persona == 'synthetic' else 'operations'
+    accept = service.accept_runtime_event
+    observed = []
+
+    def checked(**request):
+        run_id = request['command']['run_id']
+        key = (f['tenant'], run_id)
+        for query in bindings:
+            assert admin.execute(query, key).fetchall() == [(f['consumer'],)]
+        assert admin.execute("select authz.nexloop_run_lane_consumer(%s,'real',%s)", key).fetchone() == (f['consumer'],)
+        profile = 'deterministic-test' if expected == 'synthetic' else 'deepseek-flash'
+        assert (request['queue'], request['command']['runtime_profile']) == (expected, profile)
+
+        if expected == 'synthetic':
+            before = counts(admin, f)
+            refused('lane queue mismatch', lambda: accept(**{**request, 'queue': 'operations'}))
+            assert counts(admin, f) == before
+            assert admin.execute('select task_id from authz.nexloop_runtime_run_bindings where run_id=%s',
+                                 (run_id,)).fetchall() == []
+
+        result = accept(**request)
+        row = admin.execute("""select j.queue,e.lane,e.mode,e.mismatch,e.persona_revision,e.runtime_profile
+            from runtime.nexloop_lane_enrollments e join runtime.jobs j
+            on j.tenant_id=e.tenant_id and j.world=e.world and j.job_id=e.task_id
+            where e.tenant_id=%s and e.run_id=%s and e.task_id=%s""", (*key, result['task_id'])).fetchone()
+        assert row == (expected, expected, 'enforce', False, 1, request['command']['runtime_profile'])
+        observed.append(run_id)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, 'accept_runtime_event', checked)
+        yield
+    assert len(observed) == 1
+
+
+@pytest.mark.parametrize('persona', ['synthetic', 'real'])
+def test_conversation_bridge_default_lane(message_plan, admin, monkeypatch, persona):
+    f = message_plan
+    token = configure_lane(admin, f, persona, ROUTE)
+    reissue_run(f)
+    owner = f['api'].authenticate(token, world='real')
+    bridge = ConversationRuntimeBridge(owner)
+    command = dict(f['command'], runtime_profile='deepseek-flash')
+    bridge.bind_message(message_id=f['message']['id'], run_token=f['run'].token, command=command)
+    with check_admission(admin, f, owner, persona, [MESSAGE_ROUTE], monkeypatch):
+        assert bridge.deliver_one(run_token=f['run'].token)['run_id'] == f['run'].run_id
+
+
+@pytest.mark.parametrize('persona', ['synthetic', 'real'])
+@pytest.mark.parametrize('path', ['relay', 'context_bridge', 'reply_fallback'])
+def test_message_admission_lane(v6, admin, monkeypatch, persona, path):
+    from nexloop_eios.reply_fallback import FallbackReplyLauncher
+    from test_reply_fallback_pg import POLICY, make_due
+
+    f = v6
+    recipe = dict(f['f']['recipe'], runtime_profile='deepseek-flash')
+    lane = dict(tenant=f['original']['tenant'], pg=f['original']['pg'], consumer=recipe['consumer_id'])
+    token = configure_lane(admin, lane, persona, ROUTE, 'nexloop.reply.fallback')
+    api = f['backend']
+    owner = api.authenticate(token, world='real')
+    source = api.authenticate(f['source_token'], world='real')
+    planner = api.authenticate(f['f']['tokens']['assembly-planner'], world='real')
+    services = dict(route=owner, source=source, planner=planner, recipe=recipe,
+                    executor_token=f['f']['tokens']['assembly-executor'])
+    if path == 'reply_fallback':
+        make_due(admin)
+        launcher = FallbackReplyLauncher(**services, policy=POLICY)
+        bindings = [assignment_binding('nexloop_message_fallback_issuances')]
+        with check_admission(admin, lane, owner, persona, bindings, monkeypatch):
+            assert launcher.start(message_id=f['message']['id'], state={'consumer_id': lane['consumer']}) == 'started'
+        return
+
+    relay = MessageRelay(**services, vault=f['vault'])
+    bindings = [MESSAGE_ROUTE, assignment_binding('nexloop_message_run_issuances')]
+    if path == 'relay':
+        with check_admission(admin, lane, owner, persona, bindings, monkeypatch):
+            assert relay.run_once() == 'queued'
+        return
+
+    # Use the relay up to Context preparation, then enter the standalone bridge
+    # with the actual signed artifact and no caller-selected queue.
+    prepared = {}
+
+    def stop_before_bind(self, *, queue, **parameters):
+        prepared.update(parameters)
+        raise MessageRelayUnavailable()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ContextConversationRuntimeBridge, 'bind_message', stop_before_bind)
+        with pytest.raises(MessageRelayUnavailable):
+            relay.run_once()
+    bridge = ContextConversationRuntimeBridge(owner)
+    bridge.bind_message(**prepared)
+    with check_admission(admin, lane, owner, persona, bindings, monkeypatch):
+        assert bridge.deliver_one(run_token=prepared['run_token'])['run_id'] == prepared['command']['run_id']
+
+
+@pytest.mark.parametrize('persona', ['synthetic', 'real'])
+@pytest.mark.parametrize('path', ['role_activation', 'plan_reevaluation'])
+def test_role_admission_lane(role_planning, admin, monkeypatch, persona, path):
+    f = role_planning
+    plan = f['plan']
+    token = configure_lane(admin, plan, persona)
+    api = plan['api']
+    owner = api.authenticate(token, world='real')
+    if path == 'plan_reevaluation':
+        spec = f['establish'](steps=[within_ceiling()])
+        worker = f['worker']()
+        worker.launcher._queue_service = owner
+        with check_admission(admin, plan, owner, persona, [ROLE_BINDING], monkeypatch):
+            assert worker.run_once()['launched'] == 1
+        assert admin.execute('select version from runtime.nexloop_plan_runs where plan_id=%s',
+                             (spec['plan_id'],)).fetchall() == [(1,)]
+        return
+
+    source = api.authenticate(plan['source_tokens'][0], world='real')
+    selected = plan['role_selection'][f['principal']]
+    run = issue_role_run(source, action_resources=['eios:action:' + EFFECT + ':1'], role_parameters=selected,
+                         policy_parameters={**selected, **plan['role_policies'][f['principal']]})
+    api.authenticate(plan['planner_token'], world='real').bind_effect_context(
+        step_id=plan['step'], step_revision=1, goal_revision=1, consumer_revision=1, control_revision=1,
+        run_id=run.run_id, run_token=run.token, executor_token=plan['executor_token'])
+    command = dict(plan['commands'][0], run_id=run.run_id, request_id='role-' + run.run_id,
+                   trigger_event_id=str(uuid.uuid4()), not_after=run.expires_at.isoformat(), runtime_profile='deepseek-flash')
+    with check_admission(admin, plan, owner, persona, [ROLE_BINDING], monkeypatch):
+        activated = activate_role_plan(source=source, queue_service=owner, run=run, command=command, body='role activation',
+                                       **selected, **plan['role_catalogs'][f['principal']])
+        assert activated['run_id'] == run.run_id

@@ -262,20 +262,17 @@ class RoleRunLauncher:
         plan=decision['plan'];recipe=plan['recipe'];revisions=decision['revisions']
         planner.bind_effect_context(step_id=recipe['step_id'],step_revision=revisions['PlanStep'],goal_revision=revisions['Goal'],
             consumer_revision=revisions['Consumer'],control_revision=revisions['EffectControl'],run_id=run.run_id,run_token=run.token,executor_token=self._current(self.executor_token))
-        # ADR-048: the lane picks the queue and, for the synthetic lane, the deterministic-test profile.
-        from nexloop_eios.lane_queue import lane_choice
-        queue,runtime_profile=lane_choice(queue_service,plan['consumer_id'],self.queue,self.settings['runtime_profile'])
         command={'schema_version':'1.0','run_id':run.run_id,'tenant_id':source._session.authentication.tenant_id,'world_id':'real','mode':'real',
             'request_id':'plan-reevaluate-'+run.run_id,'trigger_event_id':str(uuid.uuid4()),'role_ref':'role:pending','consumer_ref':'consumer:'+plan['consumer_id'],
             # The Role Run's formal Goal object at the bound revisions (the Role core reads it); the plan's NX-022 goal
             # version is enforced by the precheck control snapshot and by the outcome write (plan version current).
             'goal_version_ref':f"goal:{decision['goal_object_id']}:revision:{revisions['Goal']}:step:{revisions['PlanStep']}:control:{revisions['EffectControl']}",
-            'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':runtime_profile,
+            'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':self.settings['runtime_profile'],
             'credential_ref':'run:'+run.run_id,'budget':budget,'not_after':run.expires_at.isoformat(),'runtime_owner_epoch':1}
         kinds=sorted({t.get('kind','unknown') for t in triggers}) or ['scheduled']
         body=('复评计划 '+plan['plan_id']+' v'+str(plan['version'])+'：'+', '.join(kinds)+'；先读取最新事实与授权，'
             '可输出 no_action / needs_information / waiting_external / escalate / plan_update / action_intent。')[:8192]
-        return activate_role_plan(source=source,queue_service=queue_service,run=run,command=command,body=body,queue=queue,
+        return activate_role_plan(source=source,queue_service=queue_service,run=run,command=command,body=body,queue=self.queue,
             consumer_id=plan['consumer_id'],role_id=recipe['role_id'],link_id=recipe['link_id'],step_id=recipe['step_id'],
             offering_id=recipe['offering_id'],binding_id=recipe['binding_id'],control_id=recipe['control_id'],
             context_strategy=self.settings['context_strategy'])

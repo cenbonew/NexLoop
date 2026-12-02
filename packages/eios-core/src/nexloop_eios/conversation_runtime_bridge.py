@@ -9,6 +9,7 @@ import hashlib,hmac,re,uuid
 from nexloop_eios.action_definitions import PostgresActionDefinitionReader
 from nexloop_eios.assembly import verify_application_role
 from nexloop_eios.authorization import authenticate_service
+from nexloop_eios.lane_queue import lane_choice
 from nexloop_eios.postgres_artifacts import canonical_payload
 from nexloop_eios.run_credentials import AUDIENCE
 from nexloop_eios.runtime_activation import RuntimeActivationPort,_command,_input_digest
@@ -89,8 +90,12 @@ class ConversationRuntimeBridge(_SignedMessagePort):
         self._backend=backend
         if getattr(self.session,'identity_kind',None)=='browser':raise MessageRuntimeUnavailable()
 
-    def bind_message(self,*,message_id,run_token,command,queue='operations'):
+    def bind_message(self,*,message_id,run_token,command,queue=None):
         try:
+            if queue is None:
+                consumer_id = command['consumer_ref'].removeprefix('consumer:')
+                queue, profile = lane_choice(self.services, consumer_id, 'operations', command['runtime_profile'])
+                command = {**command, 'runtime_profile': profile}
             _message_id(message_id);text,digest=_command(command)
             message=self._call('message',message_id=message_id)
             run=authenticate_service(self.pool,run_token,world='real',run_id=command['run_id'],audience=AUDIENCE)
