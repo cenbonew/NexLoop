@@ -93,8 +93,9 @@ def _stop_immediately(bindir, data):
 def _template_directory(bindir):
     """This process's bootstrapped data directory (built once): initdb, loopback declaration, bootstrap, clean stop.
 
-    Any failure stops whatever was started, removes this attempt's mkdtemp root and is remembered: later calls raise the
-    same error instead of building (and leaking) one more template per pg test.
+    Any failure stops whatever was started and removes this attempt's mkdtemp root. An initdb failure is not cached (the
+    next test retries); a start or bootstrap failure is remembered: later calls raise the same error instead of building
+    (and leaking) one more template per pg test.
     """
     if 'failure' in _TEMPLATE:
         failure = _TEMPLATE['failure']
@@ -117,7 +118,9 @@ def _template_directory(bindir):
             if start_attempted:
                 _stop_immediately(bindir, data)
             _discard_failed_pg_setup(root, 'nexloop-pg-template-', failure)
-            _TEMPLATE['failure'] = failure
+            if start_attempted:
+                # initdb failures (e.g. a full quota) stay retryable by the next test; a start/bootstrap failure is cached.
+                _TEMPLATE['failure'] = failure
             raise
         _TEMPLATE.update(data=data, root=root)
     return _TEMPLATE['data']
