@@ -389,15 +389,20 @@ def inventory_compare(before, after, *, prefix='nexloop'):
     A baseline (phase baseline, taken after deployment) is compared on its non-NexLoop entries only. Units that start and stop on
     their own (TriggeredBy) and login sessions (user@<uid>) are listed apart, never a change. A firewall that either side could not
     read (firewall_unreadable, or the hash of an empty rule set an ordinary account recorded) is a problem, never a pass."""
-    problems, added = [], {}
+    problems, added, nexloop_after = [], {}, {}
     baseline = before.get('phase') == 'baseline'
     on_demand = set(before.get('on_demand_units') or []) | set(after.get('on_demand_units') or [])
     transient = {'appeared': [], 'disappeared': [], 'changed': []}
     for section in INVENTORY_SECTIONS:
         b, a = before.get(section, {}), after.get(section, {})
         if baseline:
+            # Both sides drop NexLoop's entries (listening included: inventory.py tags the planned ports owner=nexloop in the
+            # baseline and after phases alike), so `added` counts only non-NexLoop newcomers; NexLoop's own entries on the after
+            # side are counted apart in `nexloop_after`. Dropping them on both sides cannot hide a problem: a key whose owner
+            # flips between the two sides still shows as removed or as a non-NexLoop addition.
             b = {k: v for k, v in b.items() if not _nexloop_entry(k, v, prefix)}
-            a = {k: v for k, v in a.items() if not _nexloop_entry(k, v, prefix)} if section != 'listening' else a
+            nexloop_after[section] = sum(1 for k, v in a.items() if _nexloop_entry(k, v, prefix))
+            a = {k: v for k, v in a.items() if not _nexloop_entry(k, v, prefix)}
         if section == 'units':
             moving = {k for k in set(b) | set(a) if k in on_demand or _USER_SESSION.fullmatch(k)}
             transient['appeared'] += sorted(k for k in moving if k in a and k not in b)
@@ -442,6 +447,7 @@ def inventory_compare(before, after, *, prefix='nexloop'):
         details['units_on_demand_or_session'] = {k: v for k, v in transient.items() if v}  # a hint, not a change
     if baseline:
         details['before_is_baseline'] = True
+        details['nexloop_after'] = nexloop_after
     return {'checks': {'existing_services_unchanged': not problems}, 'details': {'inventory': details}}
 
 

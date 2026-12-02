@@ -223,3 +223,23 @@ def test_compose_labels_give_each_projects_running_services():
     assert I.parse_compose_labels(text) == {'nexloop-app': ['api'], 'nexloop-simulation': ['sim-agent-host', 'sim-runtime-worker'],
                                             'sim-renamed': ['sim-world-files']}
     assert I.parse_compose_labels('') == {}
+
+
+def test_a_baseline_drops_nexloop_listeners_on_both_sides_and_counts_them_apart():
+    port_line = lambda p: f'LISTEN 0 4096 192.0.2.10:{p} 0.0.0.0:*\n'  # noqa: E731
+    ss = port_line(8443) + port_line(22)
+    common = {'firewall_algorithm': 2, **v2()}
+    baseline = {'phase': 'baseline', **common, 'listening': I.parse_ss(ss, planned={8443, 8080}, phase='baseline')}
+    after = {'phase': 'after', **common, 'listening': I.parse_ss(ss + port_line(8080), planned={8443, 8080}, phase='after')}
+    result = D.inventory_compare(baseline, after)['details']['inventory']
+    # NexLoop's own ports (8443 already there, 8080 new) are not counted as additions; they are counted apart.
+    assert result['problems'] == [] and result['added']['listening'] == 0 and result['nexloop_after']['listening'] == 2
+    # Not wider: a foreign listener is still a non-NexLoop addition, a removed one still a removal, and a planned port whose
+    # owner flips to another service (planned set changed) is still found.
+    foreign = {**after, 'listening': I.parse_ss(ss + port_line(9000), planned={8443, 8080}, phase='after')}
+    assert D.inventory_compare(baseline, foreign)['details']['inventory']['problems'] == ['non_nexloop_addition:listening']
+    gone = {**after, 'listening': I.parse_ss(port_line(8443), planned={8443, 8080}, phase='after')}
+    assert D.inventory_compare(baseline, gone)['details']['inventory']['problems'] == ['removed:listening']
+    flipped = {**after, 'listening': I.parse_ss(ss, planned={22}, phase='after')}
+    assert D.inventory_compare(baseline, flipped)['details']['inventory']['problems'] != []
+    assert D.inventory_compare({**baseline, 'phase': 'before'}, after)['details']['inventory'].get('nexloop_after') is None

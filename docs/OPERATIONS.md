@@ -342,6 +342,11 @@ Compose 的绑定挂载（`volumes:` 中 `<主机路径>:<容器路径>`）在�
     3. `up -d`；
     4. 之后 `post_deploy_check.py` 第 8 项 `data_dirs` 再查一次。
   - **范围**：只覆盖 APP_HOST compose 中 `${NEXLOOP_ROOT}/data/*` 的 bind。DATA_HOST 和参考端点 compose 的 bind 目录不在范围内。`secrets:` 中 `file:` 指向的源文件缺失时，Compose 会直接拒绝启动，比绑定挂载更安全。
+- **post_deploy_check 的 database / clock_skew 两项**（3461b1b3 切换后补，2026-12-02）：
+  - `--database-url-file` 指向的 DSN 必须登录为只读角色，并对 `control.schema_migrations` 有 SELECT 权限（读 lineage）。metrics 角色没有这项权限，会以 InsufficientPrivilege 判失败；本次不改角色授权。
+  - 宿主 python 没有 psycopg 时，检查以输入错误退出（exit 2），并提示改用容器方式，不会因 ImportError 崩溃。
+  - 容器方式：加 `--database-container-image <backend 镜像> --database-container-network container:<app-net 容器>`，两项在一次性 backend 容器中运行（与 doctor 写法相同：`--rm`、只读根、`--cap-drop ALL`、no-new-privileges，DSN 文件和本检出的源码只读挂载），只回传两项的 JSON。
+  - APP_HOST_NAME 在本机解析不了时（gateway/routes 返回 0），加 `--resolve-address <网关 IP>`：curl 用 `--resolve` 固定解析，TLS 仍按 APP_HOST_NAME 做 SNI 和证书校验；地址不出现在输出中。
 
 ### 8a.6 `sed -i` 会换 inode：容器看不到新内容
 
