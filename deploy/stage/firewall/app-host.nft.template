@@ -6,8 +6,18 @@
 # or the internal ports. NX-035 M8: the pgBackRest TLS server (repo1) on the host accepts DATA_HOST only. The reference endpoint
 # admits the effect worker network only (run sheet 4.2), and the trusted staff networks for its staff page when STAFF_ALLOW_CIDRS is set.
 table inet nexloop_stage {
+  chain synth_lane {
+    ip daddr __DATA_HOST_ADDR__ tcp dport __PG_PORT__ accept
+    # Local input has no outgoing bridge. Only forwarded peers qualify, never the bridge gateway.
+    ip saddr __SYNTH_LANE_CIDR__ ip daddr __SYNTH_LANE_CIDR__ oifname "__SYNTH_LANE_BRIDGE__" accept
+    counter drop
+  }
   chain input {
     type filter hook input priority filter - 1; policy accept;
+    meta nfproto ipv6 iifname "__SYNTH_LANE_BRIDGE__" drop
+    ip saddr __SYNTH_LANE_CIDR__ udp dport 53 drop
+    ip saddr __SYNTH_LANE_CIDR__ tcp dport 53 drop
+    ip saddr __SYNTH_LANE_CIDR__ jump synth_lane
     ip saddr __DATA_HOST_ADDR__ tcp dport __PGBACKREST_TLS_PORT__ accept
     tcp dport __PGBACKREST_TLS_PORT__ drop
   }
@@ -16,6 +26,8 @@ table inet nexloop_stage {
     # Replies of admitted connections: the DNAT'ed reply leaves the container with its own source address, so the original-
     # destination drop rules below would otherwise drop it (2026-10-14 first start: APP_HOST -> PostgreSQL SYN-ACKs dropped).
     ct direction reply accept
+    ip saddr __SYNTH_LANE_CIDR__ jump synth_lane
+    meta nfproto ipv6 iifname "__SYNTH_LANE_BRIDGE__" drop
     ct original ip daddr __APP_HOST_ADDR__ ct original proto-dst { __GATEWAY_HTTPS_PORT__, __GATEWAY_REDIRECT_PORT__ } ip saddr __TRUSTED_LAN_CIDR__ accept
     ct original ip daddr __APP_HOST_ADDR__ ct original proto-dst { __GATEWAY_HTTPS_PORT__, __GATEWAY_REDIRECT_PORT__ } drop
     # Owner ruling 2026-10-15 (run sheet 4.2): the reference endpoint (deploy/stage/reference-endpoint, published by DNAT on
