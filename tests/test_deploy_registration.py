@@ -328,3 +328,28 @@ def test_a_tenant_readback_that_differs_stops_before_register(tmp_path):
 def test_a_register_dry_run_prints_the_commands_only(tmp_path):
     code, lines, fake = run_steps(tmp_path, '--step', 'register', '--dry-run')
     assert code == 0 and fake.calls == [] and [c['name'] for c in lines[0]['commands']] == ['readback', 'running', 'register']
+
+
+def show_cli(a, *extra, at='now'):
+    import contextlib
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = archive.main(['show-registration', '--root', str(a['root']), '--tenant', TENANT, '--lane', 'lane-a', '--at', at,
+                             '--reader', 'reader-a', *extra])
+    return code, json.loads(out.getvalue())
+
+
+def test_show_registration_fixed_argv_at_now_and_signatures(arc):
+    """The sudoers entry's argv: `--at now` resolves to the current second; --allowed-signers verifies every record first."""
+    register(arc, inputs(arc['rid']))
+    code, shown = show_cli(arc, '--allowed-signers', str(arc['allowed']))
+    assert code == 0 and shown['release']['release_id'] == arc['rid'] and set(shown) == {'ok', 'registration_sha256', 'lane', 'release', 'effective_at', 'registration_id'}
+    assert show_cli(arc, at='2026-12-02T00:59:59Z')[0] == 1  # before effective_at: nothing in effect
+    _, other = keypair(arc['tmp'], 'other-key')
+    code, refused = show_cli(arc, '--allowed-signers', str(other))
+    assert code == 1 and refused['refused'].startswith('registration signature:')
+    record = next(p for p in G.directory(arc['root']).glob('*.json') if not p.name.endswith('.tenant-readback.json'))
+    make_writable(record.parent)
+    Path(str(record) + '.sig').unlink()
+    assert show_cli(arc)[0] == 0  # without --allowed-signers the projection is unchanged (existing callers)
+    assert show_cli(arc, '--allowed-signers', str(arc['allowed']))[0] == 1

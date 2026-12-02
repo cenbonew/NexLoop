@@ -83,6 +83,7 @@ archive.py show-registration --root R --tenant <id> --lane <name> --at <UTC> --r
 - 只返回当时生效的那条记录，按该 reader 的 `fields` 裁剪。
 - reader 不在记录的 `readers` 里就拒绝。
 - 入口应配成单条 argv 的强制命令（例如 sudoers 只准这一条），不经 ssh 读任意文件。
+- 已落成：`deploy/release/show-registration.sudoers.template`，说明见 [show-registration-sudoers.md](show-registration-sudoers.md)。其中 `--allowed-signers` 先验证每条登记的签名，`--at now` 取当前 UTC 秒。
 
 ## 4. 越级条款（D6，照抄 INTAKE-CHECKLIST §2 第 7 条）
 

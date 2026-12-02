@@ -21,7 +21,9 @@ Layout under <RELEASE_ROOT> (a parameter; never a path written in the repository
     archive.py prune  --root R [--apply] [--now ISO]                 image archives outside retention (dry run by default)
     archive.py register --root R --key K --input -|F                 write one deployment registration (+ its deployments.json anchor)
     archive.py check-registration --root R --allowed-signers F [--deploy-log F] [--current F --tenant T --lane L --at UTC]
-    archive.py show-registration --root R --tenant T --lane L --at UTC --reader NAME   the restricted entry's projection
+    archive.py show-registration --root R [--allowed-signers F] --tenant T --lane L --at UTC|now --reader NAME   the restricted
+                          entry's projection; `--at now` is the current UTC second, so the sudoers entry can be one fixed argv
+                          (deploy/release/show-registration.sudoers.template)
 
 Each command prints one JSON object. Exit codes: 0 ok, 1 refused, 2 input or environment error, 3 a required tool is missing.
 """
@@ -315,6 +317,7 @@ def main(argv=None):
             p.add_argument('--at')
         if name == 'show-registration':
             p.add_argument('--reader', required=True)
+            p.add_argument('--allowed-signers', type=Path, help='verify every registration signature before showing')
         if name in ('seal', 'check', 'record-deployment'):
             p.add_argument('--release-id', required=True)
         if name in ('seal', 'check'):
@@ -354,7 +357,9 @@ def main(argv=None):
         elif args.command == 'show-registration':
             if not (args.tenant and args.lane and args.at):
                 raise release.InputError('--tenant, --lane and --at')
-            result = registration.show(args.root, tenant=args.tenant, lane=args.lane, at=args.at, reader=args.reader)
+            at = datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ') if args.at == 'now' else args.at
+            result = registration.show(args.root, tenant=args.tenant, lane=args.lane, at=at, reader=args.reader,
+                                       allowed_signers=args.allowed_signers)
         elif args.command == 'record-deployment':
             at = datetime.fromisoformat(args.at.replace('Z', '+00:00')) if args.at else None
             result = record_deployment(args.root, args.release_id, known_good=args.known_good, at=at)

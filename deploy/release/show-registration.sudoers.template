@@ -1,0 +1,7 @@
+# NexLoop deployment registration: the restricted read entry `show-registration` (AT-048 segment A, DEPLOY-REGISTRATION-DESIGN r2 D4).
+# Rendered by scripts/deploy/show_registration_sudoers.py (it fills the caller, tenant and reader tokens and nothing else); installed
+# 0440 root:root as /etc/sudoers.d/nexloop-show-registration. Install and read-back: docs/release/show-registration-sudoers.md.
+# One fixed argv, run as nexloop-release, no shell, no caller-supplied argument: sudo refuses any other argument list.
+# The tools directory is a root-owned copy (0755/0644 root:root) the caller and nexloop-release cannot modify.
+Cmnd_Alias NEXLOOP_SHOW_REGISTRATION = /usr/bin/python3 -I /usr/local/lib/nexloop-release-tools/scripts/release/archive.py show-registration --root /srv/nexloop/releases --allowed-signers /usr/local/lib/nexloop-release-tools/deploy/release/allowed_signers --tenant @TENANT_ID@ --lane operations --at now --reader @READER@
+@CALLER@ ALL = (nexloop-release) NOPASSWD: NEXLOOP_SHOW_REGISTRATION
