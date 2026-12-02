@@ -524,6 +524,12 @@ networks:
   claim_egress:
     ipam:
       config: [{subnet: "${CLAIM_EGRESS_CIDR:?claim workers' model egress network}"}]
+  synth_lane:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "${SYNTH_LANE_BRIDGE:?synthetic lane bridge}"
+    ipam:
+      config: [{subnet: "${SYNTH_LANE_CIDR:?synthetic lane network}"}]
   agent_link:
     internal: true
     ipam:
