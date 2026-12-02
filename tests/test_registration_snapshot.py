@@ -102,6 +102,12 @@ def test_ignored_service_leaves_running_and_is_reported():
     assert value['ignored'] == ['nexloop-app-valkey-1'] and 'valkey' not in roles(value['running'])
 
 
+def test_ignored_container_mounting_the_run_profile_refused():
+    # An ignored service whose container mounts the lane run profile would claim from the lane unregistered: refused, not dropped.
+    with pytest.raises(S.Refused, match='ignored container mounts the run profile: nexloop-app-api-4'):
+        run(stage(extra=container('api', index=4, profile=True)), ignore_services=('api',))
+
+
 @pytest.mark.parametrize('ignore', ['message-relay', 'agent-host', 'plan-reevaluator'])
 def test_required_or_claimant_service_cannot_be_ignored(ignore):
     with pytest.raises(S.Refused, match='cannot be ignored'):
@@ -199,8 +205,8 @@ def test_cli_manifest_without_the_image(tmp_path):
     assert code == 2 and value['ok'] is False and 'nexloop-endpoint-endpoint-1' in value['detail']
 
 
-@pytest.mark.skipif(shutil.which('ssh-keygen') is None, reason='ssh-keygen required')
 def test_cli_manifest_signature(tmp_path):
+    assert shutil.which('ssh-keygen'), 'ssh-keygen required (no skip: CI counts a skip as suite_not_clean)'
     release_dir = manifest(tmp_path / 'r', {'backend': BACKEND, 'agent-host': HOST, 'gateway': GATEWAY, 'reference-endpoint': ENDPOINT})
     key = tmp_path / 'key'
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)

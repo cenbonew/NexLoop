@@ -24,7 +24,7 @@ What it prints (one JSON line, the shape stage_release's register step and regis
     c. every running container of each --queue-claimant-service: services that claim from the lane queue without the run profile
        mount (e.g. plan-reevaluator when its read-back queue is the lane's), named explicitly - no queue value is built in.
   A named executor or queue-claimant service without a running container is refused (a listed claimant never silently drops out),
-  and an ignored service can never be a claimant or a required role.
+  and an ignored service can never be a claimant or a required role; an ignored container mounting the run profile is refused.
 - run_profile_sha256: sha256 of the run profile file's bytes; every mounting container must mount the same host file.
 - The four required roles (registration.REQUIRED_ROLES) must be in running and in claimants, else refused (before any register).
 Exit 0 printed, 2 refused (with {"ok": false, "error", "detail"}). Standard library only (the signature check uses scripts/release).
@@ -78,6 +78,8 @@ def snapshot(containers, run_profiles, digests, *, run_profile_mount, executor_s
         if not role:
             raise Refused('a running container without a Compose service label: ' + name)
         if role in ignore_services:
+            if any(m.get('destination') == run_profile_mount for m in c.get('mounts') or []):
+                raise Refused('an ignored container mounts the run profile: ' + name)
             ignored.append(name)
             continue
         if not _NAME.fullmatch(role) or not _NAME.fullmatch(name) or not _IMAGE.fullmatch(image):
