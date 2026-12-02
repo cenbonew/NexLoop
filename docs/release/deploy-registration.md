@@ -40,6 +40,10 @@
 
 1. 在专道 relay 容器里运行 `python -m nexloop_eios.identity_readback`。它用容器自有的服务凭据做服务端认证，只输出 `tenant_id`、`subject_principal_id`、`world`、`read_at`。输出的 `tenant_id` 必须等于私有配置里的 `vars.tenant_id`，配置值只用来比对；不等就停，不写登记。
 2. `running` 命令输出当场的现行投影：`running`、`claimants`、`run_profile_sha256`。
+   - 命令：`scripts/deploy/registration_snapshot.py`（只读：docker inspect、签名 manifest 和 run profile 文件字节）。
+   - `running`：两个 Compose 项目中所有 running 容器，image ID 必须在签名 manifest 中，否则拒绝。
+   - `claimants`：挂载 lane run profile 的容器，加上 `--executor-service`（agent-host），再加上 `--queue-claimant-service` 显式名单。名单按现场只读读回的队列值确定，代码里不写死任何队列；名单里的服务没有 running 容器时拒绝。
+   - 四个必备角色缺任何一个都会拒绝，拒绝发生在 register 之前。
 3. 在发布宿主上以 release 用户运行 `archive.py register --input -`。输入经 stdin 传入，不进 argv；日志只记输入的 sha256。返回的 `registration_id` 和 `registration_sha256` 写进本步日志行，即锚点 2。
 4. 入口登记文件 `registration_entry` 由负责人批准，内容是专道名和队列、`not_deployed`、`read_entry`、`readers`。
 

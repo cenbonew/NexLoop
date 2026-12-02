@@ -80,7 +80,7 @@
     },
     "register": {
       "readback": {"host": "app", "user": "deploy", "argv": ["docker", "exec", "<LANE_RELAY_CONTAINER>", "python", "-m", "nexloop_eios.identity_readback", "--database-url-file", "<CONTAINER_DSN_FILE>", "--credential-file", "<CONTAINER_SERVICE_CREDENTIAL_FILE>", "--world", "real"]},
-      "running": {"host": "app", "user": "deploy", "argv": ["<command printing JSON {running: [{role, instance, image_id, manifest_digest}], claimants: [{role, instance, image_id}], run_profile_sha256}>"]},
+      "running": {"host": "app", "user": "deploy", "argv": ["python3", "-I", "{release_tools}/scripts/deploy/registration_snapshot.py", "--project", "nexloop-app", "--project", "nexloop-endpoint", "--release-dir", "{release_root}/releases/{release_id}", "--allowed-signers", "{allowed_signers}", "--run-profile-mount", "/etc/nexloop/relay-run-profile.json", "--executor-service", "agent-host", "--queue-claimant-service", "<SERVICE CLAIMING THE LANE QUEUE, from the read-back queue values>"]},
       "register": {"host": "ci", "user": "release", "argv": ["python3", "{release_tools}/scripts/release/archive.py", "register", "--root", "{release_root}", "--key", "{signing_key}", "--input", "-"]}
     },
     "post": {
