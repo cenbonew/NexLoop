@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """S6 stage acceptance: a read-only helper that finds the values of the private configuration's `inputs` on stage.
 
-    uv run --frozen python scripts/acceptance/s6_stage_inputs.py --config PRIVATE.json [--days 14] [--personas simulated_agent,synthetic] [--only semantic]
+    uv run --frozen python scripts/acceptance/s6_stage_inputs.py --config PRIVATE.json [--days 14] [--since UTC] [--personas simulated_agent,synthetic] [--only semantic]
         [--extraction-file DERIVED.json]
 
 It connects only as roles.inspector (on stage the bootstrap DSN from the private configuration), sets the session read only before the
@@ -56,14 +56,17 @@ def _iso(t):
     return t.astimezone(datetime.UTC).replace(microsecond=0).isoformat()
 
 
-def probe(db, tenant, *, now, days=14, personas=('simulated_agent', 'synthetic'), template=None, extraction=None):
+def probe(db, tenant, *, now, days=14, personas=('simulated_agent', 'synthetic'), template=None, extraction=None, since=None):
     """Every input's candidates and sources (db: a read-only connection)."""
     db.execute("select set_config('eios.tenant_id',%s,false)", (tenant,))  # the tables' tenant_boundary policy (a non-superuser bootstrap)
     q = lambda sql, *a: db.execute(sql, a).fetchall()  # noqa: E731
     src = {}
 
     # window, erasure_consumer_id: the synthetic Consumers' Runs with semantic reads -----------------------------------------------
-    since = now - datetime.timedelta(days=days)
+    # --since (AT-048 B0: nothing before a promotion): the lookback starts at the later of now - days and since, and the window's
+    # 1 h margin never reaches before it.
+    floor = since
+    since = now - datetime.timedelta(days=days) if floor is None else max(now - datetime.timedelta(days=days), floor)
     # I34 (b): a Run has a miss when one of its reads was not covered (read_missed); the extraction column comes with I34 (a), and an
     # older record takes the derived value (access_id -> terms | fallback) when one is given.
     has_extraction = q("""select exists(select 1 from information_schema.columns where table_schema='runtime'
@@ -91,7 +94,7 @@ def probe(db, tenant, *, now, days=14, personas=('simulated_agent', 'synthetic')
         n = consumers.setdefault(consumer, [0, 0])
         n[0] += 1
         n[1] += bool(miss)
-    stats = {'lookback_days': days, 'personas': list(personas), 'runs': len(runs), 'runs_with_miss': sum(bool(r[3]) for r in runs),
+    stats = {'lookback_days': days, **({'since': _iso(since)} if floor is not None else {}), 'personas': list(personas), 'runs': len(runs), 'runs_with_miss': sum(bool(r[3]) for r in runs),
              'consumers': len(consumers), 'consumers_with_miss': sum(1 for n in consumers.values() if n[1]),
              'wide_reads': sum(1 for r in runs if (r[4] or 0) >= WIDE)}
     if not stats['runs_with_miss']:
@@ -99,7 +102,7 @@ def probe(db, tenant, *, now, days=14, personas=('simulated_agent', 'synthetic')
                                 '(simulated_agent Consumers asking for what the semantic layer does not resolve), then probe again', evidence=stats)
     else:
         first, last = runs[0][1], runs[-1][2]
-        window = {'since': _iso(first - datetime.timedelta(hours=1)), 'until': _iso(min(last + datetime.timedelta(hours=1), now))}
+        window = {'since': _iso(max(first - datetime.timedelta(hours=1), since) if floor is not None else first - datetime.timedelta(hours=1)), 'until': _iso(min(last + datetime.timedelta(hours=1), now))}
         if stats['consumers_with_miss'] < 4:
             src['window'] = blocked(f"{stats['consumers_with_miss']} synthetic Consumers with misses; the holdouts need at least 4 cluster units",
                                     'add synthetic interactions from more simulated_agent Consumers', candidates=[window], evidence=stats)
@@ -212,6 +215,7 @@ def main(argv=None, out=sys.stdout, now=None):
     p = argparse.ArgumentParser(description='S6 stage: read-only probe of the configuration inputs')
     p.add_argument('--config', required=True)
     p.add_argument('--days', type=int, default=14)
+    p.add_argument('--since', help='UTC instant (e.g. 2026-12-02T10:34:03Z): read nothing recorded before it; the window starts no earlier')
     p.add_argument('--personas', default='simulated_agent,synthetic')
     p.add_argument('--only', choices=['semantic'], help='the second probe (after at023): draft and report semantic alone')
     p.add_argument('--extraction-file', help='I34 (c): derived {access_id, extraction} rows for reads older than the extraction column')
@@ -224,6 +228,16 @@ def main(argv=None, out=sys.stdout, now=None):
         personas = tuple(x for x in a.personas.split(',') if x)
         if not personas or not set(personas) <= {'simulated_agent', 'synthetic', 'real'} or not 1 <= a.days <= 90:
             raise C.Refused('--personas simulated_agent,synthetic[,real]; --days 1..90')
+        since = None
+        if a.since is not None:
+            try:
+                since = datetime.datetime.fromisoformat(a.since.replace('Z', '+00:00'))
+            except ValueError:
+                raise C.Refused('--since: an ISO 8601 UTC instant') from None
+            if since.tzinfo is None or since.utcoffset() != datetime.timedelta(0):
+                raise C.Refused('--since: an ISO 8601 UTC instant')
+            if since > (now or datetime.datetime.now(datetime.UTC)):
+                raise C.Refused('--since: not in the future')
         inputs = config.get('inputs') if type(config.get('inputs')) is dict else {}
         try:
             extraction = None if a.extraction_file is None else load_extraction(Path(a.extraction_file).read_text(encoding='utf-8'))
@@ -233,7 +247,7 @@ def main(argv=None, out=sys.stdout, now=None):
             raise C.Refused(f'--extraction-file: {error}') from None
         with C.connect_read_only(dsn_file) as db:
             src = probe(db, config['tenant_id'], now=now or datetime.datetime.now(datetime.UTC), days=a.days, personas=personas,
-                        template=inputs.get('candidate_template'), extraction=extraction)
+                        template=inputs.get('candidate_template'), extraction=extraction, since=since)
     except C.Refused as error:
         print(json.dumps({'refused': str(error)}), file=out)
         return 2

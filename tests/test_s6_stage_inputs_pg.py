@@ -6,7 +6,7 @@ import io
 import json
 import sys
 import uuid
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
@@ -165,3 +165,23 @@ def test_a_fallback_read_counts_as_a_miss_from_the_derived_file(stage, tmp_path)
     derived.write_text(json.dumps([{'access_id': ids[0], 'extraction': 'maybe'}]))
     code, text, refused = call(stage, '--extraction-file', str(derived))
     assert code == 2 and 'extraction-file' in refused['refused'] and str(tmp_path) not in text
+
+
+def test_since_reads_nothing_before_it_and_the_window_starts_no_earlier(stage):  # noqa: F811 - the imported fixture
+    # AT-048 B0: the fixture's Runs are about an hour old; a since after them leaves nothing, one just before keeps them all.
+    after = (stage['now'] + timedelta(minutes=1)).astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    code, _, doc = call(stage, '--since', after)
+    assert code == 1 and doc['sources']['window']['status'] == 'blocked' and doc['sources']['window']['evidence']['runs'] == 0
+    assert doc['sources']['window']['evidence']['since'] == after.replace('Z', '+00:00')
+    earlier = stage['now'] - timedelta(minutes=70)
+    floor = earlier.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+    _, _, full = call(stage)
+    _, _, cut = call(stage, '--since', floor)
+    assert cut['sources']['window']['evidence']['runs'] == full['sources']['window']['evidence']['runs']
+    assert cut['inputs']['evolution']['window']['since'] >= floor.replace('Z', '+00:00')
+
+
+def test_since_must_be_a_past_utc_instant(stage):  # noqa: F811 - the imported fixture
+    for bad in ('yesterday', '2026-12-02T10:34:03', '2026-12-02T10:34:03+08:00', '2999-01-01T00:00:00Z'):
+        code, _, doc = call(stage, '--since', bad)
+        assert code == 2 and doc['refused'].startswith('--since')
