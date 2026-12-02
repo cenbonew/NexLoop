@@ -166,6 +166,11 @@
         "name": "alert-notify",
         "timer": "nexloop-alert-notify.timer",
         "service": "nexloop-alert-notify.service"
+      },
+      {
+        "name": "backup-repo-probe",
+        "timer": "nexloop-backup-repo-probe.timer",
+        "service": "nexloop-backup-repo-probe.service"
       }
     ]
   }

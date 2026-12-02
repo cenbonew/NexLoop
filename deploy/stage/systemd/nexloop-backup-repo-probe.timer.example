@@ -1,0 +1,10 @@
+[Unit]
+Description=NexLoop backup repository probe, every 5 minutes (second 40, away from the host health tick)
+
+[Timer]
+OnCalendar=*-*-* *:00/5:40
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -47,6 +47,8 @@ ROLES = {'data_host': 'nexloop_host_recorder_data_host', 'app_host': 'nexloop_ho
 SHA = re.compile(r'[0-9a-f]{40}')
 PATH = re.compile(r'/[A-Za-z0-9._/-]+')
 PROBE = 'scripts/deploy/host_health_probe.py'
+# Shipped beside the host probe, same venv (psycopg); its own unit and timer are installed by hand (docs/implementation/backup-repo-probe.md).
+BACKUP_REPO_PROBE = 'scripts/deploy/backup_repo_probe.py'
 REQUIREMENTS = 'deploy/host-health/requirements.txt'
 UNITS = {'nexloop-host-health.service': 'deploy/stage/systemd/nexloop-host-health.service.example',
          'nexloop-host-health.timer': 'deploy/stage/systemd/nexloop-host-health.timer.example'}
@@ -242,6 +244,7 @@ def release(root, config, runner, trust):
             shutil.rmtree(target)  # an interrupted build of the same sha
         work = Path(tempfile.mkdtemp(dir=base, prefix='.build-'))
         (work / 'host_health_probe.py').write_text(git_show(config, PROBE, runner))
+        (work / 'backup_repo_probe.py').write_text(git_show(config, BACKUP_REPO_PROBE, runner))
         (work / 'requirements.txt').write_text(git_show(config, REQUIREMENTS, runner))
         for unit, source in UNITS.items():
             (work / unit).write_text(git_show(config, source, runner))

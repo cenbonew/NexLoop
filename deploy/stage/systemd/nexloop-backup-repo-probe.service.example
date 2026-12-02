@@ -1,0 +1,34 @@
+# Backup repository probe (incident 2026-12-02; docs/implementation/backup-repo-probe.md): free space of the pgBackRest repository
+# volume(s) and pg_stat_archiver failures, on APP_HOST (where repo1 is mounted). Example only: copy to /etc/systemd/system/ without
+# the .example suffix, then `systemctl daemon-reload` and `systemctl enable --now nexloop-backup-repo-probe.timer` (B class, owner
+# confirms).
+# It runs as root only to statvfs the repository mount point (owned by the repository user) and to read its 0600 root configuration
+# and DSN file; it runs no command and writes only its state file. The archiver is read through a non-superuser read-only login.
+# A finding exits 1: the scheduled run fails, host health records it (timer key backup-repo-probe) and the notifier sends it.
+[Unit]
+Description=NexLoop backup repository probe (volume free space, WAL archive failures)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nexloop/host-health/current/venv/bin/python -I -B /opt/nexloop/host-health/current/backup_repo_probe.py --config /etc/nexloop/backup-repo-probe.json
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+TimeoutStartSec=60
+StateDirectory=nexloop-backup-repo-probe
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/nexloop-backup-repo-probe
+StandardError=journal
+# Findings are journal lines of priority err: `journalctl -p err -u nexloop-backup-repo-probe`.
