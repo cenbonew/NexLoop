@@ -1,0 +1,10 @@
+{
+  "schema": "nexloop-backup-repo-probe/1",
+  "host_label": "stage",
+  "state_file": "/var/lib/nexloop-backup-repo-probe/state.json",
+  "volumes": [{"name": "pg-repo1", "path": "<PG_REPO1_MOUNT_POINT>"}],
+  "min_free_ratio": 0.15,
+  "min_free_bytes": 10737418240,
+  "require_mount": true,
+  "archiver": {"dsn_file": "/etc/nexloop/backup-repo-probe.metrics.dsn", "failed_delta_min": 1, "failing_minutes": 10}
+}
