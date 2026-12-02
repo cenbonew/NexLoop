@@ -90,3 +90,11 @@ def test_resolve_address_pins_the_name_for_curl_and_is_never_printed(tmp_path, c
     base_live = [a for a in base if a not in ('--capture',) and not a.endswith('capture.json')]
     assert P.main([*base_live, '--resolve-address', 'not-an-address']) == 2
     assert json.loads(capsys.readouterr().out)['detail'] == '--resolve-address is an IP address'
+
+
+def test_a_dsn_path_with_a_colon_is_refused_in_the_container_mode(tmp_path, capsys):
+    base, _ = _cli(tmp_path)
+    colon = tmp_path / 'a:b.dsn'; colon.write_text('postgresql://ro@db.invalid/nexloop\n'); colon.chmod(0o600)
+    assert P.main([*base, '--database-url-file', str(colon), '--database-container-image', 'backend:x',
+                   '--database-container-network', 'container:app-net']) == 2
+    assert 'must not contain' in json.loads(capsys.readouterr().out)['detail']

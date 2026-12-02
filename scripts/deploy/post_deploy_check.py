@@ -31,7 +31,8 @@ read); the metrics role has no such right and the check then fails with Insuffic
 whose python lacks it, the run stops with an input error (exit 2) naming the container mode instead of crashing; with
 --database-container-image the two checks run in a one-off backend container (as the doctor does: --rm, read-only, no capability,
 no new privileges, the DSN file and this checkout's sources mounted read-only, the network of an app-net container), which prints
-only their JSON. When APP_HOST_NAME does not resolve on this host, --resolve-address <IP> pins it for checks 3-4 (curl --resolve,
+only their JSON. The container runs as the image's default user, which must be able to read the DSN file (a 0600 file
+owned by another account gives container_failed); the DSN file path must not contain ':' (docker -v splits on it). When APP_HOST_NAME does not resolve on this host, --resolve-address <IP> pins it for checks 3-4 (curl --resolve,
 so TLS still verifies APP_HOST_NAME by SNI); the address is never printed.
 It never writes, never prints a secret, a log line, an address or a credential: addresses and ports come from the stage env or the
 arguments. Reuses running_snapshot (docker CLI, Compose labels), deploy (stage env) and bootstrap (catalog, verify).
@@ -456,6 +457,8 @@ def main(argv=None):
             raise InputError('--database-container-image and --database-container-network go together')
         if args.database_container_image and not args.database_url_file:
             raise InputError('--database-container-image needs --database-url-file')
+        if args.database_container_image and ':' in str(Path(args.database_url_file).resolve()):
+            raise InputError('the DSN file path must not contain ":" (docker -v separates on it)')
         if args.database_container_network and not re.fullmatch(r'container:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', args.database_container_network):
             raise InputError('--database-container-network is container:<name>')
         if args.database_url_file:
