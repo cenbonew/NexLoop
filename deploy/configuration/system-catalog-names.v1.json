@@ -191,6 +191,16 @@
       "fixture": "tests/local_message_assembly_fixture.py:assembled_message"
     },
     {
+      "stable_name": "NexLoop.queue.synthetic",
+      "version": 1,
+      "object_types": [
+        "Consumer"
+      ],
+      "capability": "NexLoop.queue.synthetic",
+      "group": "relay",
+      "fixture": "tests/test_synthetic_lane_pg.py:test_the_synthetic_lane_end_to_end_with_its_one_claimant"
+    },
+    {
       "stable_name": "nexloop.service.scope_denial.record",
       "version": 1,
       "object_types": [

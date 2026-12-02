@@ -2275,6 +2275,11 @@
       "version": "0455",
       "name": "0455_nx062_machine_intent_world.sql",
       "sha256": "576228490a1b5f95ed1c86d69e85e1272af4bb290b1ddf6da690c2569aa30fab"
+    },
+    {
+      "version": "0456",
+      "name": "0456_synthetic_lane_queue.sql",
+      "sha256": "465e8a7ec3ddcf2b40186f3b8bbbd7660db2b580d357b34cf38d78bc03543f93"
     }
   ]
 }

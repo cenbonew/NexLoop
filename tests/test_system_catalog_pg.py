@@ -15,6 +15,8 @@ from local_message_assembly_fixture import assembled_message, business_plan, con
 from role_run_fixture import role_runtime_plan  # noqa: F401
 from runtime_effect_fixture import runtime_effect_plan  # noqa: F401
 from effect_execution_fixture import execution_plan  # noqa: F401
+from message_runtime_fixture import message_plan  # noqa: F401
+from system_catalog_fixture import publish_system_catalog
 from test_scope_denials import context_message, active_worker, denial_plan, declare_record_authority  # noqa: F401
 from test_enterprise_slot_relay_pg import publish_enterprise_action
 from datetime import UTC, datetime
@@ -35,6 +37,7 @@ COVERAGE = {
                           'RoleAssignmentScope.edit', 'nexloop.context.bind_role'},
     'denial_plan': {'nexloop.service.scope_denial.record'},
     'incentive_catalog': {'IncentiveOffering.create', 'ConsumerIncentiveOffering.create', 'IncentiveOffering.edit', 'ConsumerIncentiveOffering.edit'},
+    'synthetic_lane': {'NexLoop.queue.synthetic'},
 }
 FUNCTION_COVERAGE = {'assembled_message': {'nexloop.conversation.service_receipt'}, 'denial_plan': {'nexloop.conversation.scope_denial'}}
 
@@ -130,6 +133,12 @@ def test_role_runtime_definitions_match(role_runtime_plan, admin):  # noqa: F811
 
 def test_scope_denial_definitions_match(denial_plan, admin):  # noqa: F811
     compare(admin, denial_plan['original']['tenant'], 'denial_plan')
+
+
+def test_synthetic_lane_definition_matches(message_plan, admin):  # noqa: F811
+    # ADR-048: the synthetic lane queue Action as the lane tests publish it (tests/test_synthetic_lane_pg.py).
+    publish_system_catalog(admin, message_plan['tenant'], (), ('NexLoop.queue.synthetic',))
+    compare(admin, message_plan['tenant'], 'synthetic_lane')
 
 
 def test_the_name_list_for_t2_is_the_builders_list():

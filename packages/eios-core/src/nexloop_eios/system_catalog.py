@@ -105,6 +105,7 @@ ACTIONS = (
     ActionSpec('nexloop.context.bind', BIND_TYPES, 'nexloop.context.bind', 'relay', 'tests/local_message_assembly_fixture.py:assembled_message',
                input='context_bind'),
     ActionSpec('NexLoop.queue.operations', ('Consumer',), 'NexLoop.queue.operations', 'relay', 'tests/local_message_assembly_fixture.py:assembled_message'),
+    ActionSpec('NexLoop.queue.synthetic', ('Consumer',), 'NexLoop.queue.synthetic', 'relay', 'tests/test_synthetic_lane_pg.py:test_the_synthetic_lane_end_to_end_with_its_one_claimant'),
     ActionSpec('nexloop.service.scope_denial.record', BIND_TYPES, 'nexloop.service.scope_denial.record', 'relay', 'tests/test_scope_denials.py:denial_plan',
                input='scope_denial_record'),
     # conversation / webchat

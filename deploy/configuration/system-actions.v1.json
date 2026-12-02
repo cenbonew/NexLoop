@@ -354,6 +354,28 @@
       "group": "relay"
     },
     {
+      "stable_name": "NexLoop.queue.synthetic",
+      "version": 1,
+      "object_types": [
+        [
+          "Consumer",
+          1
+        ]
+      ],
+      "capability": [
+        "NexLoop.queue.synthetic",
+        "1.0.0"
+      ],
+      "target_systems": [
+        "postgres"
+      ],
+      "idempotency_key_fields": [
+        "request_id"
+      ],
+      "input": null,
+      "group": "relay"
+    },
+    {
       "stable_name": "Conversation.create",
       "version": 1,
       "object_types": [

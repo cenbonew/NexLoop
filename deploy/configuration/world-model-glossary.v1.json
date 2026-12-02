@@ -31,6 +31,7 @@
     "MessageAssignment.create": "创建消息分派",
     "Metric.approve": "批准指标",
     "NexLoop.queue.operations": "队列运维",
+    "NexLoop.queue.synthetic": "合成队列",
     "PlanStep.create": "创建计划步骤",
     "RoleAssignmentScope.create": "创建角色分派范围",
     "RoleAssignmentScope.edit": "编辑角色分派范围",

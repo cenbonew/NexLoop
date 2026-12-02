@@ -91,6 +91,10 @@ MESSAGE_FIELDS=('accepted_at','actor','body','conversation_id','sequence')
 # 0161: per relay principal of this manifest, the Source principal that prepares its message Contexts (READ derived in SQL
 # from the relay enrollments, docs/implementation/relay-multi-consumer-design.md §11).
 RELAY_SOURCE_RULES='relay_source_read_rules'
+# ADR-048 §2.2 (v26): the principals that may lease a queue's tasks beyond holding its Action. Applied through the configurator's
+# definer functions control.nexloop_queue_claimant_register / _revoke only; SQL enforces the registry for queue 'synthetic'.
+QUEUE_CLAIMANTS='queue_claimants'
+QUEUE_CLAIMANT={'queue','principal','purpose'}
 RELAY_SOURCE_RULE={'relay','source_principal_id','valid_until','purpose','source_task'}
 RELAY_ACTION='eios:action:nexloop.conversation.route:1'
 # Read purpose -> Action grants the principal must hold in the same manifest.
@@ -134,7 +138,7 @@ def _reject(reason):raise ServiceGrantsRejected(reason)
 
 def validate(value):
     """Structural and policy validation of the public manifest (no I/O)."""
-    if type(value) is not dict or set(value)-{RULES,MESSAGE_RULES,RETIRED,RELAY_SOURCE_RULES}!=TOP or value['schema_version']!=SCHEMA:_reject('manifest_shape')
+    if type(value) is not dict or set(value)-{RULES,MESSAGE_RULES,RETIRED,RELAY_SOURCE_RULES,QUEUE_CLAIMANTS}!=TOP or value['schema_version']!=SCHEMA:_reject('manifest_shape')
     if type(value['manifest_version']) is not int or value['manifest_version']<1:_reject('manifest_version')
     if type(value['world']) is not str or re.fullmatch(r'[a-z][a-z0-9_-]{0,79}',value['world']) is None:_reject('world')
     try:valid_from=datetime.fromisoformat(value['valid_from'])
@@ -183,6 +187,7 @@ def validate(value):
     _validate_message_rules(value,principals)
     _validate_relay_source_rules(value,principals,identifiers)
     _validate_retired(value,principals,identifiers)
+    _validate_queue_claimants(value,principals)
     return value
 
 
@@ -278,6 +283,50 @@ def _validate_relay_source_rules(value,principals,identifiers):
         if until.tzinfo is None or until.utcoffset().total_seconds()!=0:_reject('relay_source_rule_shape')
         if item['source_principal_id'] in seen:_reject('relay_source_rule_duplicate')
         seen.add(item['source_principal_id'])
+
+
+def _validate_queue_claimants(value,principals):
+    if QUEUE_CLAIMANTS not in value:return
+    claimants=value[QUEUE_CLAIMANTS]
+    if type(claimants) is not list or len(claimants)>64:_reject('queue_claimant_shape')
+    seen=set()
+    for item in claimants:
+        if type(item) is not dict or set(item)!=QUEUE_CLAIMANT or any(type(item[k]) is not str or not item[k] for k in QUEUE_CLAIMANT):
+            _reject('queue_claimant_shape')
+        if re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',item['queue']) is None:_reject('queue_claimant_shape')
+        if item['principal'] not in principals:_reject('queue_claimant_principal')
+        # A claimant must hold the queue's Action in this manifest (the registry narrows the Action, never replaces it).
+        if not any(g['principal']==item['principal'] and g['resource_id']==f"eios:action:NexLoop.queue.{item['queue']}:1" for g in value['grants']):
+            _reject('queue_claimant_without_action')
+        key=(item['queue'],item['principal'])
+        if key in seen:_reject('queue_claimant_duplicate')
+        seen.add(key)
+
+
+def queue_claimant_plan(manifest):
+    """{queue: {principal_id}} declared by the manifest (no I/O)."""
+    ids={p['role']:p['principal_id'] for p in manifest['principals']};out={}
+    for item in manifest.get(QUEUE_CLAIMANTS,[]):out.setdefault(item['queue'],set()).add(ids[item['principal']])
+    return out
+
+
+def apply_queue_claimants(manifest,tenant,*,database_url_file):
+    """Registers the declared claimants and revokes the other active ones of the declared queues, through the definer functions."""
+    declared=queue_claimant_plan(manifest);changes=[]
+    if not declared:return changes
+    db=configurator_connection(database_url_file)
+    try:
+        with db.transaction():
+            for queue,wanted in sorted(declared.items()):
+                active={r[0] for r in db.execute('select principal_id from control.nexloop_queue_claimants_active(%s,%s,%s)',(tenant,manifest['world'],queue))}
+                for principal in sorted(wanted-active):
+                    db.execute('select control.nexloop_queue_claimant_register(%s,%s,%s,%s)',(tenant,manifest['world'],queue,principal))
+                    changes.append({'queue':queue,'principal_id':principal,'change':'registered'})
+                for principal in sorted(active-wanted):
+                    db.execute('select control.nexloop_queue_claimant_revoke(%s,%s,%s,%s)',(tenant,manifest['world'],queue,principal))
+                    changes.append({'queue':queue,'principal_id':principal,'change':'revoked'})
+    finally:db.close()
+    return changes
 
 
 def _validate_retired(value,principals,identifiers):
@@ -735,7 +784,10 @@ def apply(manifest,tenant,*,database_url_file,signing_key_file,signing_key_id,se
         'grants_revoked':[{'principal_id':key[0],'resource_id':key[1]} for k,key,f in result['writes'] if k=='grants' and not f.grants],
         'extra_grants_outside_manifest':[g for g in result['extra_grants'] if not g['manifest_principal']],
         'follow_latest':follow,'property_access':result['property_access'],'authority_revision':current['authority_revision']}
-    if not result['writes'] and not result['new_credentials']:return report
+    if not result['writes'] and not result['new_credentials']:
+        report['queue_claimants']=apply_queue_claimants(manifest,tenant,database_url_file=database_url_file)
+        report['changed']=bool(report['queue_claimants'])
+        return report
     secrets={}
     if result['new_credentials']:
         try:loaded=strict_json(read_private_text(service_secrets_file,maximum=1048576))
@@ -756,6 +808,7 @@ def apply(manifest,tenant,*,database_url_file,signing_key_file,signing_key_id,se
             signing_key_id=signing_key_id,service_secrets=secrets)
     except ConfigurationRejected:raise ServiceGrantsRejected('configuration_rejected') from None
     report.update(changed=True,authority_revision=configured['authority_revision'],configuration_digest=configured['manifest_digest'])
+    report['queue_claimants']=apply_queue_claimants(manifest,tenant,database_url_file=database_url_file)
     return report
 
 

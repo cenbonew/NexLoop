@@ -150,7 +150,7 @@ def test_inspect_and_final_recheck_refuse_a_context_envelope_in_the_claims(conte
         command_text, digest = _command(command)
         with port.pool.connection() as db, db.transaction():
             queue = db.execute('select authz.nexloop_runtime_activation_hint(%s,%s,%s)', (worker._session.token_digest, worker._session.world, activation['activation_ref'])).fetchone()[0]
-        assert 'formal_reads' in admin.execute("select pg_get_functiondef('authz.nexloop_runtime_activation_command(text,text,text,text,text)'::regprocedure)").fetchone()[0]
+        assert 'formal_reads' in admin.execute("select pg_get_functiondef('authz.nexloop_runtime_activation_command_before_lane_v0456(text,text,text,text,text)'::regprocedure)").fetchone()[0]
         for operation, extra in (('inspect', {}), ('tool', {'final_recheck': True})):
             binding = dict(activation_ref=activation['activation_ref'], command_text=command_text, command_digest=digest, input_digest=None, operation=operation)
             with port.pool.connection() as db:
