@@ -3,8 +3,6 @@
 -- 0456 still re-derives the lane and records the enrollment.
 alter function authz.nexloop_reply_fallback_command(text,text,text,text,text)
  rename to nexloop_reply_fallback_command_before_lane_v0457;
-revoke all on function authz.nexloop_reply_fallback_command_before_lane_v0457(text,text,text,text,text)
- from public,nexloop_api;
 
 create function authz.nexloop_reply_fallback_command(p_digest text,p_world text,p_text text,p_signature text,p_payload text)
  returns jsonb language plpgsql security definer set search_path=pg_catalog,pg_temp set row_security=on as $$
@@ -32,4 +30,22 @@ begin
 end $$;
 alter function authz.nexloop_reply_fallback_command(text,text,text,text,text) owner to nexloop_owner;
 revoke all on function authz.nexloop_reply_fallback_command(text,text,text,text,text) from public;
-grant execute on function authz.nexloop_reply_fallback_command(text,text,text,text,text) to nexloop_api;
+
+-- Transfer every existing caller to the wrapper and close the old entry point.
+do $$
+declare g record;
+begin
+ for g in select distinct a.grantee::regrole::text grantee
+  from pg_proc pr cross join aclexplode(pr.proacl) a
+  where pr.oid='authz.nexloop_reply_fallback_command_before_lane_v0457(text,text,text,text,text)'::regprocedure
+   and a.privilege_type='EXECUTE' and a.grantee<>0 and a.grantee<>pr.proowner
+ loop
+  execute format('grant execute on function authz.nexloop_reply_fallback_command(text,text,text,text,text) to %I',g.grantee);
+  execute format('revoke execute on function authz.nexloop_reply_fallback_command_before_lane_v0457(text,text,text,text,text) from %I',g.grantee);
+ end loop;
+end $$;
+revoke all on function authz.nexloop_reply_fallback_command_before_lane_v0457(text,text,text,text,text) from public;
+
+-- The simulation intake uses the wrapper even on a fresh install whose 0268 ACL
+-- listed only the common ports. The existing signed authorization still applies.
+grant execute on function authz.nexloop_reply_fallback_command(text,text,text,text,text) to nexloop_sim_api;

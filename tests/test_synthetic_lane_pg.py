@@ -34,7 +34,7 @@ from nexloop_eios.lane_queue import lane_queue_hint
 from nexloop_eios.contact_restrictions import load_reply_policy
 
 SYNTHETIC = 'NexLoop.queue.synthetic'
-REPLY_POLICY = Path(__file__).resolve().parents[1] / 'deploy/configuration/reply-guarantee.v4.json'
+CONFIGURATION = Path(__file__).resolve().parents[1] / 'deploy/configuration'
 
 
 def configurator(f):
@@ -349,9 +349,14 @@ def test_conversation_bridge_default_lane(message_plan, admin, monkeypatch, pers
         assert bridge.deliver_one(run_token=f['run'].token)['run_id'] == f['run'].run_id
 
 
-@pytest.mark.parametrize('mode', ['check', 'enforce'])
-@pytest.mark.parametrize('persona', ['synthetic', 'real'])
-def test_v4_reply_fallback_admission_lane(v6, admin, monkeypatch, persona, mode):
+@pytest.mark.parametrize('version,persona,mode', [
+    (3, 'real', 'check'),
+    (4, 'real', 'check'),
+    (4, 'real', 'enforce'),
+    (4, 'synthetic', 'check'),
+    (4, 'synthetic', 'enforce'),
+])
+def test_reply_fallback_admission_lane(v6, admin, monkeypatch, version, persona, mode):
     from nexloop_eios.reply_fallback import FallbackReplyLauncher
     from test_reply_fallback_pg import make_due
 
@@ -363,7 +368,7 @@ def test_v4_reply_fallback_admission_lane(v6, admin, monkeypatch, persona, mode)
     owner = api.authenticate(token, world='real')
     source = api.authenticate(f['source_token'], world='real')
     planner = api.authenticate(f['f']['tokens']['assembly-planner'], world='real')
-    policy = load_reply_policy(REPLY_POLICY)
+    policy = load_reply_policy(CONFIGURATION / f'reply-guarantee.v{version}.json')
     launcher = FallbackReplyLauncher(route=owner, source=source, planner=planner, recipe=recipe,
                                      executor_token=f['f']['tokens']['assembly-executor'], policy=policy)
     make_due(admin)
