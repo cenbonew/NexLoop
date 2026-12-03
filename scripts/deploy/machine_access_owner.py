@@ -214,7 +214,12 @@ def run(workbench, username, password, operation, body, request_key, key_out):
         return 'unknown', 1
     if operation == ISSUE:
         # A replay cannot recover the one-time secret.
-        metadata = issued_metadata(result, body, status)
+        try:
+            metadata = issued_metadata(result, body, status)
+        except ValueError:
+            key_id = result.get('key_id')
+            return {'ok': False, 'code': 'issuance_unverified',
+                    'key_id': key_id if matches(key_id, KEY_ID) else None}, 1
         try:
             write_issued_secret(key_out, result['key'].encode('ascii'))
         except OSError:

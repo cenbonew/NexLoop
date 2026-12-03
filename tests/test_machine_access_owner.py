@@ -264,7 +264,6 @@ def test_top_level_reason_changes_only_idempotency_key(desk, invoke, operation):
 
 @pytest.mark.parametrize('response', [
     (200, None), (503, {'code': 'unavailable'}), (200, b'<malformed>'),
-    (200, {'replayed': True, 'operation': 'issue_machine_key'}),
 ])
 def test_unknown_result_logs_out_without_retry(desk, invoke, tmp_path, capsys, response):
     desk.action_response = response
@@ -273,6 +272,40 @@ def test_unknown_result_logs_out_without_retry(desk, invoke, tmp_path, capsys, r
     assert capsys.readouterr().out == 'unknown\n'
     assert not key_out.exists()
     assert len(desk.requests) == 3
+    assert_session(desk, 'issue_machine_key')
+
+
+@pytest.mark.parametrize('key_id_fields, expected_key_id', [
+    ({'key_id': KEY_ID}, KEY_ID),
+    ({}, None),
+    ({'key_id': 'invalid-id'}, None),
+])
+def test_replayed_issue_is_unverified(desk, invoke, tmp_path, capsys, key_id_fields, expected_key_id):
+    prefix = 'abcdefghijkl'
+    key = f'nxm_{prefix}_{secrets.token_urlsafe(32)}'
+    desk.action_response = (200, {'replayed': True, 'key': key, 'key_prefix': prefix,
+                                  'expires_at': '2030-01-01T00:00:00+00:00', 'world': 'test',
+                                  'scope': ['object.get'], **key_id_fields})
+    key_out = tmp_path / 'key'
+    assert invoke('issue_machine_key', stdin='synthetic\n', extra=('--key-out', str(key_out))) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {'ok': False, 'code': 'issuance_unverified', 'key_id': expected_key_id}
+    assert key not in captured.out + captured.err
+    assert not key_out.exists()
+    assert_session(desk, 'issue_machine_key')
+
+
+def test_issue_with_invalid_metadata_is_unverified(desk, invoke, tmp_path, capsys):
+    prefix = 'abcdefghijkl'
+    key = f'nxm_{prefix}_{secrets.token_urlsafe(32)}'
+    desk.action_response = (200, {'key': key, 'key_prefix': prefix, 'key_id': KEY_ID,
+                                  'expires_at': 'invalid-date', 'world': 'test', 'scope': ['object.get']})
+    key_out = tmp_path / 'key'
+    assert invoke('issue_machine_key', stdin='synthetic\n', extra=('--key-out', str(key_out))) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {'ok': False, 'code': 'issuance_unverified', 'key_id': KEY_ID}
+    assert key not in captured.out + captured.err
+    assert not key_out.exists()
     assert_session(desk, 'issue_machine_key')
 
 
