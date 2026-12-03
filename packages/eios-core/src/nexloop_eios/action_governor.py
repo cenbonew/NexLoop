@@ -1,4 +1,6 @@
 """Explicit PostgreSQL Governor composition; unsupported approvals fail closed."""
+from contextlib import nullcontext
+
 from eios.actions.governance import ActionGovernor
 from eios.approvals.ports import ApprovalHumanAuthorityUnavailable
 from nexloop_eios.assembly import verify_application_role
@@ -17,7 +19,7 @@ class UnavailableApprovalPort:
     def list(self,*,tenant_id):raise ApprovalHumanAuthorityUnavailable('approvals unavailable')
 
 
-def create_action_governor(pool,session,signer,*,object_reader=None):
+def create_action_governor(pool,session,signer,*,object_reader=None,write_connection=None):
     """Trusted backend only: definitions/policies must come from published stores.
 
     This composition supports no-approval Actions. It never invents approval or
@@ -28,7 +30,7 @@ def create_action_governor(pool,session,signer,*,object_reader=None):
         with pool.connection() as c,c.transaction():
             verify_application_role(c)
             return c.execute('select clock_timestamp()').fetchone()[0]
-    return ActionGovernor(claim_port=PostgresActionClaimPort(pool,session,signer),
+    return ActionGovernor(claim_port=PostgresActionClaimPort(pool,session,signer,write_connection=write_connection),
         approval_port=UnavailableApprovalPort(),authority_verifier=UnavailableApprovalAuthority(),
         clock=database_clock,object_reader=object_reader)
 
@@ -38,7 +40,7 @@ def create_action_governor(pool,session,signer,*,object_reader=None):
 SHADOW_FAILURES={'count':0}
 
 
-def shadow_validate(pool,session,definition,request):
+def shadow_validate(pool,session,definition,request,*,write_connection=None):
     """D23 option B (migration action_input_shadow): when trusted configuration set a candidate input schema for this exact Action
     version, validate the request with it as dispatch would (same validator, format checker on), count the call and whether the
     candidate would have refused it - never enforce it. Only the Action and two counts are recorded: no request, no principal. A
@@ -49,10 +51,13 @@ def shadow_validate(pool,session,definition,request):
     from referencing import Registry
     from referencing.exceptions import NoSuchResource
     resource=f'eios:action:{definition.stable_name}:{definition.version}'
+    def checkout():
+        return pool.connection() if write_connection is None else nullcontext(write_connection)
+
     def no_external_schema(uri):
         raise NoSuchResource(ref=uri)
     try:
-        with pool.connection() as c,c.transaction():
+        with checkout() as c,c.transaction():
             verify_application_role(c)
             candidate=c.execute('select authz.nexloop_action_input_candidate(%s,%s,%s)',(session.token_digest,session.world,resource)).fetchone()[0]
             if candidate is None:return None
@@ -69,7 +74,7 @@ def shadow_validate(pool,session,definition,request):
         SHADOW_FAILURES['count']+=1
         logging.getLogger(__name__).warning('action input shadow unavailable %s',{'action':resource,'error':type(error).__name__})
         try:  # L6 J1: counted in PostgreSQL too (world, day, error class), read by the metrics snapshot and alert rule v36
-            with pool.connection() as c,c.transaction():
+            with checkout() as c,c.transaction():
                 verify_application_role(c)
                 c.execute('select authz.nexloop_action_input_shadow_failure(%s,%s)',(session.world,type(error).__name__))
         except Exception as again:
@@ -77,7 +82,7 @@ def shadow_validate(pool,session,definition,request):
         return None
 
 
-def govern_published_action(pool,session,signer,*,claim_request,request,object_reader=None):
+def govern_published_action(pool,session,signer,*,claim_request,request,object_reader=None,write_connection=None):
     """Resolve published contracts and server scopes; no caller risk/definition override.
 
     Action-specific policy evidence storage is not assembled. Nonempty policy
@@ -104,7 +109,7 @@ def govern_published_action(pool,session,signer,*,claim_request,request,object_r
             format_checker=Draft202012Validator.FORMAT_CHECKER).validate(request)
     except Exception:
         raise ActionAuthorizationDenied('published Action input rejected') from None
-    shadow_validate(pool,session,definition,request)
+    shadow_validate(pool,session,definition,request,write_connection=write_connection)
     if definition.governance.policy_refs:
         raise ActionAuthorizationDenied('authoritative Action policy evidence unavailable')
     with pool.connection() as c,c.transaction():
@@ -113,7 +118,7 @@ def govern_published_action(pool,session,signer,*,claim_request,request,object_r
     evidence=PolicyEvidenceSet(tenant_id=session.authentication.tenant_id,
         invocation_id=claim_request.binding.invocation_id,action_reference=definition.reference(),
         required_policy_references=(),evidence=(),evaluated_at=now)
-    governor=create_action_governor(pool,session,signer,object_reader=object_reader)
+    governor=create_action_governor(pool,session,signer,object_reader=object_reader,write_connection=write_connection)
     return governor.govern(tenant_id=session.authentication.tenant_id,
         invocation_id=claim_request.binding.invocation_id,action_reference=definition.reference(),
         action_definition=definition,capability_snapshot=capability,request=request,

@@ -71,6 +71,7 @@ IDENTITY_COLUMNS = ('principal_id', 'actor_id', 'actor', 'subject_principal_id',
 _STAFF = 'a staff member, the owner or a service principal - never the customer'
 _KEPT = 'kept on purpose with the erasure itself (see tests/test_erasure_whole_database_pg.py KEPT_ON_PURPOSE)'
 IDENTITY_KEPT = {
+    'control.nexloop_action_definition_revisions': _STAFF + ' (NX-066: durable lifecycle decisions by the owner, no Consumer)',
     'authz.nexloop_machine_clients': _STAFF + ' (NX-062 0434: an enterprise program registered by the owner; no Consumer)',
     'control.nexloop_queue_claimants': _STAFF + ' (ADR-048 0456: a service principal allowed to lease a queue, registered by the configurator; no Consumer)',
     'authz.nexloop_evo_principals': _STAFF, 'control.nexloop_alert_silences': _STAFF, 'control.nexloop_budget_consumption': _STAFF,

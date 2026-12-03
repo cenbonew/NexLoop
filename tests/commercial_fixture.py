@@ -110,6 +110,8 @@ REGISTRY_ACTIONS={'nexloop.commitment.bind_commercial':('Commitment','commitment
     'nexloop.machine_client.register':('Consumer','machine_client.register'),
     'nexloop.machine_client.deactivate':('Consumer','machine_client.deactivate'),
     'nexloop.machine_client.activate':('Consumer','machine_client.activate'),
+    'nexloop.action_definition.retire':('Consumer','action_definition.retire'),
+    'nexloop.action_definition.reactivate':('Consumer','action_definition.reactivate'),
     'nexloop.machine_key.issue':('Consumer','machine_key.issue'),
     'nexloop.machine_key.rotate':('Consumer','machine_key.rotate'),
     'nexloop.machine_key.revoke':('Consumer','machine_key.revoke'),

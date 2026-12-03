@@ -126,6 +126,8 @@ def validate_roles(value):
                   'eios:action:nexloop.machine_client.register:1',  # NX-062 M2b: machine access is the owner's (Q-4)
                   'eios:action:nexloop.machine_client.deactivate:1',  # NX-062 M2b: machine access is the owner's (Q-4)
                   'eios:action:nexloop.machine_client.activate:1',  # NX-062 M2b: machine access is the owner's (Q-4)
+                  'eios:action:nexloop.action_definition.retire:1',  # NX-066: owner only
+                  'eios:action:nexloop.action_definition.reactivate:1',  # NX-066: owner only
                   'eios:action:nexloop.machine_key.issue:1',  # NX-062 M2b: machine access is the owner's (Q-4)
                   'eios:action:nexloop.machine_key.rotate:1',  # NX-062 M2b: machine access is the owner's (Q-4)
                   'eios:action:nexloop.machine_key.revoke:1',  # NX-062 M2b: machine access is the owner's (Q-4)
@@ -291,12 +293,15 @@ def resolve_follow(roles, lineage):
         successors = []
         while (name, version + 1) in versions:
             succ = versions[(name, version + 1)]
-            reason = SG._rebinding_reason(pred, succ) or (
+            # An ADR-047 retirement removes the grant, while its immutable definition still proves the link.
+            retired = succ.get('retired') is True and not succ['active']
+            reason = SG._rebinding_reason(pred, {**succ, 'active': True} if retired else succ) or (
                 'successor_scope_other_type' if any(d['type'] != FOLLOW_TYPE for d in SG.scope_diff(pred, succ)) else None)
             if reason:
                 refused.append({'base': base, 'successor': succ['resource_id'], 'reason': reason})
                 break
-            successors.append(succ['resource_id'])
+            if not retired:
+                successors.append(succ['resource_id'])
             pred, version = succ, version + 1
         for role in sorted(roles['roles']):
             if base in roles['roles'][role]:
@@ -345,16 +350,20 @@ def with_follow(roles, lineage):
     refuses the whole run (follow_latest_refused), before anything is written. The role templates are published per roles version with
     their sha256 (0335), so roles that follow get a version of their own (follow_version). Without a declaration the roles are unchanged.
     Revocation covers every version: revoke_member empties the grant set of every Action of the effective roles."""
-    if not roles.get(FOLLOW):
+    retired = {row['resource_id'] for row in lineage if row['world'] == 'real' and row.get('retired') and not row['active']}
+    if not roles.get(FOLLOW) and not retired:
         return roles
     derived, refused = resolve_follow(roles, lineage)
     if refused:
         raise WorkbenchRolesRejected('follow_latest_refused: ' + ', '.join(f"{r['successor']} ({r['reason']})" for r in refused))
-    version = follow_version(roles['manifest_version'], len(derived))
-    out = {role: list(actions) for role, actions in roles['roles'].items()}
+    version = follow_version(roles['manifest_version'], len(derived)) if roles.get(FOLLOW) else roles['manifest_version']
+    out = {role: [rid for rid in actions if rid not in retired] for role, actions in roles['roles'].items()}
     for role, rid in derived:
         out[role].append(rid)
-    return validate_roles({**roles, 'manifest_version': version, 'roles': out})
+    effective = {**roles, 'manifest_version': version, 'roles': out}
+    if retired and FOLLOW in roles:
+        effective[FOLLOW] = [rid for rid in roles[FOLLOW] if rid not in retired]
+    return validate_roles(effective)
 
 
 def follow_preview(roles, lineage):
@@ -373,16 +382,19 @@ def follow_preview(roles, lineage):
     return {'manifest_version': roles['manifest_version'], 'effective_manifest_version': effective, 'added': added, 'refused': refused}
 
 
-def followed(roles, database_url_file, tenant):
-    """with_follow over the tenant's Action lineage (read through the technical configurator); no declaration, no read."""
-    if not roles.get(FOLLOW):
-        return roles
-    from nexloop_eios import service_grants as SG
+def action_lineage(database_url_file, tenant):
+    from nexloop_eios.trusted_configuration import configurator_connection
+
     try:
-        lineage = SG.action_lineage(database_url_file, tenant)
-    except SG.ServiceGrantsRejected as error:
-        raise WorkbenchRolesRejected(str(error)) from None
-    return with_follow(roles, lineage)
+        db = configurator_connection(database_url_file)
+    except Exception:
+        raise WorkbenchRolesRejected('configurator_role_required') from None
+    with db, db.transaction():
+        return db.execute('select control.nexloop_workbench_action_lineage(%s)', (tenant,)).fetchone()[0]
+
+
+def followed(roles, database_url_file, tenant):
+    return with_follow(roles, action_lineage(database_url_file, tenant))
 
 
 # NX-058 (design v7 §1c, ADR-020 §3 amendment): the placeholders of a role template; the governed SQL replaces them with one member.
@@ -408,6 +420,24 @@ def write_read_types(db, tenant, roles):
     """I35: the roles version's read lists (control.nexloop_configure_workbench_read_types), in the configuration's transaction."""
     return db.execute('select control.nexloop_configure_workbench_read_types(%s,%s::jsonb)',
                       (tenant, canonical_payload(read_types_payload(roles)))).fetchone()[0]
+
+
+def _assert_retirement_version(db, tenant, roles, previous):
+    if not db.execute('select control.nexloop_check_workbench_action_retirements(%s,%s,%s,%s::jsonb)',
+        (tenant, previous, roles['manifest_version'], canonical_payload(roles['roles']))).fetchone()[0]:
+        raise WorkbenchRolesRejected('action_definition_retired: refresh lineage and raise manifest_version')
+
+
+def _check_before_authority_publication(roles, tenant, database_url_file):
+    from nexloop_eios.trusted_configuration import configurator_connection
+
+    # Catch a refused retirement before the first (application authority) publication.
+    # apply_members repeats the check in the role-template transaction.
+    with configurator_connection(database_url_file) as db, db.transaction():
+        db.execute("set local lock_timeout='3000ms'")
+        previous = db.execute('select control.nexloop_workbench_template_revision(%s)', (tenant,)).fetchone()[0]
+        assert_stage_not_lowered(previous, roles['manifest_version'])
+        _assert_retirement_version(db, tenant, roles, previous)
 
 
 def apply_members(roles, members, *, database_url_file, named_revocations=()):
@@ -443,6 +473,7 @@ def _apply_members_locked(db, roles, members, roles_payload, members_payload, te
             (tenant, canonical_payload({m['principal_id']: m['role'] for m in members['members']}), list(named_revocations))).fetchone()[0]
         if drift:
             raise WorkbenchRolesRejected('members_changed_by_governed_actions: ' + ', '.join(f"{d['principal_id']}={d['role']}" for d in drift))
+        _assert_retirement_version(db, tenant, roles, expected)
         templates = db.execute('select control.nexloop_publish_workbench_role_templates_v2(%s,%s,%s)',
             (tenant, canonical_payload(role_templates(roles, tenant)), expected)).fetchone()[0]
         configured = db.execute('select control.nexloop_configure_workbench(%s,%s::jsonb,%s::jsonb)',
@@ -453,6 +484,7 @@ def _apply_members_locked(db, roles, members, roles_payload, members_payload, te
         if not state.get('present'):
             raise WorkbenchRolesRejected(f"read_types_missing: roles version {state.get('roles_version')} has no read lists")
         settled = db.execute('select control.nexloop_workbench_templates_settle_v2(%s)', (tenant,)).fetchone()[0]
+        db.execute('select control.nexloop_revoke_retired_workbench_grants(%s)', (tenant,))
         history = db.execute('select control.nexloop_workbench_role_history_sync(%s)', (tenant,)).fetchone()[0]
         return {**configured, 'role_templates': templates['published'], 'template_publication_replayed': templates['replayed'],
                 'instances_rewritten': settled, 'role_history_entries': history, 'read_types_recorded': read_types['recorded']}
@@ -491,6 +523,7 @@ def apply(roles, members, *, database_url_file, signing_key_file, signing_key_id
     validate_members(members, roles)
     if follow:
         roles = followed(roles, database_url_file, members['tenant_id'])  # ADR-047 §2.1
+    _check_before_authority_publication(roles, members['tenant_id'], database_url_file)
     facts = compile_members(roles, members)
     application = [f for f in facts if f['kind'] == 'application']
     common = dict(business_application={'application_id': members['application_id'], 'caller_application_id': members['caller_application_id'],
@@ -518,6 +551,7 @@ def apply_revocations(roles, members, revoked, *, database_url_file, signing_key
         raise WorkbenchRolesRejected('the members file still lists a revoked member: ' + ', '.join(still))
     tenant = members['tenant_id']
     roles = followed(roles, database_url_file, tenant)  # ADR-047 §2.1: the revocation empties every followed version too
+    _check_before_authority_publication(roles, tenant, database_url_file)
     facts = [{'kind': kind, 'key': key, 'payload': fact.model_dump(mode='json')} for r in sorted(revoked) for kind, key, fact in revoke_member(roles, tenant, r)]
     business = {'application_id': members['application_id'], 'caller_application_id': members['caller_application_id'], 'application_version': '1',
                 'requested_scopes': ['action.execute']}
@@ -597,9 +631,8 @@ def main(argv=None, *, window=None):
             if (a.configurator_dsn_file is None) == (a.bootstrap_dsn_file is None):
                 raise WorkbenchRolesRejected('preview needs one of --configurator-dsn-file / --bootstrap-dsn-file')
             validate_members(members, roles)
-            from nexloop_eios import service_grants as SG
             def show(dsn):
-                lineage = SG.action_lineage(dsn, members['tenant_id']) if roles.get(FOLLOW) else []
+                lineage = action_lineage(dsn, members['tenant_id'])
                 return follow_preview(roles, lineage)
             if a.bootstrap_dsn_file is not None:
                 if window is None:

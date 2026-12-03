@@ -132,6 +132,8 @@ PROFILES={'ontology.object.create':'service','ontology.object.edit':'service','c
     'machine_client.register':'human_owner',
     'machine_client.deactivate':'human_owner',
     'machine_client.activate':'human_owner',
+    'action_definition.retire':'human_owner',
+    'action_definition.reactivate':'human_owner',
     'machine_key.issue':'human_owner',
     'machine_key.rotate':'human_owner',
     'machine_key.revoke':'human_owner',

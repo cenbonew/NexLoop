@@ -17,6 +17,7 @@ _ACT = 'who did what: the principal of a staff or service action, kept for audit
 _CUSTOMER = 'a customer principal (NX-029 Consumer erasure), never a workbench member'
 _SERVICE = 'a service or runtime principal, never a workbench member'
 STAFF_KEPT = {
+    'control.nexloop_action_definition_revisions': _ACT + ' (NX-066: durable Action lifecycle decisions by the owner)',
     'control.nexloop_alert_silences': _ACT, 'control.nexloop_approval_consumptions': _ACT, 'control.nexloop_approval_decisions': _ACT,
     'control.nexloop_world_glossary_revisions': _ACT,  # world-model glossary (0374): who corrected a gloss
     'runtime.nexloop_relay_backlog_settlements': _ACT,  # S42 (0376): who settled a message no relay would serve

@@ -6,6 +6,7 @@ require a human subject. Read/check helpers derive tenant and world from the
 authenticated session, never from a caller payload. KR values come from an
 approved MetricDefinition's fixed aggregation; no caller SQL is executed.
 """
+from contextlib import nullcontext
 from datetime import UTC,datetime,timedelta
 from nexloop_eios.assembly import database_now
 from nexloop_eios.signing import SIGNED_COMMAND_TTL
@@ -148,6 +149,8 @@ CAPABILITIES={'approve_metric':'goals.metric.approve','publish_goal':'goals.vers
     'register_machine_client':'machine_client.register',
     'deactivate_machine_client':'machine_client.deactivate',
     'activate_machine_client':'machine_client.activate',
+    'retire_action_definition':'action_definition.retire',
+    'reactivate_action_definition':'action_definition.reactivate',
     'issue_machine_key':'machine_key.issue',
     'rotate_machine_key':'machine_key.rotate',
     'revoke_machine_key':'machine_key.revoke',
@@ -160,6 +163,7 @@ CAPABILITIES={'approve_metric':'goals.metric.approve','publish_goal':'goals.vers
 EXECUTION_FIELDS={'workbench_member.issue_owner_reset':('code_hmac','issuer_source_hmac'),
                   'workbench_member.invite_owner':('token_hmac','issuer_source_hmac')}
 _ID=re.compile(r'[a-z0-9][a-z0-9._-]{0,127}')
+ACTION_DEFINITION_RESOURCE = re.compile(r'eios:action:[A-Za-z][A-Za-z0-9_.-]{0,159}:[1-9][0-9]{0,8}')
 _MACHINE_CLIENT=re.compile(r'[a-z][a-z0-9-]{2,62}')
 _MACHINE_SCOPE=re.compile(r'[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+')
 _UUID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -490,6 +494,21 @@ class GoalGovernedActions:
 
     def activate_machine_client(self,*,action_name,action_version,request_id,client_id,reason):
         return self._machine_client_status('activate_machine_client',action_name,action_version,request_id,client_id,reason)
+
+    def _action_definition_status(self, operation, action_name, action_version, request_id, resource_id):
+        if not isinstance(resource_id, str) or not ACTION_DEFINITION_RESOURCE.fullmatch(resource_id):
+            raise ValueError('exact Action resource required')
+        payload = {'request_id': request_id, 'operation': operation, 'resource_id': resource_id}
+        # Reservation and execution share one write transaction. Authority reads
+        # still check out their own repeatable-read, read-only transactions.
+        with self.pool.connection() as connection, connection.transaction():
+            return self._submit(action_name, action_version, payload, write_connection=connection)
+
+    def retire_action_definition(self, *, action_name, action_version, request_id, resource_id):
+        return self._action_definition_status('retire_action_definition', action_name, action_version, request_id, resource_id)
+
+    def reactivate_action_definition(self, *, action_name, action_version, request_id, resource_id):
+        return self._action_definition_status('reactivate_action_definition', action_name, action_version, request_id, resource_id)
 
     @staticmethod
     def _machine_key_fields(scope,expires_in_days,prefix_id,digest,pepper_version):
@@ -974,7 +993,7 @@ class GoalGovernedActions:
             'incentive_offering_id':incentive_offering_id,'offering_revision':offering_revision,'binding_id':binding_id,
             'amount_minor':str(amount_minor),'currency':currency,'notification_text':notification_text})
 
-    def _submit(self,action_name,action_version,payload):
+    def _submit(self,action_name,action_version,payload,*,write_connection=None):
         definition,capability=PostgresActionDefinitionReader(self.pool,self.session,self.signer).get(action_name,action_version)
         if capability.capability_name!=CAPABILITIES[payload['operation']]:
             raise ActionAuthorizationDenied('Action capability does not match goal operation')
@@ -984,7 +1003,8 @@ class GoalGovernedActions:
         command=M.ActionClaimRequest(key=M.ActionReservationKey(tenant_id=self.session.authentication.tenant_id,action_stable_name=action_name,idempotency_key=intent),
           binding=M.ClaimBindingPayload(invocation_id=intent,action_reference=ref,request_digest=M.canonical_request_digest(claimed),
             capability_binding=capability.binding(),adapter_id='nexloop.core',target_system='postgres'),requested_at=now,lease_expires_at=now+timedelta(seconds=20))
-        permit=govern_published_action(self.pool,self.session,self.signer,claim_request=command,request=claimed)
+        permit=govern_published_action(self.pool,self.session,self.signer,claim_request=command,request=claimed,
+                                     write_connection=write_connection)
         if type(permit) is M.TerminalOutcomeReference:
             if permit.status is not M.TerminalOutcomeStatus.SUCCEEDED:raise ActionAuthorizationDenied('Action has a non-success terminal outcome')
             return {'outcome_id':permit.outcome_id,'operation':payload['operation'],'replayed':True}
@@ -999,7 +1019,8 @@ class GoalGovernedActions:
           'facts':sorted(entries,key=lambda row:(row['kind'],row['key'])),
           'permit':permit.model_dump(mode='json'),'definition':definition.model_dump(mode='json')}
         text=canonical_payload(claims);signature=hmac.new(self.signer.material,(PROTOCOL+':'+text).encode(),'sha256').hexdigest()
-        with self.pool.connection() as c,c.transaction():
+        checkout=self.pool.connection() if write_connection is None else nullcontext(write_connection)
+        with checkout as c,c.transaction():
             verify_application_role(c)
             return c.execute('select authz.nexloop_goal_governed_action(%s,%s,%s,%s,%s)',
               (self.session.token_digest,self.session.world,text,signature,canonical_payload(payload))).fetchone()[0]
