@@ -316,24 +316,17 @@ ro "select capability, eligible_count from control.nexloop_approval_eligibility_
 
 操作者一列（按 §D1R）：“approver3”是发起方，“approver2”是批准方，两者都是调度员操作的测试账号。**负责人账号全程不操作。**
 
-**驱动脚本**（调度员，管理机；口令经钥匙串写入 0600 临时文件，由 trap 在退出时删除；`$WB` 是 stage 工作台的 https 源，只写 scheme 和主机）：
+**单步驱动脚本**（从仓库根目录执行，私有配置格式见 §8b）：
 
-```
-# 在仓库根目录执行；解释器用仓库的 .venv/bin/python（脚本需要 Python 3.11 及以上，只用标准库）
-pw() { f=$(mktemp); chmod 600 "$f"; security find-generic-password -s "nexloop/stage/$1" -w > "$f"; echo "$f"; }
-P3=$(pw approver3); P2=$(pw approver2)
-trap 'rm -f "$P3" "$P2"' EXIT   # macOS 没有 shred；中途出错退出也会删掉两个口令文件
-EV="${TMPDIR:-/tmp}/drill-evidence.jsonl"   # 证据文件不落进工作树；演练结束后作为证据归档
-D3=(.venv/bin/python scripts/stage/approval_drill.py --base-url "$WB" --username "<approver3 用户名>" --account-label approver3 --password-file "$P3" --evidence-file "$EV")
-D2=(.venv/bin/python scripts/stage/approval_drill.py --base-url "$WB" --username "<approver2 用户名>" --account-label approver2 --password-file "$P2" --evidence-file "$EV")
+```bash
+CFG="$HOME/.nexloop/nx056-day2.json"
+D3=(.venv/bin/python scripts/stage/approval_drill.py --config "$CFG" --account-label approver3)
+D2=(.venv/bin/python scripts/stage/approval_drill.py --config "$CFG" --account-label approver2)
 OPEN() { printf '{"scope_kind":"action_type","action_type":"eios:action:nexloop.service.request:1","enabled":%s,"data_mode":null,"reason":"%s"}' "$1" "$2"; }
-# 先 dry-run 一次：不连网，只打印将要发的路径和字段名
 "${D3[@]}" --dry-run request --operation set_real_dispatch --body-json "$(OPEN true '演练一：批准与执行')"
-# …… 按下表逐步执行 ……
-# 结束：退出 shell 时 trap 删除口令文件；也可以现在手动执行 rm -f "$P3" "$P2"
 ```
 
-每一步输出一行 JSON（同时追加到 `$EV`，即 `$TMPDIR/drill-evidence.jsonl`，0600）：时间、步骤、账号标签、HTTP 状态、`approval_id`、`status`/`approval` 和固定原因码。不输出口令、用户名、Cookie、CSRF 或请求原因文本。退出码 0 = 2xx，1 = 被拒或做不成，2 = 参数错误。
+每一步输出一行 JSON（正式执行时同时追加到配置中的 `evidence_file`，0600）：时间、步骤、账号标签、HTTP 状态、`approval_id`、`status`/`approval` 和固定原因码。不输出口令、用户名、Cookie、CSRF 或请求原因文本。退出码 0 = 2xx，1 = 被拒或做不成，2 = 参数错误。
 
 | # | 命令 |
 |---|---|
@@ -404,21 +397,75 @@ ro "select recorded_at, rule_id, kind, selector, value, rules_version from contr
 - 8.1–8.7 每一步的页面状态截图或文字记录；
 - 审计查询的结果；
 - `approval_waiting` 告警的触发和解除时间；
-- `$TMPDIR/drill-evidence.jsonl`（驱动脚本的输出）；
+- 配置中的 `evidence_file`（驱动脚本的输出）；
 - 执行者：调度员（第 1–7 步、approver2 和 approver3 的全部操作）；负责人不参与；判定者：L6（只看证据）。
 
 ## 8b. 第 2 天：按原因码重做演练，加做 8.8 过期作废（2026-11-09 补写）
 
 第 1 天（2026-10-27，L6 PASS）用的发布还没有原因码，所以自批和冷却只按"409、`mine` 里没有新的等待请求、审计里没有新的 `approval.requested`"判定，而且演练里没有覆盖 deliverable 中的"超时作废"。第 2 天在当前发布上重做第 8 步，**按原因码判定**，并加做 **8.8 过期作废**（负责人 2026-11-08 决定加做）。8.8 跨 24 小时，第二天做核对。
 
-- **执行者**：调度员。按 §D1R 操作两个合成 owner：approver3 发起，approver2 批准。**负责人账号全程不参与**，也不能被选作批准人。
-- **判定者**：L6，只看证据。
-- **工具**：同第 8 步，`scripts/stage/approval_drill.py`。口令从 Keychain 写进 0600 临时文件，退出时由 trap 删除；每一步先 `--dry-run`，再正式执行；HTTP 状态或原因码不符合预期就停。调度员的私有包装脚本放在 `local-only/`，不进仓库。
-- **时长**：8.1–8.7 约 2.5 小时，其中 1 小时是等告警；8.8 发起约 5 分钟，次日核对约 15 分钟。
+- **执行者**为负责人。从自己的 Mac 终端操作两个合成账号，由 approver3 发起、approver2 批准。调度员负责只读核对与阶段通知，L6 按证据判定。
+- **时长**为 8.1–8.7 约 2.5 小时，其中 1 小时是等告警。8.8 发起约 5 分钟，次日核对约 15 分钟。
+
+在仓库根目录用 Python 3.11 或更新版本执行。私有配置由负责人持有，权限为 0600，放在 `~/.nexloop/nx056-day2.json`。将下列占位符换成私有值。口令保存在 macOS Keychain，脚本使用 `security find-generic-password -s <条目> -w` 从子进程标准输出读入口令到内存。配置、命令参数、环境变量、输出和证据均无口令。
+
+```json
+{
+  "schema": "nexloop-approval-drill-plan/1",
+  "base_url": "https://<工作台主机>",
+  "ca_file": "<stage CA bundle 路径>",
+  "evidence_file": "local-only/evidence/nx056-day2-20261204/drill-evidence.jsonl",
+  "ids_file": "local-only/evidence/nx056-day2-20261204/drill-ids.json",
+  "accounts": {
+    "approver3": {"username": "<approver3 用户名>", "keychain_service": "<approver3 Keychain 条目>"},
+    "approver2": {"username": "<approver2 用户名>", "keychain_service": "<approver2 Keychain 条目>"}
+  },
+  "switch_action_type": "eios:action:nexloop.service.request:1",
+  "reasons": {
+    "R1": "演练一：批准与执行",
+    "R1_close": "演练一：关闭",
+    "R1_approve": "演练一：同意",
+    "R2": "演练二：撤回与冷却",
+    "W": "演练二撤回：不再需要",
+    "R3": "演练三：等待告警",
+    "R3_reject": "演练三：拒绝",
+    "R4": "演练四：过期作废",
+    "self_approval_probe": "自批"
+  },
+  "pause_after_8_3_seconds": 120
+}
+```
+
+每次只运行一条，阶段之间等调度通知。
+
+```bash
+.venv/bin/python scripts/stage/approval_drill.py plan --config ~/.nexloop/nx056-day2.json --phase 0
+.venv/bin/python scripts/stage/approval_drill.py plan --config ~/.nexloop/nx056-day2.json --phase A
+.venv/bin/python scripts/stage/approval_drill.py plan --config ~/.nexloop/nx056-day2.json --phase B
+.venv/bin/python scripts/stage/approval_drill.py plan --config ~/.nexloop/nx056-day2.json --phase C
+```
+
+| 阶段 | 步骤 |
+|---|---|
+| 0 | N9 只检查两个 Keychain 条目是否存在。N10 用 approver3 登录并检查单人模式已关闭。 |
+| A | 执行 8.1–8.6。8.3 后等调度核对开关，可按回车提前继续，达到配置的等待时间后自动执行 8.4。最后一行给出 T81、8.3、8.4、T86。 |
+| B | 调度观测到 A3 的 `approval_waiting` 后执行 8.7。调度确认告警解除后按回车执行 8.8。最后一行给出 T88。 |
+| C | T88 后至少 24 小时执行，核对 A4 为 `expired`，且执行被拒。 |
+
+在命令末尾加 `--dry-run` 可预览阶段。预览不调用 Keychain、不联网、不写文件。正式执行逐步预检并核对结果，首次不符即退出 1，停止发请求。每次 Keychain 查询限时 5 秒，读取失败或超时退出 2。配置中任意层级的键都不能包含 `pass`、`secret` 或 `token`，大小写均检查。证据和 A1–A4 的 ID 分别写入配置指定的 0600 文件。每阶段结束后将终端最后一行和证据文件路径告诉调度。
+
+阶段 A、B、C 在可能写入工作台前，将步骤进度保存到 `ids_file`，并用同目录下的 0600 `.lock` 文件防止两个终端同时执行。重跑有进度的阶段会在联网前退出 1，输出 `phase_replay_refused`。`verify_step` 表示需先核对该步是否已生效，`next_step` 或 `next_phase` 表示按已确认的进度接下来的步骤或阶段。把这行交给调度核对，保留 `ids_file`。阶段 0 可重新执行。
+
+S7、R2 需要单步处理时也使用同一份配置。按需替换下面的审批 ID 和原因。
+
+```bash
+.venv/bin/python scripts/stage/approval_drill.py --config ~/.nexloop/nx056-day2.json --account-label approver2 decide --approval-id '<审批 ID>' --decision reject --reason '<拒绝原因>'
+.venv/bin/python scripts/stage/approval_drill.py --config ~/.nexloop/nx056-day2.json --account-label approver3 cancel --approval-id '<审批 ID>' --reason '<撤回原因>'
+```
 
 ### 8b.1 前提（任何一条不满足就不开始）
 
-| # | 前提 | 只读核对（`ro` 见 §0.3；最后两行在管理机执行） | 预期 |
+| # | 前提 | 只读核对（`ro` 见 §0.3） | 预期 |
 |---|---|---|---|
 | N1 | 原因码（0362）和预算审批（0369）已部署 | `ro "select version from control.schema_migrations where version in ('0362','0369') order by 1"` | 两行都在 |
 | N2 | 审批策略清单已发布到当前版本 | `ro "select manifest_version,published_at from control.nexloop_approval_policy_publications order by 1"` | 最大版本等于 main 上 `approval-policies.v1.json` 的 `version`（写这一节时为 5）。部署时如果又发了新版本，先核对，再开始 |
@@ -427,9 +474,9 @@ ro "select recorded_at, rule_id, kind, selector, value, rules_version from contr
 | N5 | 审批类告警当前都没在触发 | `ro "select rule_id,selector,firing from control.nexloop_alert_state where tenant_id='$TENANT_ID' and world='real' and rule_id like 'approval_%' order by 1,2"` | 都是 `f`，或者没有行 |
 | N6 | 告警规则为当前版本（含 `approval_waiting`） | `nexloop-doctor --observability --metrics-database-url-file <metrics DSN> --alert-rules <当前规则文件>` | `alert_rules_current` 为 true |
 | N7 | 演练用的开关当前是关的 | `ro "select scope_kind, scope_ref, enabled from control.nexloop_real_dispatch_switches where tenant_id='$TENANT_ID' and world='real' order by 1,2"` | `eios:action:nexloop.service.request:1` 没有打开 |
-| N8 | 告警评估器和保留期服务在运行 | APP_HOST：`docker compose -p nexloop-app ps` | `alert-evaluator`、`retention-keeper` 都是 running |
-| N9 | Keychain 里有两个测试账号的条目 | `security find-generic-password -s nexloop/stage/approver3 >/dev/null && security find-generic-password -s nexloop/stage/approver2 >/dev/null && echo present` | `present`（只检查是否存在，不读值） |
-| N10 | 单人模式是关的 | approver3 执行 `list` | `solo_mode.enabled` 为 `false` |
+| N8 | 告警评估器和保留期服务在运行 | 应用机执行 `docker compose -p nexloop-app ps` | `alert-evaluator`、`retention-keeper` 都是 running |
+| N9 | Keychain 里有两个测试账号的条目 | 负责人运行阶段 0 的 N9 | 两个账号均为 `present`（只检查条目是否存在） |
+| N10 | 单人模式是关的 | 阶段 0 的 N10 以 approver3 执行 `list` | `solo_mode.enabled` 为 `false` |
 
 **同一天的约束**：
 - **ADR-045 测试顾客模型故障开关必须是关着的**（或已到期）。核对快照的 `synthetic_fault` 块，或者工作台"运行状态"里的演练横幅：不能有生效中的开关。
@@ -463,7 +510,7 @@ ro "select recorded_at, rule_id, kind, selector, value, rules_version from contr
 
 ### 8b.3 证据（记入 NX-056；不含口令、DSN 和用户名）
 
-- 执行者：调度员（N1–N10，两个合成 owner 的全部操作）；判定者：L6。负责人账号不参与。
+- 调度员记录 N1–N8 和服务端只读核对。负责人使用两个合成账号执行 N9–N10 及阶段 A、B、C。L6 按证据判定。
 - N1、N2 的输出，N3 的两行，N10 的 `solo_mode`。
 - 驱动脚本的证据文件（每步的时刻、账号标签、HTTP 状态、`approval_id`、`status`/`approval`、`details_reason`）。
 - 审计查询结果（第 2 天 7 类行，次日再加 `approval.expired`）。
