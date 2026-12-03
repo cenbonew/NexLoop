@@ -9,6 +9,40 @@ create constraint trigger action_definition_authority_revision
  after insert or update or delete on control.nexloop_action_definitions
  deferrable initially immediate for each row execute function authz.nexloop_authority_epoch_guard();
 
+-- Durable lifecycle history. The audit copy can expire without affecting execution.
+create table control.nexloop_action_definition_revisions (
+ tenant_id text not null references control.nexloop_tenants(tenant_id),
+ world text not null check(world='real'),
+ resource_id text not null,
+ revision bigint not null check(revision>0),
+ revision_id uuid not null unique,
+ state text not null check(state in ('retired','active')),
+ principal_id text not null,
+ reason text not null,
+ judgment jsonb not null check(jsonb_typeof(judgment)='object'),
+ recorded_at timestamptz not null,
+ primary key(tenant_id,world,resource_id,revision),
+ foreign key(tenant_id,world,resource_id) references control.nexloop_action_definitions(tenant_id,world,resource_id),
+ check((state='retired' and reason='retirement_preconditions_met') or (state='active' and reason='owner_restoration'))
+);
+alter table control.nexloop_action_definition_revisions owner to nexloop_owner;
+alter table control.nexloop_action_definition_revisions enable row level security;
+alter table control.nexloop_action_definition_revisions force row level security;
+create policy tenant_boundary on control.nexloop_action_definition_revisions to nexloop_owner
+ using(tenant_id=current_setting('eios.tenant_id',true)) with check(tenant_id=current_setting('eios.tenant_id',true));
+revoke all on control.nexloop_action_definition_revisions from public,nexloop_api,nexloop_domain_worker,nexloop_scheduler,
+ nexloop_action_worker,nexloop_runtime,nexloop_identity,nexloop_metrics,nexloop_configurator;
+
+create function control.nexloop_action_definition_revisions_append_only() returns trigger
+ language plpgsql set search_path=pg_catalog,pg_temp as $$
+begin
+ raise exception 'Action definition revisions are append-only' using errcode='42501';
+end $$;
+create trigger action_definition_revisions_append_only before update or delete on control.nexloop_action_definition_revisions
+ for each row execute function control.nexloop_action_definition_revisions_append_only();
+create trigger action_definition_revisions_no_truncate before truncate on control.nexloop_action_definition_revisions
+ for each statement execute function control.nexloop_action_definition_revisions_append_only();
+
 create table control.nexloop_action_pin_inventory (
  tenant_id text primary key references control.nexloop_tenants(tenant_id),
  release_ref text not null,
@@ -21,7 +55,8 @@ create policy tenant_boundary on control.nexloop_action_pin_inventory to nexloop
  using(tenant_id=current_setting('eios.tenant_id',true)) with check(tenant_id=current_setting('eios.tenant_id',true));
 revoke all on control.nexloop_action_pin_inventory from public;
 insert into control.nexloop_real_effect_tables(table_name,guarded,reason) values
- ('control.nexloop_action_pin_inventory',false,'trusted release inventory of exact Action resource pins; contains no personal data or external effects');
+ ('control.nexloop_action_pin_inventory',false,'trusted release inventory of exact Action resource pins; contains no personal data or external effects'),
+ ('control.nexloop_action_definition_revisions',false,'durable real-world Action lifecycle state and owner decisions; no external effects');
 
 create function control.nexloop_record_action_pins(p_tenant text,p_release text,p_resources text[]) returns void
  language plpgsql security definer set search_path=pg_catalog,pg_temp set row_security=on as $$
@@ -206,15 +241,18 @@ begin
   '[]'::jsonb);
 end $$;
 
-create function control.nexloop_action_retirement_revision(p_tenant text,p_resource text) returns jsonb
+create function control.nexloop_action_retirement_revision(p_tenant text,p_world text,p_resource text) returns jsonb
  language sql stable set search_path=pg_catalog,pg_temp as $$
- select payload from runtime.audit_events where tenant_id=p_tenant and trace_id='action_definition_lifecycle'
-  and payload->>'resource_id'=p_resource order by created_at desc,event_id desc limit 1
+ select jsonb_build_object('revision_id',r.revision_id,'revision',r.revision,'resource_id',r.resource_id,
+   'active',r.state='active','reason',r.reason,'judgment',r.judgment)
+ from control.nexloop_action_definition_revisions r
+ where r.tenant_id=p_tenant and r.world=p_world and r.resource_id=p_resource order by r.revision desc limit 1
 $$;
 
 create function control.nexloop_governed_set_action_definition_status(p_tenant text,p_world text,p_principal text,p_subject text,p_intent text,body jsonb)
  returns jsonb language plpgsql security definer set search_path=pg_catalog,pg_temp set row_security=on as $$
-declare resource text:=body->>'resource_id';activate boolean;judgment jsonb;revision jsonb;is_active boolean;action text;
+declare resource text:=body->>'resource_id';activate boolean;judgment jsonb;previous jsonb;revision jsonb;is_active boolean;action text;
+ revision_id uuid;revision_number bigint;new_state text;reason text;recorded_at timestamptz;
 begin
  perform control.nexloop_machine_access_check(p_tenant,p_world,p_principal,p_subject,body,array['resource_id']);
  activate:=case body->>'operation' when 'retire_action_definition' then false when 'reactivate_action_definition' then true end;
@@ -227,11 +265,11 @@ begin
  select active into is_active from control.nexloop_action_definitions
   where tenant_id=p_tenant and world=p_world and resource_id=resource for update nowait;
  if not found then raise exception 'action definition: definition_missing' using errcode='22023';end if;
+ previous:=control.nexloop_action_retirement_revision(p_tenant,p_world,resource);
  if activate then
-  revision:=control.nexloop_action_retirement_revision(p_tenant,resource);
-  if is_active or revision->'active' is distinct from 'false'::jsonb then
+  if is_active or previous->'active' is distinct from 'false'::jsonb then
    raise exception 'action definition: not_retired' using errcode='22023';end if;
-  judgment:=revision->'judgment'||jsonb_build_object('restores_retirement',revision->>'revision_id');
+  judgment:=previous->'judgment'||jsonb_build_object('restores_retirement',previous->>'revision_id');
  else
   lock table authz.nexloop_authority_facts,ontology.objects,ontology.object_type_versions,control.nexloop_effect_action_admissions,
    control.nexloop_effect_contexts,runtime.nexloop_effect_intents,authz.nexloop_run_credentials,control.nexloop_action_pin_inventory
@@ -241,11 +279,20 @@ begin
    raise exception 'action definition: %',judgment->>'reason' using errcode='22023';end if;
  end if;
  set constraints control.action_definition_authority_revision deferred;
- update control.nexloop_action_definitions set active=activate where tenant_id=p_tenant and world=p_world and resource_id=resource;
+ update control.nexloop_action_definitions set active=activate where tenant_id=p_tenant and world='real' and resource_id=resource;
+ revision_id:=gen_random_uuid();
+ revision_number:=coalesce((previous->>'revision')::bigint,0)+1;
+ new_state:=case when activate then 'active' else 'retired' end;
+ reason:=case when activate then 'owner_restoration' else 'retirement_preconditions_met' end;
+ recorded_at:=clock_timestamp();
+ insert into control.nexloop_action_definition_revisions
+  (tenant_id,world,resource_id,revision,revision_id,state,principal_id,reason,judgment,recorded_at)
+ values(p_tenant,p_world,resource,revision_number,revision_id,new_state,p_principal,reason,judgment,recorded_at);
  action:=case when activate then 'nexloop.action_definition.reactivate' else 'nexloop.action_definition.retire' end;
- revision:=jsonb_build_object('revision_id',gen_random_uuid(),'resource_id',resource,'active',activate,'judgment',judgment);
+ revision:=jsonb_build_object('revision_id',revision_id,'revision',revision_number,'resource_id',resource,
+  'active',activate,'reason',reason,'judgment',judgment);
  insert into runtime.audit_events(event_id,action,tenant_id,actor_id,trace_id,request_id,capability_name,payload,created_at)
-  values(revision->>'revision_id',action,p_tenant,p_principal,'action_definition_lifecycle',p_intent,action,revision,clock_timestamp());
+  values(revision_id::text,action,p_tenant,p_principal,'action_definition_lifecycle',p_intent,action,revision,recorded_at);
  return revision;
 exception when lock_not_available then raise exception 'action definition state is changing' using errcode='40001';
 end $$;
@@ -255,7 +302,7 @@ create function control.nexloop_workbench_action_lineage(p_tenant text) returns 
  language sql security definer set search_path=pg_catalog,pg_temp set row_security=on as $$
  select coalesce(jsonb_agg(
   case when line->>'world'='real' and line->'active'='false'::jsonb
-       and control.nexloop_action_retirement_revision(p_tenant,line->>'resource_id')->'active'='false'::jsonb
+       and control.nexloop_action_retirement_revision(p_tenant,line->>'world',line->>'resource_id')->'active'='false'::jsonb
    then line||'{"retired":true}'::jsonb else line end),'[]'::jsonb)
  from jsonb_array_elements(control.nexloop_service_grant_action_lineage(p_tenant)) line
 $$;
@@ -271,14 +318,14 @@ begin
  return not exists(
   select 1 from control.nexloop_action_definitions d cross join lateral jsonb_each(p_roles) r
   where d.tenant_id=p_tenant and d.world='real' and not d.active and r.value ? d.resource_id
-   and control.nexloop_action_retirement_revision(p_tenant,d.resource_id)->'active'='false'::jsonb
+   and control.nexloop_action_retirement_revision(p_tenant,d.world,d.resource_id)->'active'='false'::jsonb
  ) and not exists(
   select 1 from (select distinct on (role) role,grant_facts from control.nexloop_workbench_role_templates
     where tenant_id=p_tenant order by role,version desc) template
   cross join lateral jsonb_array_elements(template.grant_facts) fact
   join control.nexloop_action_definitions d on d.tenant_id=p_tenant and d.world='real' and not d.active
    and d.resource_id=fact->'key'->>1 and fact->>'kind'='grants'
-  where control.nexloop_action_retirement_revision(p_tenant,d.resource_id)->'active'='false'::jsonb
+  where control.nexloop_action_retirement_revision(p_tenant,d.world,d.resource_id)->'active'='false'::jsonb
    and (case when p_next>=1000 then p_next/1000 else p_next end)
      <=(case when p_previous>=1000 then p_previous/1000 else p_previous end));
 end $$;
@@ -312,7 +359,7 @@ begin
    ) classified
   ) g
   where f.tenant_id=p_tenant and f.fact_kind='grants' and f.payload->>'subject_kind'='human' and g.removed
-   and control.nexloop_action_retirement_revision(p_tenant,d.resource_id)->'active'='false'::jsonb
+   and control.nexloop_action_retirement_revision(p_tenant,d.world,d.resource_id)->'active'='false'::jsonb
    and not exists(select 1 from jsonb_each(cfg.roles) r where r.value ? d.resource_id)
   order by f.entity_key for update of f
  )
@@ -333,7 +380,7 @@ begin
  perform set_config('eios.tenant_id',tenant,true);
  for d in select resource_id,active from control.nexloop_action_definitions
   where tenant_id=tenant and world=new.world and resource_id=any(new.allowed_resources) order by resource_id for share loop
-  if not d.active and control.nexloop_action_retirement_revision(tenant,d.resource_id)->'active'='false'::jsonb then
+  if not d.active and control.nexloop_action_retirement_revision(tenant,new.world,d.resource_id)->'active'='false'::jsonb then
    raise exception 'Run cannot name a retired Action' using errcode='42501';end if;
  end loop;
  perform set_config('eios.tenant_id',coalesce(prior,''),true);
@@ -349,7 +396,8 @@ do $$declare f text;begin
   'control.nexloop_retirement_effect_covered(text,text,text,integer)',
   'control.nexloop_action_retire_judgment(text,text,timestamptz)',
   'control.nexloop_preview_action_retirements(text)',
-  'control.nexloop_action_retirement_revision(text,text)',
+  'control.nexloop_action_definition_revisions_append_only()',
+  'control.nexloop_action_retirement_revision(text,text,text)',
   'control.nexloop_governed_set_action_definition_status(text,text,text,text,text,jsonb)',
   'control.nexloop_workbench_action_lineage(text)',
   'control.nexloop_check_workbench_action_retirements(text,integer,integer,jsonb)',

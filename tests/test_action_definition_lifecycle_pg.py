@@ -89,6 +89,7 @@ def state(w):
        (select jsonb_agg(to_jsonb(d) order by resource_id) from control.nexloop_action_definitions d),
        (select jsonb_agg(to_jsonb(t) order by tenant_id) from control.nexloop_tenants t),
        (select jsonb_agg(to_jsonb(a) order by event_id) from runtime.audit_events a where trace_id='action_definition_lifecycle'),
+       (select jsonb_agg(to_jsonb(r) order by tenant_id,world,resource_id,revision) from control.nexloop_action_definition_revisions r),
        (select jsonb_agg(to_jsonb(c) order by tenant_id,world,action_name,intent_id) from runtime.nexloop_action_claims c),
        (select jsonb_agg(to_jsonb(f) order by tenant_id,fact_kind,entity_key) from authz.nexloop_authority_facts f),
        (select jsonb_agg(to_jsonb(i) order by tenant_id) from control.nexloop_action_pin_inventory i)""").fetchone()
@@ -245,10 +246,16 @@ def test_reactivate_restores_exact_execution_and_keeps_published_bytes(lifecycle
     def authority_revision():
         return db.execute('select authority_revision from control.nexloop_tenants where tenant_id=%s', (TENANT,)).fetchone()[0]
 
-    original = db.execute('select definition,capability from control.nexloop_action_definitions where resource_id=%s', (OLD,)).fetchone()
+    def definition_row():
+        return db.execute("""select to_jsonb(d)-'active', active from control.nexloop_action_definitions d
+            where tenant_id=%s and world='real' and resource_id=%s""", (TENANT, OLD)).fetchone()
+
+    original = definition_row()
+    assert original[1] is True
     initial_revision = authority_revision()
     before = transition(w, RETIRE, OLD)
     assert before.status_code == 200 and before.json()['active'] is False, before.text
+    assert definition_row() == (original[0], False)
     assert before.json()['judgment']['schema_publication_id'] == w['publication']
     assert authority_revision() == initial_revision + 1
 
@@ -268,15 +275,49 @@ def test_reactivate_restores_exact_execution_and_keeps_published_bytes(lifecycle
             register_exact()
         after = transition(w, REACTIVATE, OLD)
         assert after.status_code == 200 and after.json()['active'] is True, after.text
+        assert definition_row() == original
         assert after.json()['judgment']['restores_retirement'] == before.json()['revision_id']
         assert authority_revision() == initial_revision + 2
         assert register_exact()['client_id'] == 'synthetic-client'
 
-    assert db.execute('select definition,capability,active from control.nexloop_action_definitions where resource_id=%s',
-                      (OLD,)).fetchone() == (*original, True)
     assert db.execute("""select actor_id,action,payload->'judgment'->>'release_ref' from runtime.audit_events
        where trace_id='action_definition_lifecycle' order by created_at""").fetchall() == [
         (w['owner']['principal_id'], name, 'synthetic-release-1') for name in LIFECYCLE]
+
+
+def test_audit_retention_leaves_retirement_state_and_restoration_available(lifecycle):
+    w = lifecycle
+    admin = w['admin']
+    retired = transition(w, RETIRE, OLD).json()
+    event_id = retired['revision_id']
+    assert admin.execute("""update runtime.audit_events
+        set created_at=clock_timestamp()-make_interval(days=>runtime.nexloop_retention_days('governance_audit')+1)
+        where event_id=%s""", (event_id,)).rowcount == 1
+    sweep = admin.execute("""select runtime.nexloop_retention_sweep(
+        %s,'real','governance_audit',200,'synthetic-lifecycle-retention','synthetic-keeper')""", (TENANT,)).fetchone()[0]
+    assert sweep['counts']['audit_events'] == 1
+    assert admin.execute('select 1 from runtime.audit_events where event_id=%s', (event_id,)).fetchone() is None
+
+    row = next(r for r in W.action_lineage(w['configurator'], TENANT) if r['resource_id'] == OLD)
+    assert row['retired'] is True and row['active'] is False
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match='Run cannot name a retired Action'):
+        add_run(w, OLD)
+    for statement in (
+        'update control.nexloop_action_definition_revisions set reason=reason',
+        'delete from control.nexloop_action_definition_revisions',
+        'truncate control.nexloop_action_definition_revisions',
+    ):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match='revisions are append-only'), admin.transaction():
+            admin.execute(statement)
+
+    restored = transition(w, REACTIVATE, OLD).json()
+    assert restored['active'] is True and restored['judgment']['restores_retirement'] == event_id
+    assert add_run(w, OLD)
+    assert admin.execute("""select revision,state,principal_id,reason from control.nexloop_action_definition_revisions
+        where tenant_id=%s and world='real' and resource_id=%s order by revision""", (TENANT, OLD)).fetchall() == [
+        (1, 'retired', w['owner']['principal_id'], 'retirement_preconditions_met'),
+        (2, 'active', w['owner']['principal_id'], 'owner_restoration'),
+    ]
 
 
 def test_workbench_apply_requires_raised_manifest_and_revokes_a_retired_successor(lifecycle, monkeypatch, tmp_path):
