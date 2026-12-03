@@ -255,6 +255,7 @@ def test_retention_confirms_erasure_only_after_the_synthetic_store_is_checked(st
         keeper.port.questions_expire.return_value = {'expired': 0}
         keeper.erasure = Mock()
         keeper.erasure.requests.return_value = []
+        keeper.erasure.synthetic_run_purges_pending.return_value = 0
         keeper.erasure.artifact_candidates.return_value = [ref.artifact_id]
         keeper.erasure.artifact_claim.return_value = {
             'sha256': '0' * 64 if corrupt else ref.sha256, 'size_bytes': ref.size_bytes,

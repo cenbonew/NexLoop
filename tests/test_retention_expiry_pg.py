@@ -26,14 +26,19 @@ def backdate(admin,sql,params=()):
         admin.execute('set local session_replication_role=replica');admin.execute(sql,params)
 
 
-def run(admin,status,ended_at,*,role_expires=None):
+def run(admin,status,ended_at,*,role_expires=None,lane=None):
     """A Pi Run as the activation registry leaves it: credential, binding and its task (status and terminal time)."""
     run_id=uuid.uuid4();job='expiry-job-'+secrets.token_hex(4);digest=secrets.token_hex(32)
+    queue=lane or 'operations'
     backdate(admin,'''insert into runtime.jobs(job_id,invocation_id,capability_name,capability_version,capability_type,execution_mode,tenant_id,actor_id,trace_id,
         request_id,normalized_input,plan_snapshot,status,created_at,updated_at,world,queue) values(%s,'inv-1','nexloop.run','1','runtime','async',%s,'a','t','r','{}','{}',
-        %s,%s,%s,'real','operations')''',(job,TENANT,status,ended_at,ended_at))
+        %s,%s,%s,'real',%s)''',(job,TENANT,status,ended_at,ended_at,queue))
     backdate(admin,'''insert into authz.nexloop_runtime_run_bindings(run_id,tenant_id,world,queue,task_id,run_digest,command_digest,input_digest,owner_epoch,enrolled_by,created_at)
-        values(%s,%s,'real','operations',%s,%s,%s,%s,1,'synthetic',%s)''',(run_id,TENANT,job,digest,'a'*64,'b'*64,ended_at))
+        values(%s,%s,'real',%s,%s,%s,%s,%s,1,'synthetic',%s)''',(run_id,TENANT,queue,job,digest,'a'*64,'b'*64,ended_at))
+    if lane is not None:
+        admin.execute("""insert into runtime.nexloop_lane_enrollments
+          (tenant_id,world,task_id,run_id,queue,lane,persona_revision,runtime_profile,mode,mismatch)
+          values(%s,'real',%s,%s,%s,%s,1,'deterministic-test','enforce',false)""",(TENANT,job,run_id,queue,lane))
     return str(run_id)
 
 

@@ -600,6 +600,48 @@ def _argument(command, flag):
     return command[command.index(flag) + 1] if flag in command and command.index(flag) + 1 < len(command) else None
 
 
+SYNTHETIC_PURGE_FLAGS = ('--synthetic-host-socket', '--synthetic-host-key-file', '--synthetic-host-ca-file')
+
+
+def synthetic_purge_configuration(compose, uids=None):
+    """The purge socket must connect exactly the Host and keeper, with the same keypair and CA as the synthetic client."""
+    services = compose.get('services') or {}
+    host_name, worker_name, keeper_name = 'agent-host-synthetic', 'runtime-worker-synthetic', 'retention-keeper'
+    if not ({host_name, worker_name} & services.keys()):
+        return {'checks': {}, 'details': {}}
+    host, worker, keeper = (services.get(name, {}) for name in (host_name, worker_name, keeper_name))
+    path, key, ca = (_argument(keeper.get('command'), flag) for flag in SYNTHETIC_PURGE_FLAGS)
+    problems = []
+    if (path != '/synthetic-purge/purge.sock' or path != _argument(host.get('command'), '--purge-socket')
+            or key != '/run/secrets/synth_host_control_key' or ca != '/run/secrets/synth_host_ca'
+            or key != _argument(worker.get('command'), '--host-control-key-file') or ca != _argument(worker.get('command'), '--host-ca-file')):
+        problems.append('synthetic_purge_arguments')
+    mounts = [(name, v) for name, service in services.items() for v in service.get('volumes', [])
+              if (str(v.get('source', '')).endswith('/data/synthetic-purge-socket') if isinstance(v, dict)
+                  else '/data/synthetic-purge-socket:' in str(v))]
+    # Compose's normalized JSON omits a false create_host_path. Short syntax instead sets it true.
+    if (len(mounts) != 2 or {name for name, _ in mounts} != {host_name, keeper_name}
+            or any(not isinstance(v, dict) or v.get('type') != 'bind' or v.get('target') != '/synthetic-purge'
+                   or bool(v.get('read_only')) != (name == keeper_name)
+                   or v.get('bind', {}).get('create_host_path') for name, v in mounts)
+            or len({v.get('source') for _, v in mounts}) != 1):
+        problems.append('synthetic_purge_socket_mounts')
+    secrets = compose.get('secrets') or {}
+    mounted = {s if isinstance(s, str) else s.get('source') for s in keeper.get('secrets', [])}
+    if not {'synth_host_control_key', 'synth_host_ca'} <= mounted:
+        problems.append('synthetic_purge_secret_mounts')
+    try:
+        uids = uids or {}
+        client_key = _read_owned_file(secrets['synth_host_control_key']['file'], uids.get(worker_name), maximum=128)
+        server_key = _read_owned_file(secrets['synth_host_transport_key']['file'], uids.get(host_name), maximum=128)
+        if not re.fullmatch('[a-f0-9]{64}', client_key) or client_key != server_key:
+            problems.append('synthetic_purge_key_mismatch')
+        _read_owned_file(secrets['synth_host_ca']['file'], uids.get(worker_name))
+    except (KeyError, OSError, ValueError):
+        problems.append('synthetic_purge_secret_unavailable')
+    return {'checks': {'synthetic_purge_configuration': not problems}, 'details': {'synthetic_purge_configuration': problems}}
+
+
 def delivery_provider_profile(compose, uids=None):
     """The WebChat delivery service and the action worker's route to it must compute the same provider profile (origin, connect
     address, CA content: effect_provider.profile_identity), or the delivery authority (0175) refuses every delivery and each effect
@@ -735,6 +777,7 @@ def deploy_gate(spec):
     if role == 'app':
         if spec.get('compose_json'):
             merge(delivery_provider_profile(load('compose_json'), spec.get('secret_uids')))
+            merge(synthetic_purge_configuration(load('compose_json'), spec.get('secret_uids')))
         else:
             checks['webchat_delivery_profile_matches_route'] = False
     if role == 'app':

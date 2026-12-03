@@ -13,6 +13,7 @@ import http.client
 import json
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import uuid
 
@@ -80,8 +81,15 @@ class ErasurePort(_SignedPort):
 
     def requests(self,limit=50):return self._signed({'verb':'requests','limit':limit})['requests']
     def step(self,request_id):return self._signed({'verb':'step','request_id':str(request_id)})
-    def run_purges(self,limit=50):return self._signed({'verb':'run_purges','limit':limit})['runs']
-    def run_purged(self,run_id,outcome):return self._signed({'verb':'run_purged','run_id':str(run_id),'outcome':outcome})
+    def run_purges(self,lane,limit=50):return self._signed({'verb':'run_purges','lane':lane,'limit':limit})['runs']
+    def run_purged(self,run_id,lane,outcome):
+        return self._signed({'verb':'run_purged','run_id':str(run_id),'lane':lane,'outcome':outcome})
+    def synthetic_run_purges_pending(self):
+        return self._signed({'verb':'synthetic_run_purges_pending','lane':'synthetic'})['pending']
+    def residual_run_purges(self,after_run_id,limit=50):
+        return self._signed({'verb':'residual_run_purges','lane':'synthetic','after_run_id':after_run_id,'limit':limit})['runs']
+    def residual_run_checked(self,run_id,outcome):
+        return self._signed({'verb':'residual_run_checked','lane':'synthetic','run_id':run_id,'outcome':outcome})
     def artifact_candidates(self,limit=50):return self._signed({'verb':'artifact_candidates','limit':limit})['artifacts']
     def artifact_claim(self,artifact_id,worker):return self._signed({'verb':'artifact_claim','artifact_id':artifact_id,'worker':worker})
     def artifact_deleted(self,artifact_id,worker,fence):
@@ -89,50 +97,89 @@ class ErasurePort(_SignedPort):
     def status(self):return self._signed({'verb':'status'})
 
 
+class _UnixHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, path, **kwargs):
+        super().__init__('127.0.0.1', **kwargs)
+        self.path = path
+
+    def connect(self):
+        raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            raw.settimeout(self.timeout)
+            raw.connect(str(self.path))
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
 class HostPurger:
-    """The Agent Host's loopback runs/purge (D8): TLS to 127.0.0.1 with the Host's internal key; private files only.
+    """TLS to the operations loopback or the synthetic Host's dedicated Unix socket, authenticated with the Host key.
     The reply is read with an upper bound like every other http.client read (NX-036, CVE-2025-13836): a longer body is a
     failure, never buffered whole."""
 
     RESPONSE_LIMIT=4096
 
-    def __init__(self,*,port,key_file,ca_file):
+    def __init__(self,*,key_file,ca_file,port=None,socket_path=None):
         from nexloop_eios.private_configuration import read_private_text
-        if type(port) is not int or not 1024<=port<=65535:raise ValueError('host port')
+        if socket_path is None:
+            if type(port) is not int or not 1024<=port<=65535:raise ValueError('host port')
+        elif port is not None or not Path(socket_path).is_absolute():
+            raise ValueError('host socket')
         self.port=port;self.key=read_private_text(key_file,maximum=128).strip()
+        self.socket_path=socket_path
         self.context=ssl.create_default_context(cafile=str(ca_file))
 
-    def __call__(self,run_id):
-        connection=http.client.HTTPSConnection('127.0.0.1',self.port,context=self.context,timeout=10)
+    def _request(self,method,path,body=None):
+        if self.socket_path is None:
+            connection=http.client.HTTPSConnection('127.0.0.1',self.port,context=self.context,timeout=10)
+            host=f'127.0.0.1:{self.port}'
+        else:
+            connection=_UnixHTTPSConnection(self.socket_path,context=self.context,timeout=10)
+            host='127.0.0.1'
         try:
-            connection.request('POST','/internal/v1/runs/purge',body=json.dumps({'run_id':str(run_id)}),
-                headers={'Authorization':'Bearer '+self.key,'Content-Type':'application/json','Host':f'127.0.0.1:{self.port}'})
+            connection.request(method,path,body=body,
+                headers={'Authorization':'Bearer '+self.key,'Content-Type':'application/json','Host':host})
             response=connection.getresponse();body=response.read(self.RESPONSE_LIMIT+1)
-            if response.status!=200 or len(body)>self.RESPONSE_LIMIT:return 'failed'
-            outcome=json.loads(body).get('outcome')
-            return outcome if outcome in ('purged','absent') else 'failed'
+            if response.status==200 and len(body)<=self.RESPONSE_LIMIT:
+                payload=json.loads(body)
+                if isinstance(payload,dict):
+                    return payload
         except (OSError,ValueError,http.client.HTTPException):
-            return 'failed'
+            pass
         finally:
             connection.close()
+        return {}
+
+    def ready(self):
+        return self._request('GET','/internal/v1/runs/purge/ready').get('ready') is True
+
+    def __call__(self,run_id):
+        run_id=str(run_id)
+        payload=self._request('POST','/internal/v1/runs/purge',json.dumps({'run_id':run_id}))
+        if self.socket_path is not None and payload.get('run_id')!=run_id:
+            return 'failed'
+        outcome=payload.get('outcome')
+        return outcome if outcome in ('purged','absent') else 'failed'
 
 
 class RetentionKeeper:
     """One tick: due expiry classes (bounded passes), confirmed erasures (bounded steps), then Run files and Artifacts, then approvals past due_by (NX-056 A3).
 
-    ``host`` purges one Run directory (HostPurger; None: Run files stay queued); ``artifact_store`` is the service's
+    Each Host purges its own lane's Run directories (None leaves that lane queued). ``artifact_store`` is the service's
     LocalBlobStore (None: Artifacts stay queued). A deletion is recorded after every configured store has been checked."""
 
-    def __init__(self,pool,session,signer,*,host=None,artifact_store=None,additional_artifact_stores=(),max_steps=50):
+    def __init__(self,pool,session,signer,*,host=None,synthetic_host=None,artifact_store=None,additional_artifact_stores=(),max_steps=50):
         self.pool,self.session,self.signer=pool,session,signer
         self.port=RetentionPort(pool,session,signer);self.erasure=ErasurePort(pool,session,signer)
-        self.host,self.max_steps=host,max_steps
+        self.host,self.synthetic_host,self.max_steps=host,synthetic_host,max_steps
         self.artifact_stores=(() if artifact_store is None else (artifact_store,)) + tuple(additional_artifact_stores)
 
     def run_once(self):
         due=self.port.due();ref='sweep:'+str(uuid.uuid4())
         summary={'classes':0,'passes':0,'processed':0,'incomplete':0,'erasure_steps':0,'runs_purged':0,'runs_failed':0,
-            'artifacts_deleted':0,'artifacts_failed':0,'approvals_expired':0,'approvals_redacted':0,'approvals_failed':0,
+            'synthetic_runs_unconfigured':0,'synthetic_runs_failed':0,'artifacts_deleted':0,'artifacts_failed':0,
+            'approvals_expired':0,'approvals_redacted':0,'approvals_failed':0,
             'member_logins_cleared':0,'member_login_events':0,'member_login_failed':0,
             'entry_tickets_cleared':0,'entry_ticket_events_cleared':0,'entry_tickets_failed':0,'questions_expired':0,'questions_failed':0}
         for item_class in due['due']:
@@ -147,11 +194,22 @@ class RetentionKeeper:
                 step=self.erasure.step(request_id)
                 if not step.get('progress'):break
                 summary['erasure_steps']+=1
-        if self.host is not None:
-            for run_id in self.erasure.run_purges():
-                outcome=self.host(run_id)
-                self.erasure.run_purged(run_id,outcome)
+        for lane,host in (('operations',self.host),('synthetic',self.synthetic_host)):
+            if host is None:
+                if lane=='synthetic':
+                    pending=self.erasure.synthetic_run_purges_pending()
+                    summary['synthetic_runs_unconfigured']=pending
+                    if pending:
+                        _log.warning('synthetic purge host unconfigured %s',{'count':pending,'queue':lane})
+                continue
+            for run_id in self.erasure.run_purges(lane):
+                outcome=host(run_id)
+                self.erasure.run_purged(run_id,lane,outcome)
                 summary['runs_failed' if outcome=='failed' else 'runs_purged']+=1
+                if outcome=='failed' and lane=='synthetic':
+                    summary['synthetic_runs_failed']+=1
+        if summary['synthetic_runs_failed']:
+            _log.warning('synthetic run purge failed %s',{'count':summary['synthetic_runs_failed'],'queue':'synthetic'})
         if self.artifact_stores:
             from nexloop_eios.local_artifacts import BlobReference
             for artifact_id in self.erasure.artifact_candidates():
@@ -193,6 +251,24 @@ class RetentionKeeper:
         except Exception as error:
             summary['questions_failed']=1
             _log.warning('human question expiry failed: %s',type(error).__name__)
+        return summary
+
+    def check_synthetic_residuals(self):
+        """One-time C4 scan of purged synthetic Run IDs in bounded pages, using the same Host and audit port."""
+        if self.synthetic_host is None or not self.synthetic_host.ready():
+            raise ValueError('synthetic purge host unavailable')
+        summary={'residual_checked':0,'residual_deleted':0,'residual_failed':0}
+        after=None
+        while runs:=self.erasure.residual_run_purges(after):
+            for run_id in runs:
+                outcome=self.synthetic_host(run_id)
+                summary['residual_checked']+=1
+                if outcome=='failed':
+                    summary['residual_failed']+=1
+                    continue
+                self.erasure.residual_run_checked(run_id,outcome)
+                summary['residual_deleted']+=outcome=='purged'
+            after=runs[-1]
         return summary
 
 

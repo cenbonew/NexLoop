@@ -6,10 +6,12 @@ cannot write it (stage, incentive-ledger: the first issuance was decided a certa
 ${NEXLOOP_ROOT}/data that a service binds must exist before the first `up`, owned by that service's account, 0700.
 
     data_dirs.py plan  --stage-env <private stage.env> [--compose deploy/stage/compose.app.example.yaml]
-        prints one `install -d -o <uid> -g <uid> -m 0700 <dir>` line per directory (the deploy preparation step; run as root)
+        prints one `install -d` line per directory (the deploy preparation step; run as root).
+        The synthetic purge socket directory is Host-owned, with traverse access for the keeper's group only.
     data_dirs.py check --stage-env <private stage.env> [--compose ...]
-        read only: each directory exists, is a directory (not a symbolic link), is owned by the account of every service binding it
-        and that owner has rwx. One JSON object; exit 0 pass, 1 fail, 2 input error.
+        read only: each directory exists, is a directory (not a symbolic link), has the expected owner and
+        the synthetic purge directory has the expected group and mode.
+        One JSON object; exit 0 pass, 1 fail, 2 input error.
 
 The account of a service is its Compose `user:` (variables from the stage env) or, without one, the backend image's USER 10001
 (deploy/community/Dockerfile). No directory found is a failure, never a pass (an empty or unreadable Compose file checks nothing).
@@ -66,6 +68,14 @@ def bind_dirs(compose_path, env):
             if not match:
                 continue
             path = root.rstrip('/') + '/' + match.group(1).rstrip('/')
+            if match.group(1) == 'data/synthetic-purge-socket':
+                host, keeper = 'agent-host-synthetic', 'retention-keeper'
+                if name not in {host, keeper} or not isinstance(volume, dict) or bool(volume.get('read_only')) != (name == keeper):
+                    raise InputError('synthetic purge directory mount refused')
+                entry = out.setdefault(path, {'path': path, 'uid': _uid(value['services'][host], env),
+                                              'gid': _uid(value['services'][keeper], env), 'mode': 0o710, 'services': []})
+                entry['services'].append(name)
+                continue
             entry = out.setdefault(path, {'path': path, 'uid': _uid(service, env), 'services': []})
             if entry['uid'] != _uid(service, env):
                 raise InputError(f'{match.group(1)} is bound by services running as different accounts')
@@ -74,7 +84,7 @@ def bind_dirs(compose_path, env):
 
 
 def plan(dirs):
-    return [f'install -d -o {d["uid"]} -g {d["uid"]} -m 0700 {d["path"]}' for d in dirs]
+    return [f'install -d -o {d["uid"]} -g {d.get("gid", d["uid"])} -m {d.get("mode", 0o700):04o} {d["path"]}' for d in dirs]
 
 
 def live_stat(path):
@@ -84,7 +94,7 @@ def live_stat(path):
     except FileNotFoundError:
         return None
     kind = 'directory' if stat.S_ISDIR(s.st_mode) else 'symlink' if stat.S_ISLNK(s.st_mode) else 'other'
-    return {'kind': kind, 'uid': s.st_uid, 'mode': stat.S_IMODE(s.st_mode)}
+    return {'kind': kind, 'uid': s.st_uid, 'gid': s.st_gid, 'mode': stat.S_IMODE(s.st_mode)}
 
 
 def check(dirs, stat_of=live_stat):
@@ -94,7 +104,9 @@ def check(dirs, stat_of=live_stat):
         s = stat_of(d['path'])
         reason = ('missing' if s is None else 'not_a_directory' if s['kind'] != 'directory'
                   else 'owned_by_root' if s['uid'] == 0 and d['uid'] != 0 else 'wrong_owner' if s['uid'] != d['uid']
-                  else 'owner_cannot_write' if s['mode'] & 0o700 != 0o700 else None)
+                  else 'owner_cannot_write' if s['mode'] & 0o700 != 0o700
+                  else 'wrong_socket_directory_permissions' if 'mode' in d and (s['mode'] != d['mode'] or s.get('gid') != d['gid'])
+                  else None)
         if reason:
             failing.append({'path': d['path'], 'services': d['services'], 'expected_uid': d['uid'], 'reason': reason,
                             **({'uid': s['uid'], 'mode': oct(s['mode'])} if s and s['kind'] == 'directory' else {})})

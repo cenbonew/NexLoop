@@ -227,6 +227,10 @@ def test_doctor_deploy_gate_runs_every_check_and_fails_on_a_missing_input(pki, s
         (secrets_root / service / 'model-tariff.cny.json').write_bytes(tariff)
         (secrets_root / service / 'model-tariff.cny.json').chmod(0o600)
     gate_compose['secrets']['world_glossary_translator_tariff']['file'] = str(secrets_root / 'world-glossary-translator/model-tariff.cny.json')
+    gate_compose['secrets']['synth_host_control_key']['file'] = private('synthetic-client.key', 'a'*64)
+    gate_compose['secrets']['synth_host_transport_key']['file'] = private('synthetic-server.key', 'a'*64)
+    gate_compose['secrets']['synth_host_ca']['file'] = str(pki / 'root/ca.crt')
+    Path(gate_compose['secrets']['synth_host_ca']['file']).chmod(0o600)
     host_config = private('agent-host.json', json.dumps(json.loads((ROOT / 'deploy/stage/agent-host.runtime-config.example.json').read_text())))
     spec = {'host_role': 'app', 'stage_env': str(stage), 'connection_budget': str(ROOT / 'deploy/stage/connection-budget.v1.json'),
             'running': private('running.json', running()), 'inventory_before': private('before.json', before), 'inventory_after': private('after.json', after),
@@ -239,7 +243,7 @@ def test_doctor_deploy_gate_runs_every_check_and_fails_on_a_missing_input(pki, s
     assert code == 0 and all(out['checks'].values()), {k: v for k, v in out['checks'].items() if not v}
     assert {'guard_workers_exact', 'running_processes_registered', 'port_bindings', 'planned_ports_free_before', 'application_roles_unprivileged',
             'secret_distribution', 'real_dispatch_closed', 'existing_services_unchanged', 'tls_certificates', 'tls_dsn_verify_full',
-            'agent_host_concurrency', 'glossary_tariff_copy_matches'} <= set(out['checks'])
+            'agent_host_concurrency', 'glossary_tariff_copy_matches', 'synthetic_purge_configuration'} <= set(out['checks'])
     assert out['details']['glossary_tariff_copy'] == 'sha256_equal'
     text = json.dumps(out)
     assert s['APP_HOST_ADDR'] not in text and str(pki) not in text and 'data.stage.invalid' not in text
@@ -269,6 +273,28 @@ def test_the_firewall_networks_have_the_stage_env_subnets_declared_and_running(s
     assert live['details']['firewall_networks']['running_networks'] == ['subnet_differs:app'] and '192.0.2.0' not in json.dumps(live)
     old = deploy_checks.firewall_networks(values, app_compose(), {'services': {}})
     assert old['checks']['running_networks_match_firewall'] is False and old['details']['firewall_networks']['running_networks'] == ['not_provided']
+
+
+def test_synthetic_purge_gate_requires_the_socket_and_matching_secrets(tmp_path):
+    compose = app_compose()
+    secrets = {'synth_host_control_key': 'a'*64, 'synth_host_transport_key': 'a'*64, 'synth_host_ca': 'test CA'}
+    for name, value in secrets.items():
+        path = tmp_path / name
+        path.write_text(value)
+        path.chmod(0o600)
+        compose['secrets'][name]['file'] = str(path)
+    check = lambda: deploy_checks.synthetic_purge_configuration(compose)
+    assert check()['checks'] == {'synthetic_purge_configuration': True}
+    for name in ('agent-host-synthetic', 'retention-keeper'):
+        compose['services'][name]['volumes'][-1]['bind'] = {}  # normalized Compose JSON
+    assert check()['checks'] == {'synthetic_purge_configuration': True}
+    (tmp_path/'synth_host_transport_key').write_text('b'*64)
+    assert check()['details']['synthetic_purge_configuration'] == ['synthetic_purge_key_mismatch']
+    keeper = compose['services']['retention-keeper']
+    keeper['command'] = keeper['command'][:-2]
+    keeper['volumes'][-1]['read_only'] = False
+    assert check()['details']['synthetic_purge_configuration'] == [
+        'synthetic_purge_arguments', 'synthetic_purge_socket_mounts', 'synthetic_purge_key_mismatch']
 
 
 def test_the_glossary_tariff_copy_must_match_the_agent_hosts_tariff(tmp_path):

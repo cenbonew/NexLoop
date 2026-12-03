@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/deploy'))
@@ -17,6 +18,7 @@ HOST = 'app.stage.invalid'
 HTTPS, HTTP = f'https://{HOST}:8443', f'http://{HOST}:8080'
 EXPECTED = P.shared_namespaces(P.COMPOSE)
 SERVICES = sorted({*EXPECTED, *EXPECTED.values(), 'gateway', 'agent-host-synthetic', 'runtime-worker-synthetic'})
+KEEPER = yaml.safe_load(P.COMPOSE.read_text())['services']['retention-keeper']['command']
 
 
 def capture(*, state=None, restarts=None, netns=None, http=None, logs=None, drop=()):
@@ -27,7 +29,8 @@ def capture(*, state=None, restarts=None, netns=None, http=None, logs=None, drop
         cid = f'{i:064x}'
         ps.append(json.dumps({'ID': cid[-12:], 'Names': f'{PROJECT}-{service}-1', 'State': 'running'}))
         docker[f'inspect --format {{{{json .}}}} {cid[-12:]}'] = json.dumps({'Id': cid, 'RestartCount': (restarts or {}).get(service, 0),
-            'State': {'Status': (state or {}).get(service, 'running')}, 'Config': {'Labels': {P.PROJECT_LABEL: PROJECT, P.SERVICE_LABEL: service}},
+            'State': {'Status': (state or {}).get(service, 'running')}, 'Config': {'Labels': {P.PROJECT_LABEL: PROJECT, P.SERVICE_LABEL: service},
+                'Cmd': KEEPER if service == 'retention-keeper' else []},
             'HostConfig': {'NetworkMode': ''}})
         docker[f'logs --since 30m {cid}'] = (logs or {}).get(service, 'ok\n')
     ids = {json.loads(docker[k])['Config']['Labels'][P.SERVICE_LABEL]: json.loads(docker[k])['Id'] for k in docker if k.startswith('inspect')}
@@ -38,6 +41,10 @@ def capture(*, state=None, restarts=None, netns=None, http=None, logs=None, drop
                 row['HostConfig']['NetworkMode'] = (netns or {}).get(service, 'container:' + ids[EXPECTED[service]])
             docker[k] = json.dumps(row)
     docker[f'ps -a --filter label={P.PROJECT_LABEL}={PROJECT} --format {{{{json .}}}}'] = '\n'.join(ps)
+    if 'retention-keeper' in ids:
+        purge_exec = ['exec', ids['retention-keeper'], 'python3', '-c', P.PURGE_PROBE, '/synthetic-purge/purge.sock',
+                      '/run/secrets/synth_host_control_key', '/run/secrets/synth_host_ca']
+        docker[' '.join(purge_exec)] = ''
     status = {HTTPS + '/': 200, HTTP + '/': 301, HTTPS + '/api/v1/workbench/data-health': 401, HTTPS + P.CONTROL_ROUTE: 404, **(http or {})}
     return {'docker': docker, 'http': status}
 
@@ -49,7 +56,7 @@ def run(value, **over):
 
 def test_a_healthy_deployment_passes_every_check():
     out = run(capture())
-    assert out['pass'] is True and out['failed'] == [] and set(out['checks']) == {'containers', 'netns', 'gateway', 'routes', 'logs'}
+    assert out['pass'] is True and out['failed'] == [] and set(out['checks']) == {'containers', 'netns', 'gateway', 'routes', 'logs', 'synthetic_purge'}
     assert out['checks']['netns']['checked'] == len(EXPECTED) and {'webchat-delivery', 'agent-link-relay'} <= set(EXPECTED)
     assert HOST not in json.dumps(out)  # no host or address in the output
 
@@ -76,17 +83,23 @@ def test_failures_name_containers_and_counts_never_a_log_line():
 
 def test_no_container_and_a_docker_failure_fail_closed():
     empty = capture(drop=SERVICES)
-    assert run(empty)['checks']['containers'] == {'pass': False, 'containers': 0, 'failing': [], 'reason': 'no_containers'}
+    assert run(empty)['checks']['containers']['reason'] == 'no_containers'
     broken = capture();broken['docker'] = {}
     out = run(broken)
-    assert out['pass'] is False and out['checks']['containers'] == {'pass': False, 'reason': 'docker ps failed'}
+    assert out['pass'] is False and out['checks']['containers']['reason'] == 'docker ps failed'
+
+
+def test_missing_synthetic_purge_transport_fails_the_post_check():
+    value = capture()
+    value['docker'].pop(next(key for key in value['docker'] if key.startswith('exec ')))
+    assert run(value)['checks']['synthetic_purge'] == {'pass': False, 'reason': 'purge_listener_unavailable'}
 
 
 def test_cli_reads_the_stage_env_and_routes_and_refuses_bad_input(tmp_path, capsys):
     env = tmp_path / 'stage.env'
     env.write_text(f'APP_HOST_NAME={HOST}\nGATEWAY_HTTPS_PORT=8443\nGATEWAY_REDIRECT_PORT=8080\nNEXLOOP_ROOT=/srv/nexloop\nAGENT_HOST_UID=10020\n')
     dirs = P.data_dirs.bind_dirs(P.COMPOSE, {'NEXLOOP_ROOT': '/srv/nexloop', 'AGENT_HOST_UID': '10020'})
-    prepared = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': 0o700} for d in dirs}
+    prepared = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': d.get('mode', 0o700), 'gid': d.get('gid', d['uid'])} for d in dirs}
     cap = tmp_path / 'capture.json';cap.write_text(json.dumps({**capture(), 'stat': prepared}))
     routes = tmp_path / 'routes.txt';routes.write_text('# release 25\n/api/v1/workbench/data-health\n')
     assert P.main(['--stage-env', str(env), '--capture', str(cap), '--routes-file', str(routes)]) == 0

@@ -122,6 +122,9 @@ def _parser(service):
         parser.add_argument('--additional-artifact-root', action='append', type=Path, default=[])
         # NX-029 D8: the Agent Host's loopback runs/purge (all three or none; without them Run files stay queued).
         parser.add_argument('--host-port',type=int);parser.add_argument('--host-key-file',type=Path);parser.add_argument('--host-ca-file',type=Path)
+        for name in ('socket','key-file','ca-file'):
+            parser.add_argument('--synthetic-host-'+name,type=Path)
+        parser.add_argument('--check-synthetic-residuals',action='store_true',help='C4: check already-purged synthetic Runs and exit')
     if service=='incentive-issuer':
         # AT-043 D9: the loopback ledger is the only provider (a private, writable directory of fsynced records).
         parser.add_argument('--ledger-directory',type=Path,required=True)
@@ -151,6 +154,14 @@ def _arguments(service,argv):
         parser.error('configuration')
     if service=='plan-reevaluator' and re.fullmatch(r'eios:action:[A-Za-z][A-Za-z0-9_.-]{0,127}:[1-9][0-9]{0,5}',arguments.effect_action) is None:
         parser.error('configuration')
+    if service=='retention-keeper':
+        operations=(arguments.host_port,arguments.host_key_file,arguments.host_ca_file)
+        synthetic=(arguments.synthetic_host_socket,arguments.synthetic_host_key_file,arguments.synthetic_host_ca_file)
+        for group in (operations,synthetic):
+            if any(arg is not None for arg in group) and not all(arg is not None for arg in group):
+                parser.error('host purge configuration')
+        if arguments.check_synthetic_residuals and arguments.synthetic_host_socket is None:
+            parser.error('synthetic host purge configuration')
     return arguments
 
 
@@ -242,7 +253,10 @@ class LazyModelProvider:
 def _tick(service,arguments,pool,session,signer,launcher=None):
     if service=='retention-keeper':
         from nexloop_eios.retention import RetentionKeeper
-        return RetentionKeeper(pool,session,signer,**(launcher or {})).run_once()
+        keeper=RetentionKeeper(pool,session,signer,**(launcher or {}))
+        if getattr(arguments,'check_synthetic_residuals',False):
+            return keeper.check_synthetic_residuals()
+        return keeper.run_once()
     if service=='incentive-issuer':
         from nexloop_eios.incentives import IncentiveIssuer,LocalIncentiveLedger
         return IncentiveIssuer(pool,session,signer,LocalIncentiveLedger(arguments.ledger_directory)).run_once()
@@ -406,12 +420,12 @@ def run(service,arguments,stop):
         launcher=_launcher(stack,arguments) if service=='plan-reevaluator' else _reply_launcher(stack,arguments) if service=='reply-guarantor' else None
         if service=='retention-keeper':
             from nexloop_eios.retention import HostPurger
-            host_args=(arguments.host_port,arguments.host_key_file,arguments.host_ca_file)
-            if any(a is not None for a in host_args) and not all(a is not None for a in host_args):raise ValueError('host purge configuration')
             from nexloop_eios.local_artifacts import LocalBlobStore
             additional_stores = [stack.enter_context(LocalBlobStore(root)) for root in arguments.additional_artifact_root]
             launcher={'artifact_store':backend._store, 'additional_artifact_stores':additional_stores,
-                'host':HostPurger(port=arguments.host_port,key_file=arguments.host_key_file,ca_file=arguments.host_ca_file) if all(a is not None for a in host_args) else None}
+                'host':HostPurger(port=arguments.host_port,key_file=arguments.host_key_file,ca_file=arguments.host_ca_file) if arguments.host_port is not None else None,
+                'synthetic_host':HostPurger(socket_path=arguments.synthetic_host_socket,key_file=arguments.synthetic_host_key_file,
+                    ca_file=arguments.synthetic_host_ca_file) if arguments.synthetic_host_socket is not None else None}
         def services():
             # Re-read the credential and re-authenticate every tick: revocation applies at once.
             current=backend.authenticate(read_private_text(arguments.service_credential_file,maximum=16384),world=arguments.world)
@@ -419,15 +433,17 @@ def run(service,arguments,stop):
         services()
         print(label+' ready',flush=True)
         failures=TickFailures(service)
+        residual=getattr(arguments,'check_synthetic_residuals',False)
+        once=arguments.once or residual
         while not stop.is_set():
             try:
                 summary=_tick(service,arguments,*services(),launcher=launcher)
                 failures.succeeded()
-                if arguments.once:
+                if once:
                     print(json.dumps({k:v for k,v in summary.items() if type(v) in (int,str)},separators=(',',':'),sort_keys=True),flush=True)
-                    return 0
+                    return int(any(summary.get(key) for key in ('synthetic_runs_unconfigured','synthetic_runs_failed','residual_failed')))
             except Exception as error:
-                if arguments.once:
+                if once:
                     print(label+' unavailable',file=sys.stderr,flush=True);return 1
                 failures.failed(error)
             stop.wait(arguments.tick_seconds)

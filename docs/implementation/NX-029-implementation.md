@@ -93,6 +93,32 @@
 6. erased 消息在 WebChat 历史与上下文组装中尚未排除或标注。
 
 
+### 6.5 ADR-048 G1 合成 Run 文件与 C4 残留核验
+
+迁移 0459 通过已有的签名 erasure 端口读取 Run 的 enrollment，列出和确认时都按租户、世界和 Run 核对车道。缺 enrollment 走 operations，并记 `nexloop.erasure.run_purge_lane_missing`。合成 Host 未配置时，合成条目留在 pending，keeper 在结构化事件和单次运行输出中报告数量。若 Run 先因保留期到期入队，Consumer 删除同样等待这条记录完成。启用合成车道的部署必须通过合成清除探测。
+
+`retention-keeper` 的合成参数为 `--synthetic-host-socket`、`--synthetic-host-key-file` 和 `--synthetic-host-ca-file`，同时配置。Compose 只给 keeper 和合成 Host 挂载 socket 目录，keeper 侧只读。Host 对 socket 提供 TLS、内部密钥认证、Run 清除和只读清除探测。配置 socket 后，合成 Host 的 worker TCP 接口关闭 Run 清除。部署没有新增端口映射、网络成员或 nft 放行。
+
+Keeper 复用合成 worker 的 Host key 和 CA。其权限范围由专用 socket 和两个允许的路由限定。Worker 容器没有 socket 挂载，keeper 的应用网络也没有通往合成 Host 控制端口的路径。在这套隔离下，单独的 keeper key 可提供独立轮换与吊销，当前部署的路由权限无需靠第二把 key 再区分。复用的代价是两个客户端共用密钥轮换周期，且必须维持现有的网络与挂载隔离。
+
+发布前用 `data_dirs.py plan` 生成目录安装命令，并用 `data_dirs.py check` 核对。socket 目录属合成 Host，keeper 的组只有遍历权限，模式为 `0710`。部署门禁核对挂载、参数和密钥配对，部署后检查从运行中的 keeper 发起认证 TLS 探测。两组 Host 参数齐备的 Compose 与迁移 0459 配套上线。迁移和 keeper 替换之间，旧 keeper 的 Run 清除调用会被拒绝，替换后继续处理队列。
+
+部署后，每个 keeper 租户在其现有启动参数后追加 `--check-synthetic-residuals` 运行一次。使用现有 keeper 容器的机密文件、共享目录和签名 key ID。以下示例在 Compose 项目目录执行，先确认有一个临时的 keeper 数据库连接额度。
+
+```bash
+docker compose exec -T retention-keeper nexloop-retention-keeper \
+  --database-url-file /run/secrets/retention_keeper_dsn \
+  --service-credential-file /run/secrets/retention_keeper_credential \
+  --signing-key-file /run/secrets/signing_key --signing-key-id "$SIGNING_KEY_ID" \
+  --artifact-root /var/lib/nexloop/artifacts --world real \
+  --synthetic-host-socket /synthetic-purge/purge.sock \
+  --synthetic-host-key-file /run/secrets/synth_host_control_key \
+  --synthetic-host-ca-file /run/secrets/synth_host_ca \
+  --check-synthetic-residuals
+```
+
+C4 只核对已标记为 `purged` 的合成 Run。合成 Host 清除仍存在的目录，keeper 在 `runtime.audit_events` 写入 `nexloop.erasure.run_purge_residual_checked`，`outcome` 为 `purged` 或 `absent`。留存退出码和 `residual_checked`、`residual_deleted`、`residual_failed`。任何清除失败使核验退出非零，排查后可重跑。
+
 ## 7. 切片三：导出（迁移 0141）
 
 - 人类 Action `nexloop.consumer.export`（注册表 `consumer.export` / `export_consumer`，human；`business-actions` v12；`workbench-roles` 只给 owner）记录导出请求 `control.nexloop_data_exports`（请求人、Consumer、7 天有效），erasing 中的 Consumer 拒绝。
