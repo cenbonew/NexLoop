@@ -10,6 +10,7 @@
     stage_secrets.py reissue-role --out DIR --ca-dir CA_DIR --params PRIVATE_JSON --service S   one service's DSN and certificate for its role
     stage_secrets.py add-service --out DIR --ca-dir CA_DIR --params PRIVATE_JSON --service S    a service new in the Compose file: its DSN,
                                                                                                  client certificate and service credential
+    stage_secrets.py add-synthetic-lane --out DIR --ca-dir CA_DIR --params PRIVATE_JSON         ADR-048 files in an existing tree
 
 The catalog is read from the APP_HOST Compose file's `secrets:` section (so it cannot drift from what the services mount) plus
 the fixed DATA_HOST files. `generate` writes, below a directory that must not exist:
@@ -33,9 +34,11 @@ import json
 import os
 import re
 import secrets
-import string
 import shutil
+import string
 import sys
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -55,6 +58,8 @@ COMPOSE_DATA = ROOT / 'deploy/stage/compose.data.example.yaml'
 OWNERS = {'agent-host-synthetic': '10020', 'agent-host': '10020', 'agent-host-model': '10020', 'gateway': '0', 'postgres': '999', 'valkey': '999', 'pgbackrest': '999', 'backup': 'nexloop-backup',
           'pgbackrest-server': 'nexloop-pgbackrest'}
 BACKEND_OWNER = '10001'
+SYNTHETIC_SERVICES = ('runtime-worker-synthetic', 'agent-host-synthetic')
+SYNTHETIC_SIGNING = 'management/synthetic-signing.key.hex'
 # The PG role of each service DSN (the client certificate's CN must be the role: pg_hba clientcert=verify-full).
 # runtime-worker: nexloop_domain_worker (2026-10-16: as nexloop_scheduler the activation path was refused - read_action_bundle,
 # role_run_hint and most runtime functions are domain_worker's, 0063 revokes them from the scheduler - and every runtime test runs
@@ -220,12 +225,16 @@ def _params(path):
     return p
 
 
+def _require_ca(ca_dir):
+    if not (ca_dir / 'ca.key').is_file() or not (ca_dir / 'bundle.crt').is_file():
+        raise Refused('--ca-dir: the intermediate CA directory of issue_certs (ca.key, ca.crt, bundle.crt)')
+
+
 def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=COMPOSE_DATA):
     out, ca_dir = Path(out), Path(ca_dir)
     if out.exists():
         raise Refused('output directory exists (secrets are never overwritten)')
-    if not (ca_dir / 'ca.key').is_file() or not (ca_dir / 'bundle.crt').is_file():
-        raise Refused('--ca-dir: the intermediate CA directory of issue_certs (ca.key, ca.crt, bundle.crt)')
+    _require_ca(ca_dir)
     p = _params(params_file)
     entries = catalog(compose_app, compose_data)
     out.mkdir(mode=0o700, parents=True)
@@ -239,7 +248,23 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
     # every private file as text (2026-10-15 first start: random binary bytes were refused). URL-safe ASCII keeps ~192 bits.
     signing = ''.join(secrets.choice(string.ascii_letters + string.digits + '-_') for _ in range(32)).encode()
     bundle = (ca_dir / 'bundle.crt').read_bytes()
-    issued, tokens, role_tokens = {}, {}, {}
+    tokens = _generate_entries(out, ca_dir, work, p, entries, bundle, shared, passwords, signing, {})
+    management = out / 'management'
+    _metrics_client(management / 'metrics', ca_dir, work, bundle, p)
+    shutil.rmtree(work, ignore_errors=True)
+    _write(management / 'signing.key.hex', signing.hex())
+    _write(management / 'role-passwords.sql', '-- Run once by the owner as nexloop_bootstrap in the bootstrap window (run sheet 2.5b): SCRAM verifiers only.\n'
+           + ''.join(f'ALTER ROLE {role} PASSWORD \'{scram_verifier(pw)}\';\n' for role, pw in passwords.items()))
+    _write(management / 'service-secrets.json', json.dumps(tokens, indent=1, sort_keys=True))
+    manifest = {'schema': 'nexloop-stage-secrets/1', 'signing_key_id': p['signing_key_id'], 'roles': roles,
+                'shared_values': SHARED_VALUES, 'files': entries,
+                'management': ['signing.key.hex', 'synthetic-signing.key.hex', 'role-passwords.sql', 'service-secrets.json', *(f'metrics/{n}' for n in METRICS_FILES)]}
+    _write(out / 'manifest.json', json.dumps(manifest, indent=1, sort_keys=True))
+    return summary(manifest)
+
+
+def _generate_entries(out, ca_dir, work, p, entries, bundle, shared, passwords, signing, role_tokens):
+    issued, tokens = {}, {}
     for e in entries:
         target = out / e['host'] / 'secrets' / e['path']
         service, name = e['path'].split('/', 1)
@@ -297,7 +322,7 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
             data = signing
             if service == 'runtime-worker-synthetic':
                 data = secrets.token_urlsafe(24).encode('ascii')
-                _write(out / 'management/synthetic-signing.key.hex', data.hex())
+                _write(out / SYNTHETIC_SIGNING, data.hex())
         elif kind == 'machine_key_peppers':
             data = f'1 {secrets.token_hex(32)}\n'
         elif kind == 'hex_key':
@@ -325,18 +350,7 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
         _write(target, data)
         e['generated'] = True
         e['sha256'] = hashlib.sha256(target.read_bytes()).hexdigest()
-    management = out / 'management'
-    _metrics_client(management / 'metrics', ca_dir, work, bundle, p)
-    shutil.rmtree(work, ignore_errors=True)
-    _write(management / 'signing.key.hex', signing.hex())
-    _write(management / 'role-passwords.sql', '-- Run once by the owner as nexloop_bootstrap in the bootstrap window (run sheet 2.5b): SCRAM verifiers only.\n'
-           + ''.join(f'ALTER ROLE {role} PASSWORD \'{scram_verifier(pw)}\';\n' for role, pw in passwords.items()))
-    _write(management / 'service-secrets.json', json.dumps(tokens, indent=1, sort_keys=True))
-    manifest = {'schema': 'nexloop-stage-secrets/1', 'signing_key_id': p['signing_key_id'], 'roles': roles,
-                'shared_values': SHARED_VALUES, 'files': entries,
-                'management': ['signing.key.hex', 'synthetic-signing.key.hex', 'role-passwords.sql', 'service-secrets.json', *(f'metrics/{n}' for n in METRICS_FILES)]}
-    _write(out / 'manifest.json', json.dumps(manifest, indent=1, sort_keys=True))
-    return summary(manifest)
+    return tokens
 
 
 def _metrics_client(target, ca_dir, work, bundle, p):
@@ -633,6 +647,113 @@ def add_service(out, ca_dir, params_file, service, *, compose_app=COMPOSE_APP, c
     _write(staged, json.dumps(manifest, indent=1, sort_keys=True))
     os.replace(staged, manifest_path)
     return {'service': service, 'added': sorted(new), 'credentials_added': sorted(added_tokens)}
+
+
+def _synthetic_donor_password(out, entries, role):
+    from psycopg import ProgrammingError
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    for e in entries:
+        if e['host'] != 'app' or e['kind'] != 'dsn' or e['service'] in SYNTHETIC_SERVICES:
+            continue
+        if _role(e['service'], e['path'].split('/', 1)[1]) != role:
+            continue
+        donor = out / 'app/secrets' / e['path']
+        if not donor.is_file():
+            continue
+        try:
+            fields = conninfo_to_dict(donor.read_text().strip())
+        except ProgrammingError:
+            raise Refused('invalid donor DSN') from None
+        if fields.get('user') == role and fields.get('password'):
+            # Keep libpq quoting for a password that was set outside generate.
+            return make_conninfo(password=fields['password']).removeprefix('password=')
+    raise Refused(f'no DSN with a password for {role} in this tree')
+
+
+def _install_synthetic_lane(out, staged, paths, metadata):
+    # New files must never overwrite a destination. Keep the original metadata
+    # inodes until both replacements succeed so rollback restores bytes and modes.
+    with ExitStack() as rollback:
+        for rel in paths:
+            target = out / rel
+            if not target.parent.is_dir():
+                target.parent.mkdir(mode=0o700)
+                rollback.callback(target.parent.rmdir)
+            os.link(staged / rel, target)
+            rollback.callback(target.unlink)
+        for rel in metadata:
+            target = out / rel
+            backup = staged / (rel + '.original')
+            os.link(target, backup)
+            os.replace(staged / rel, target)
+            rollback.callback(os.replace, backup, target)
+        rollback.pop_all()
+
+
+def add_synthetic_lane(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=COMPOSE_DATA):
+    """Generate the ADR-048 lane files in a management tree without changing any role password."""
+    from fcntl import LOCK_EX, flock
+
+    out, ca_dir = Path(out), Path(ca_dir)
+    entries = [e for e in catalog(compose_app, compose_data) if e['host'] == 'app' and e['service'] in SYNTHETIC_SERVICES]
+    if {e['service'] for e in entries} != set(SYNTHETIC_SERVICES):
+        raise Refused('Compose must list the secret files for both synthetic lane services')
+    kinds = {'dsn', 'client_cert', 'client_key', 'server_cert', 'server_key', 'ca_bundle',
+             'token', 'signing_key', 'hex_key', 'host_runtime_config'}
+    if any(e['kind'] not in kinds or Path(e['path']).parent != Path(e['service']) or
+           (e['kind'] == 'token' and e['path'].split('/', 1)[1] != 'service-credential') for e in entries):
+        raise Refused('Compose lists an unsupported synthetic lane secret')
+    paths = [f"app/secrets/{e['path']}" for e in entries] + [SYNTHETIC_SIGNING]
+    if len(paths) != len(set(paths)):
+        raise Refused('Compose lists a duplicate synthetic lane secret path')
+    store, manifest_path = 'management/service-secrets.json', 'manifest.json'
+    parents = ['app', 'app/secrets', 'management', *(f'app/secrets/{s}' for s in SYNTHETIC_SERVICES)]
+    if any((out / rel).is_symlink() for rel in [*parents, store, manifest_path]):
+        raise Refused('synthetic lane requires non-symlink secret directories and metadata')
+
+    with (out / manifest_path).open('rb') as lock:
+        # Serialize this command on the existing manifest. Re-read the path
+        # after locking in case an earlier invocation replaced the manifest.
+        flock(lock.fileno(), LOCK_EX)
+        existing = [rel for rel in paths if os.path.lexists(out / rel)]
+        if existing:
+            raise Refused('synthetic lane files already exist: ' + ', '.join(existing))
+        manifest = json.loads((out / manifest_path).read_text())
+        tokens = json.loads((out / store).read_text())
+        _require_ca(ca_dir)
+        p = _params(params_file)
+        roles = {_role(e['service'], e['path'].split('/', 1)[1]) for e in entries if e['kind'] == 'dsn'}
+        passwords = {role: _synthetic_donor_password(out, manifest['files'], role) for role in roles}
+        principals = _stage_principals()
+        role_tokens = {role: token for path, token in tokens.items()
+                       if (role := credential_role(path.split(':', 1)[-1], principals)) is not None}
+        groups = {name: members for name, members in SHARED_VALUES.items() if name in ('synth-control', 'synth-guard')}
+        shared = {name: secrets.token_hex(32) for name in groups}
+        bundle = (ca_dir / 'bundle.crt').read_bytes()
+        with tempfile.TemporaryDirectory(prefix='.add-synthetic-lane-', dir=out) as temporary:
+            staged = Path(temporary)
+            # OpenSSL creates and advances ca.srl beside the CA certificate.
+            # Use a fresh serial file in staging while issuing with the same CA.
+            issuer = staged / '.ca'
+            issuer.mkdir(mode=0o700)
+            for name in ('ca.crt', 'ca.key'):
+                (issuer / name).symlink_to(ca_dir.resolve() / name)
+            added_tokens = _generate_entries(staged, issuer, staged / '.issue', p, entries, bundle, shared, passwords, None, role_tokens)
+            wanted = {e['path'] for e in entries}
+            manifest['files'] = [e for e in manifest['files'] if not (e['host'] == 'app' and e['path'] in wanted)] + entries
+            manifest['shared_values'].update(groups)
+            signing_path = Path(SYNTHETIC_SIGNING).name
+            if signing_path not in manifest['management']:
+                manifest['management'].append(signing_path)
+            _write(staged / manifest_path, json.dumps(manifest, indent=1, sort_keys=True))
+            updated_tokens = {**tokens, **added_tokens}
+            metadata = [manifest_path]
+            if updated_tokens != tokens:
+                _write(staged / store, json.dumps(updated_tokens, indent=1, sort_keys=True))
+                metadata.insert(0, store)
+            _install_synthetic_lane(out, staged, paths, metadata)
+    return {'added': sorted(paths), 'credentials_added': sorted(added_tokens.keys() - tokens.keys())}
 
 
 def summary(manifest):
@@ -1516,6 +1637,10 @@ def main(argv=None):
     ad.add_argument('--ca-dir', type=Path, required=True)
     ad.add_argument('--params', type=Path, required=True)
     ad.add_argument('--service', required=True)
+    synth = sub.add_parser('add-synthetic-lane', help='ADR-048: add both synthetic services to an existing management secret tree')
+    synth.add_argument('--out', type=Path, required=True)
+    synth.add_argument('--ca-dir', type=Path, required=True)
+    synth.add_argument('--params', type=Path, required=True)
     m = sub.add_parser('metrics', help='G-METRICS-DSN: add the read-only metrics client to a tree generated before it existed')
     m.add_argument('--out', type=Path, required=True)
     m.add_argument('--ca-dir', type=Path, required=True)
@@ -1599,6 +1724,8 @@ def main(argv=None):
             out, code = reissue_role(args.out, args.ca_dir, args.params, args.service), 0
         elif args.command == 'add-service':
             out, code = add_service(args.out, args.ca_dir, args.params, args.service), 0
+        elif args.command == 'add-synthetic-lane':
+            out, code = add_synthetic_lane(args.out, args.ca_dir, args.params), 0
         elif args.command in ('rotate-credential', 'revoke-credential'):
             out, code = credential_main(args), 0
         elif args.command == 'machine-key-peppers':
