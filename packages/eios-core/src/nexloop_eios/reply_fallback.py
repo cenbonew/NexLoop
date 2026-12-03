@@ -104,17 +104,26 @@ class FallbackReplyLauncher:
         if issued['run_id']!=run_id:raise FallbackUnavailable('fallback already issued')
         planner.bind_effect_context(step_id=step,step_revision=1,goal_revision=1,consumer_revision=recipe['consumer_revision'],
             control_revision=recipe['control_revision'],run_id=run_id,run_token=token,executor_token=executor_token)
+        if self.policy['version']==4:
+            # The issuance has bound the Run to its MessageAssignment before the Context signs the profile.
+            queue=issued.get('lane')
+            profiles=fallback['runtime_profiles']
+            if not isinstance(queue,str) or queue not in profiles:raise FallbackUnavailable('fallback lane unavailable')
+            runtime_profile=profiles[queue]
+        else:
+            from nexloop_eios.lane_queue import lane_choice
+            queue,runtime_profile=lane_choice(route,recipe['consumer_id'],recipe['queue'],fallback['runtime_profile'])
         command={'schema_version':'1.0','run_id':run_id,'tenant_id':tenant,'world_id':'real','mode':'real','request_id':issued['request_id'],
             'trigger_event_id':str(uuid.uuid5(uuid.NAMESPACE_URL,'nexloop:reply-fallback:'+tenant+':'+message_id)),
             'role_ref':recipe['role_ref'],'consumer_ref':'consumer:'+recipe['consumer_id'],
             'goal_version_ref':'goal:'+goal+':revision:1:step:1:control:'+str(recipe['control_revision']),
-            'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':fallback['runtime_profile'],'credential_ref':'run:'+run_id,
+            'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':runtime_profile,'credential_ref':'run:'+run_id,
             'budget':dict(fallback['run_budget']),'not_after':issued['expires_at'],'runtime_owner_epoch':recipe['runtime_owner_epoch']}
         producer=FallbackContextV6Producer(source,fallback['context_strategy'])
         try:context=producer.prepare(message_id=message_id,run_token=token,command=command,
             offering_id=recipe['offering_id'],binding_id=recipe['offering_binding_id'])
         finally:self.last_check=producer.last_check  # 10/18: the refusing check, for the escalation evidence
         command['context_manifest_ref']=context['artifact_ref']
-        route.accept_runtime_event(queue=recipe['queue'],source_id='reply-fallback',event_id=command['trigger_event_id'],run_token=token,command=command,input=context['input'])
+        route.accept_runtime_event(queue=queue,source_id='reply-fallback',event_id=command['trigger_event_id'],run_token=token,command=command,input=context['input'])
         self.last={'run_id':run_id,'command':command,'input':context['input']}
         return 'started'

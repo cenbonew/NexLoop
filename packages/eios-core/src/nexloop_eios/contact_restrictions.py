@@ -64,10 +64,11 @@ def reconcile_window(policy):
 def load_reply_policy(path):
     value=_json(path)
     if type(value) is not dict or set(value)!={'schema','version','decision','reply_window_seconds','fallback'}:raise ValueError('reply policy shape')
-    if value['schema']!='nexloop-reply-guarantee/1' or type(value['version']) is not int or value['version']<1:raise ValueError('reply policy version')
+    if value['schema']!='nexloop-reply-guarantee/1' or type(value['version']) is not int or value['version'] not in (1,2,3,4):raise ValueError('reply policy version')
     if type(value['reply_window_seconds']) is not int or not 60<=value['reply_window_seconds']<=604800:raise ValueError('reply window')
     fallback=value['fallback']
-    keys={'start_after_seconds','context_strategy','runtime_profile','run_budget','run_ttl_seconds','batch','lease_seconds','max_attempts'}
+    keys={'start_after_seconds','context_strategy','run_budget','run_ttl_seconds','batch','lease_seconds','max_attempts'}
+    keys.add('runtime_profiles' if value['version']==4 else 'runtime_profile')
     # v2: reconcile_window_seconds (optional; v1 policies get the default).
     if type(fallback) is not dict or not keys<=set(fallback)<=keys|{'reconcile_window_seconds'}:
         raise ValueError('fallback shape')
@@ -76,7 +77,13 @@ def load_reply_policy(path):
     for key,limit in (('maximum_model_turns',8),('maximum_tool_calls',4),('active_timeout_seconds',300)):
         if type(budget[key]) is not int or not 1<=budget[key]<=limit:raise ValueError('fallback budget '+key)
     if Decimal(budget['maximum_cost'])<=0 or re.fullmatch('[A-Z]{3}',budget['currency']) is None:raise ValueError('fallback cost')
-    if fallback['runtime_profile'] not in ('deterministic-test','deepseek-flash'):raise ValueError('fallback runtime profile')
+    allowed_profiles=('deterministic-test','deepseek-flash')
+    if value['version']==4:
+        profiles=fallback['runtime_profiles']
+        if type(profiles) is not dict or set(profiles)!={'operations','synthetic'}:raise ValueError('fallback runtime profiles')
+        if profiles['operations'] not in allowed_profiles:raise ValueError('fallback operations runtime profile')
+        if profiles['synthetic']!='deterministic-test':raise ValueError('fallback synthetic runtime profile must be deterministic-test')
+    elif fallback['runtime_profile'] not in allowed_profiles:raise ValueError('fallback runtime profile')
     if re.fullmatch(r'[a-z][a-z0-9_]{0,63}',str(fallback['context_strategy'])) is None:raise ValueError('fallback context strategy')
     for key,low,high in (('start_after_seconds',1,86400),('run_ttl_seconds',30,300),('batch',1,100),('lease_seconds',10,3600),('max_attempts',1,10)):
         if type(fallback[key]) is not int or not low<=fallback[key]<=high:raise ValueError('fallback '+key)

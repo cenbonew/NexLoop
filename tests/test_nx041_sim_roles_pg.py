@@ -41,6 +41,7 @@ WHITELIST = {
                                  # D10 wiring (0273): the simulation intake issues, accepts and registers its world's Runs.
                                  'authz.nexloop_issue_run_credential(text,text,text,text)', 'authz.nexloop_queue_command(text,text,text,text,text)',
                                  'authz.nexloop_read_action_bundle(text,text,text,text)', 'authz.nexloop_role_run_hint(text,text)',
+                                 'authz.nexloop_reply_fallback_command(text,text,text,text,text)',  # ADR-048 (0457)
                                  'authz.nexloop_runtime_activation_command(text,text,text,text,text)'},
 }
 SIM = 'sim:' + str(uuid.uuid4())
@@ -76,6 +77,16 @@ def test_the_simulation_roles_hold_no_privilege_membership_or_real_grant_and_exa
     assert {'nexloop_sim_worker', 'nexloop_sim_guard', 'nexloop_sim_api'} <= APPLICATION_ROLES
     # The real roles' grants are untouched by these roles: nothing the real worker executes is new to it here.
     assert admin.execute("select has_function_privilege('nexloop_domain_worker','authz.nexloop_app_role(text)','execute')").fetchone()[0] is False
+
+
+def test_sim_api_can_execute_only_the_public_reply_fallback_entry(db):
+    _, pg = db
+    with connect(pg, 'nexloop_sim_api') as c:
+        args = ('0' * 64, SIM, '{}', '', '{}')
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match='plan port unavailable'):
+            c.execute('select authz.nexloop_reply_fallback_command(%s,%s,%s,%s,%s)', args)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match='permission denied for function'):
+            c.execute('select authz.nexloop_reply_fallback_command_before_lane_v0457(%s,%s,%s,%s,%s)', args)
 
 
 def test_a_simulation_role_counts_as_its_real_counterpart_for_a_simulation_world_only(db):

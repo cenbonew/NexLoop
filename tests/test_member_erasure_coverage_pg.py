@@ -34,6 +34,7 @@ STAFF_KEPT = {
     # NX-062 M2a (0434): the machine client's principal is an enterprise program (a service principal, never a member);
     # issued_by_principal is the owner who registered the client or issued the key, kept for audit like the other staff actions.
     'authz.nexloop_machine_clients': _ACT + ' (machine principal: a service; issued_by_principal: the registering owner)',
+    'control.nexloop_queue_claimants': _ACT + ' (principal_id: a service principal allowed to lease a queue; registered_by: the configurator session, no member)',
     'authz.nexloop_machine_keys': _ACT + ' (issued_by_principal: the issuing owner; the key itself is never stored)',
     'authz.nexloop_machine_client_grants': _ACT + ' (NX-062 M4a, 0440: issued_by_principal is the owner who granted or revoked; kept like the client and key rows)',
     'authz.nexloop_evo_principals': _SERVICE, 'runtime.nexloop_local_artifacts': _SERVICE, 'runtime.nexloop_message_relay_leases': _SERVICE,

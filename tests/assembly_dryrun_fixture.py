@@ -151,7 +151,7 @@ COMPOSE_APP = ROOT / 'deploy/stage/compose.app.example.yaml'
 # /etc/nexloop/<file> of the stage (run-41 §4.1): repository configuration files, the claim-match example and tenant_config output.
 REPOSITORY_CONFIG = {'commitments.json': 'deploy/configuration/commitments.v1.json', 'commercial.json': 'deploy/configuration/commercial.v1.json',
                      'plan-reevaluation.json': 'deploy/configuration/plan-reevaluation.v2.json',
-                     'reply-guarantee.json': 'deploy/configuration/reply-guarantee.v3.json', 'claim-match.json': 'deploy/stage/claim-match.example.json'}
+                     'reply-guarantee.json': 'deploy/configuration/reply-guarantee.v4.json', 'claim-match.json': 'deploy/stage/claim-match.example.json'}
 VARIABLES = {'SIGNING_KEY_ID': 'stage-1'}
 
 

@@ -11,6 +11,7 @@ from eios.ontology.models import ObjectTypeDefinition, PropertyDefinition, Prope
 from nexloop_eios.action_definitions import PostgresActionDefinitionReader
 from nexloop_eios.assembly import verify_application_role
 from nexloop_eios.conversation_runtime_bridge import ConversationRuntimeBridge, canonical_event_id
+from nexloop_eios.lane_queue import lane_choice
 from nexloop_eios.postgres_artifacts import canonical_payload
 from nexloop_eios.run_credential_vault import RunCredentialVault
 from nexloop_eios.runtime_activation import RuntimeActivationPort
@@ -340,12 +341,14 @@ class MessageRelay:
                         'control_revision':enterprise['control_revision']}},
                     run_id=record.run_id,run_token=record.token,executor_token=self.executor_token)
             self._mark('effect_bind')
+            # ADR-048: the lane picks the queue and, for the synthetic lane, the deterministic-test profile.
+            queue,runtime_profile=lane_choice(self.route,recipe['consumer_id'],recipe['queue'],recipe['runtime_profile'])
             command={'schema_version':'1.0','run_id':record.run_id,'tenant_id':item['tenant_id'],
                 'world_id':'real','mode':'real','request_id':record.request_id,
                 'trigger_event_id':canonical_event_id(item['tenant_id'],'real',item['source_event_id']),
                 'role_ref':recipe['role_ref'],'consumer_ref':'consumer:'+recipe['consumer_id'],
                 'goal_version_ref':'goal:'+goal+':revision:1:step:1:control:'+str(recipe['control_revision']),
-                'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':recipe['runtime_profile'],
+                'context_manifest_ref':'artifact:context-bind-pending','runtime_profile':runtime_profile,
                 'credential_ref':'run:'+record.run_id,'budget':recipe['budget'],'not_after':record.expires_at,
                 'runtime_owner_epoch':recipe['runtime_owner_epoch']}
             self._diagnostic_stage='context_prepare'
@@ -371,7 +374,7 @@ class MessageRelay:
                 context=RelationshipContextArtifactProducer(self.source,self.relationship_recipe,{'Consumer':recipe['consumer_id'],'Goal':goal,'PlanStep':step,'EffectControl':recipe['control_id']}).prepare(message_id=message_id,run_token=record.token,command=command,offering_id=recipe['offering_id'],binding_id=recipe['offering_binding_id'])
             self._mark('context_prepare')
             command['context_manifest_ref']=context['artifact_ref']
-            bridge.bind_message(message_id=message_id,run_token=record.token,command=command,input=context['input'],queue=recipe['queue'])
+            bridge.bind_message(message_id=message_id,run_token=record.token,command=command,input=context['input'],queue=queue)
             self._mark('message_bind')
             owned=self.port.call('own_route',message_id=message_id,fence=fence)
             self._mark('own_route')
@@ -379,7 +382,7 @@ class MessageRelay:
             bridge._call('authorize',message_id=message_id,fence=owned['route_fence'],run_proofs=bridge._authority._run_proofs(run))
             self._mark('route_authorize')
             self._diagnostic_stage='runtime_accept'
-            self.route.accept_runtime_event(queue=recipe['queue'],source_id='webchat',event_id=command['trigger_event_id'],
+            self.route.accept_runtime_event(queue=queue,source_id='webchat',event_id=command['trigger_event_id'],
                 run_token=record.token,command=command,input=context['input'])
             self._mark('runtime_accept')
             bridge._call('ack',message_id=message_id,fence=owned['route_fence'],allow_missing=False)

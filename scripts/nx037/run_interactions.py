@@ -136,7 +136,7 @@ def real_preconditions(params, connection, expected, environ):
 
 
 TARIFF_SCHEMA = 'nexloop.model-tariff.v1'
-REPLY_POLICY = ROOT / 'deploy/configuration/reply-guarantee.v3.json'
+REPLY_POLICY = ROOT / 'deploy/configuration/reply-guarantee.v4.json'
 
 
 def currency_preconditions(currency, host_config_file, reply_policy=None, *, test_stack=False):
