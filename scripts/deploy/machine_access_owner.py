@@ -83,9 +83,11 @@ def load_config(path, allow_register):
     if len(data) > 65536:
         raise Refused('config too large')
     config = json.loads(data, object_pairs_hook=unique_object)
-    if not isinstance(config, dict) or set(config) != {'operation', 'body'}:
-        raise Refused('expected operation and body')
-    operation, body = config['operation'], config['body']
+    if not isinstance(config, dict) or not {'operation', 'body'} <= config.keys() <= {'operation', 'body', 'reason'}:
+        raise Refused('expected operation, body and optional reason')
+    operation, body, reason = config['operation'], config['body'], config.get('reason')
+    if 'reason' in config and not isinstance(reason, str):
+        raise Refused('top-level reason must be a string')
     if not isinstance(operation, str) or operation not in OPERATIONS:
         raise Refused('unknown operation')
     if operation in REGISTER_OR_ACTIVATE and not allow_register:
@@ -94,12 +96,15 @@ def load_config(path, allow_register):
         raise Refused('invalid Action fields')
     if not all(FIELDS[name](value) for name, value in body.items()) or len(json.dumps(body)) > 8192:
         raise Refused('invalid Action body')
-    return operation, body
+    return operation, body, reason
 
 
-def idempotency_key(operation, body):
+def idempotency_key(operation, body, reason=None):
     # The workbench sets request_id to 'workbench-' + this header.
     intent = {'operation': operation, 'body': body, 'reason': body.get('reason', body.get('purpose'))}
+    # Preserve existing request IDs when a configuration omits the top-level reason.
+    if reason is not None:
+        intent['config_reason'] = reason
     canonical = json.dumps(intent, sort_keys=True, separators=(',', ':'))
     return 'machine-owner-' + hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -133,9 +138,9 @@ class OwnerWorkbench(Workbench):
             self.csrf = body['csrf_token']
         return status, body
 
-    def act(self, operation, body):
+    def act(self, operation, body, request_key):
         return self._call('POST', '/api/v1/workbench/actions/' + operation, body,
-                          {'X-CSRF-Token': self.csrf, 'Idempotency-Key': idempotency_key(operation, body)})
+                          {'X-CSRF-Token': self.csrf, 'Idempotency-Key': request_key})
 
     def logout(self):
         if not self.cookie:
@@ -169,7 +174,29 @@ def issued_metadata(result, body, status):
             'world': body['world'], 'scope': scope, 'status': status}
 
 
-def run(workbench, username, password, operation, body, key_file):
+def write_issued_secret(path, secret):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    identity = None
+    try:
+        try:
+            identity = os.fstat(fd)
+            os.fchmod(fd, 0o600)
+            if os.write(fd, secret) != len(secret):
+                raise OSError('short key output write')
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        if identity is not None:
+            try:
+                if os.path.samestat(identity, os.lstat(path)):
+                    os.unlink(path)
+            except OSError:
+                print('could not remove incomplete key output', file=sys.stderr)
+        raise
+
+
+def run(workbench, username, password, operation, body, request_key, key_out):
     status, login = workbench.login(username, password)
     if status >= 500 or not isinstance(login, dict):
         return 'unknown', 1
@@ -178,7 +205,7 @@ def run(workbench, username, password, operation, body, key_file):
     if not workbench.cookie or not workbench.csrf:
         return 'unknown', 1
 
-    status, result = workbench.act(operation, body)
+    status, result = workbench.act(operation, body, request_key)
     if status >= 500 or not isinstance(result, dict):
         return 'unknown', 1
     if 400 <= status < 500:
@@ -188,10 +215,10 @@ def run(workbench, username, password, operation, body, key_file):
     if operation == ISSUE:
         # A replay cannot recover the one-time secret.
         metadata = issued_metadata(result, body, status)
-        secret = result['key'].encode('ascii')
-        if key_file.write(secret) != len(secret):
-            raise OSError('short key output write')
-        os.fsync(key_file.fileno())
+        try:
+            write_issued_secret(key_out, result['key'].encode('ascii'))
+        except OSError:
+            return {'code': 'issued_secret_lost', 'key_id': metadata['key_id']}, 1
         return metadata, 0
     field = 'key_id' if operation == 'revoke_machine_key' else 'client_id'
     replay = result.get('replayed') is True and result.get('operation') == operation
@@ -216,12 +243,18 @@ def main(argv=None, *, stdin=None):
     parser.add_argument('--key-out')
     parser.add_argument('--allow-register', action='store_true')
 
-    key_file = None
     try:
         args = parser.parse_args(argv)
-        operation, body = load_config(args.config, args.allow_register)
+        operation, body, reason = load_config(args.config, args.allow_register)
         if (operation == ISSUE) != (args.key_out is not None):
             raise Refused('--key-out is required for issue_machine_key and reserved for that operation')
+        if args.key_out is not None:
+            if os.path.lexists(args.key_out):
+                raise Refused('key output already exists')
+            directory, filename = os.path.split(args.key_out)
+            directory = directory or '.'
+            if not filename or not os.path.isdir(directory) or not os.access(directory, os.W_OK | os.X_OK):
+                raise Refused('key output directory unavailable')
         origin = urlsplit(args.origin)
         if origin.username is not None or origin.password is not None:
             raise Refused('origin must be an HTTPS origin without credentials')
@@ -230,27 +263,14 @@ def main(argv=None, *, stdin=None):
         password = (sys.stdin if stdin is None else stdin).readline(1026).removesuffix('\n')
         if not 1 <= len(username) <= 1024 or not 1 <= len(password) <= 1024:
             raise Refused('username and stdin password must each be 1-1024 characters')
-        if args.key_out is not None:
-            # Reserve a new file before login so an existing path cannot cost a one-time secret.
-            fd = os.open(args.key_out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            key_file = os.fdopen(fd, 'wb', buffering=0)
-            os.fchmod(fd, 0o600)
     except (OSError, ValueError, RecursionError) as error:
-        if key_file is not None:
-            discard_output(key_file, args.key_out)
-        if isinstance(error, Refused):
-            detail = str(error)
-        elif isinstance(error, FileExistsError):
-            detail = 'key output already exists'
-        else:
-            detail = 'cannot read inputs or reserve key output'
+        detail = str(error) if isinstance(error, Refused) else 'cannot read inputs'
         print(detail, file=sys.stderr)
         return 2
 
-    stored = False
     try:
-        output, code = run(workbench, username, password, operation, body, key_file)
-        stored = key_file is not None and code == 0
+        request_key = idempotency_key(operation, body, reason)
+        output, code = run(workbench, username, password, operation, body, request_key, args.key_out)
     except NETWORK_ERRORS:
         output, code = 'unknown', 1
     finally:
@@ -258,27 +278,11 @@ def main(argv=None, *, stdin=None):
             logged_out = workbench.logout()
         except NETWORK_ERRORS:
             logged_out = False
-        if key_file is not None:
-            if stored:
-                key_file.close()
-            else:
-                discard_output(key_file, args.key_out)
     if not logged_out:
         print('logout failed', file=sys.stderr)
         code = 1
     print(output if isinstance(output, str) else json.dumps(output, sort_keys=True))
     return code
-
-
-def discard_output(stream, path):
-    """Remove the unused reservation if the path still names our file."""
-    try:
-        if os.path.samestat(os.fstat(stream.fileno()), os.lstat(path)):
-            os.unlink(path)
-    except OSError:
-        print('could not remove unused key output', file=sys.stderr)
-    finally:
-        stream.close()
 
 
 if __name__ == '__main__':

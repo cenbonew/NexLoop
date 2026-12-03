@@ -97,8 +97,9 @@ def invoke(tmp_path, monkeypatch):
     # Exercise the CLI arguments and transport without requiring a TLS certificate for the fake server.
     monkeypatch.setattr('real_dispatch_switch.ssl.create_default_context', lambda *, cafile: object())
 
-    def call(operation='grant_machine_capability', *, body=None, mode=0o600, stdin='', password_flag=True, extra=()):
-        config.write_text(json.dumps({'operation': operation, 'body': BODIES.get(operation, {}) if body is None else body}))
+    def call(operation='grant_machine_capability', *, body=None, mode=0o600, stdin='', password_flag=True, extra=(), config_fields=None):
+        config.write_text(json.dumps({'operation': operation, 'body': BODIES.get(operation, {}) if body is None else body,
+                                      **(config_fields or {})}))
         config.chmod(mode)
         argv = ['--origin', ORIGIN, '--ca-file', str(tmp_path / 'stage-ca.pem'),
                 '--username-file', str(username), '--config', str(config), *extra]
@@ -155,6 +156,12 @@ def test_issue_refuses_existing_key_out_before_request(desk, invoke, tmp_path):
     assert not desk.requests
 
 
+def test_issue_refuses_unavailable_output_directory_before_request(desk, invoke, tmp_path):
+    path = tmp_path / 'missing-directory' / 'key'
+    assert invoke('issue_machine_key', stdin='synthetic\n', extra=('--key-out', str(path))) == 2
+    assert not desk.requests
+
+
 def test_issue_writes_only_the_key_and_prints_safe_metadata(desk, invoke, tmp_path, capsys):
     prefix = 'abcdefghijkl'
     key = f'nxm_{prefix}_{secrets.token_urlsafe(32)}'
@@ -181,6 +188,50 @@ def test_issue_writes_only_the_key_and_prints_safe_metadata(desk, invoke, tmp_pa
     assert_session(desk, 'issue_machine_key')
 
 
+def test_issue_refused_does_not_create_key_out(desk, invoke, tmp_path, monkeypatch, capsys):
+    desk.action_response = (403, {'code': 'forbidden'})
+    output = tmp_path / 'key'
+    opened = []
+    original_open = cli.os.open
+
+    def observe_open(path, flags, *args, **kwargs):
+        if path == str(output):
+            opened.append(flags)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(cli.os, 'open', observe_open)
+    assert invoke('issue_machine_key', stdin='synthetic\n', extra=('--key-out', str(output))) == 1
+    assert not opened
+    assert not output.exists()
+    assert json.loads(capsys.readouterr().out) == {'status': 403}
+    assert_session(desk, 'issue_machine_key')
+
+
+def test_issue_write_failure_reports_key_id_without_secret(desk, invoke, tmp_path, monkeypatch, capsys):
+    prefix = 'abcdefghijkl'
+    key = f'nxm_{prefix}_{secrets.token_urlsafe(32)}'
+    desk.action_response = (200, {'key': key, 'key_prefix': prefix, 'key_id': KEY_ID, 'expires_at': '2030-01-01T00:00:00+00:00',
+                                  'world': 'test', 'scope': ['object.get']})
+    output = tmp_path / 'key'
+    original_write = cli.os.write
+
+    def fail_key_write(fd, data):
+        if data != key.encode():
+            return original_write(fd, data)
+        assert [path for path, _, _ in desk.requests] == [LOGIN, ACTIONS + 'issue_machine_key']
+        assert output.stat().st_mode & 0o777 == 0o600
+        original_write(fd, data[:5])
+        raise OSError(key)
+
+    monkeypatch.setattr(cli.os, 'write', fail_key_write)
+    assert invoke('issue_machine_key', stdin='synthetic\n', extra=('--key-out', str(output))) == 1
+    assert not output.exists()
+    captured = capsys.readouterr()
+    assert key not in captured.out + captured.err
+    assert json.loads(captured.out) == {'code': 'issued_secret_lost', 'key_id': KEY_ID}
+    assert_session(desk, 'issue_machine_key')
+
+
 @pytest.mark.parametrize('operation', ['grant_machine_capability', 'revoke_machine_grant', 'revoke_machine_key'])
 def test_action_intent_and_logout(desk, invoke, operation, capsys):
     body = BODIES[operation]
@@ -196,6 +247,19 @@ def test_action_intent_and_logout(desk, invoke, operation, capsys):
     if 'reason' in body:
         assert first[1]['Idempotency-Key'] != cli.idempotency_key(operation, {**body, 'reason': 'Different reason'})
     assert capsys.readouterr().out.splitlines() == ['{"status": 200}'] * 2
+
+
+@pytest.mark.parametrize('operation', ['grant_machine_capability', 'revoke_machine_grant'])
+def test_top_level_reason_changes_only_idempotency_key(desk, invoke, operation):
+    reasons = ['Window A', 'Window A', 'Window B']
+    for reason in reasons:
+        assert invoke(operation, stdin='synthetic\n', config_fields={'reason': reason}) == 0
+        assert_session(desk, operation)
+    actions = desk.requests[1::3]
+    assert [body for _, _, body in actions] == [BODIES[operation]] * 3
+    first, same, different = [headers['Idempotency-Key'] for _, headers, _ in actions]
+    assert first == same
+    assert first != different
 
 
 @pytest.mark.parametrize('response', [
