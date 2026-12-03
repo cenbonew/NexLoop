@@ -160,7 +160,7 @@ def test_two_relays_route_every_message_exactly_once(assembled_message,admin,tmp
 
 def test_stage_compose_runs_two_relays_with_their_own_vaults_within_the_budget():
     """Connection budget option B (dispatcher 2026-10-13): the stage Compose runs message-relay and message-relay-2, each with its
-    own vault and otherwise the same configuration; the budget declares 2 relay processes x 2 and api-browser-identity 3 per
+    own vault and otherwise the same configuration; the budget declares 2 relay processes x 2 and api-browser-identity 2 per
     process (the API's --identity-pool-max), total within 60, and the deploy gate's container/budget comparison passes."""
     import yaml
     from nexloop_eios.deploy_checks import compose_budget
@@ -182,3 +182,4 @@ def test_stage_compose_runs_two_relays_with_their_own_vaults_within_the_budget()
     assert compose_budget(budget,compose)['checks']['compose_matches_budget']
     evaluated=connection_budget.evaluate(budget)
     assert evaluated['passed'] and evaluated['details']['application_pool_total']==60
+    assert evaluated['details']['synthetic_pool_total'] == 2

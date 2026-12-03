@@ -52,7 +52,7 @@ PRINCIPALS = ROOT / 'deploy/authorization/stage-principals.v1.json'
 COMPOSE_DATA = ROOT / 'deploy/stage/compose.data.example.yaml'
 # Owners (dispatcher 2026-10-14): backend services 10001, Agent Host 10020, gateway root (caddy runs as root with cap_drop ALL),
 # DATA_HOST postgres/valkey/pgbackrest 999 (the image users), backup the nexloop-backup user (its uid is the host's).
-OWNERS = {'agent-host': '10020', 'agent-host-model': '10020', 'gateway': '0', 'postgres': '999', 'valkey': '999', 'pgbackrest': '999', 'backup': 'nexloop-backup',
+OWNERS = {'agent-host-synthetic': '10020', 'agent-host': '10020', 'agent-host-model': '10020', 'gateway': '0', 'postgres': '999', 'valkey': '999', 'pgbackrest': '999', 'backup': 'nexloop-backup',
           'pgbackrest-server': 'nexloop-pgbackrest'}
 BACKEND_OWNER = '10001'
 # The PG role of each service DSN (the client certificate's CN must be the role: pg_hba clientcert=verify-full).
@@ -67,7 +67,8 @@ DSN_ROLE = {'identity-dsn': 'nexloop_identity', 'api-dsn': 'nexloop_api'}
 # compute the same provider profile (delivery CA, 2026-10-16).
 CA_FILES = {'api-loopback-ca.crt', 'guard-ca.crt', 'db-ca.crt', 'host-ca.crt', 'ca.crt', 'webchat-provider-ca.crt', 'enterprise-provider-ca.crt',
             'provider-ca.crt'}
-SERVER_CERTS = {('gateway', 'server'): 'gateway', ('agent-host', 'server'): 'agent-host', ('webchat-delivery', 'server'): 'loopback',
+SERVER_CERTS = {('agent-host-synthetic', 'server'): 'loopback', ('runtime-worker-synthetic', 'guard'): 'loopback',
+                ('gateway', 'server'): 'gateway', ('agent-host', 'server'): 'agent-host', ('webchat-delivery', 'server'): 'loopback',
                 ('api', 'loopback'): 'loopback', ('runtime-worker', 'guard'): 'guard', ('postgres', 'server'): 'data', ('valkey', 'server'): 'data',
                 # M8: the pgBackRest TLS server on APP_HOST answers on APP_HOST's name and address (the gateway SANs).
                 ('pgbackrest-server', 'server'): 'gateway'}
@@ -77,6 +78,8 @@ CLIENT_CERTS = {('pgbackrest', 'client'): 'pgbackrest-data-client'}
 SHARED_VALUES = {'host-control': ['app:shared/host-control.key', 'app:agent-host/transport.key', 'app:retention-keeper/host-control.key'],
                  # F2: the guard bearer key the runtime worker's guard checks and the Agent Host presents.
                  'guard-transport': ['app:runtime-worker/guard-transport.key', 'app:agent-host/guard-transport.key'],
+                 'synth-control': ['app:runtime-worker-synthetic/host-control.key', 'app:agent-host-synthetic/transport.key'],
+                 'synth-guard': ['app:runtime-worker-synthetic/guard-transport.key', 'app:agent-host-synthetic/guard-transport.key'],
                  'webchat-provider': ['app:action-worker/webchat-provider-credential', 'app:webchat-delivery/provider-credential']}
 MANUAL = {'provider-routes': ('manual', 'NX-037 provider routing (effect_dispatch routes by Action)'),
           'webchat-provider-config': ('manual', 'the action worker\'s HttpEffectProvider configuration of webchat-delivery'),
@@ -267,8 +270,9 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
             cert_entry = next(x for x in entries if x['secret'] == f'{prefix}_pg_client_cert')
             if _role(cert_entry['service'], _client_dsn(cert_entry['path'].split('/', 1)[1])) != role:
                 raise Refused(f'client certificate CN differs from the role of {e["path"]}')
+            ca = 'synth_pg_ca' if service == 'runtime-worker-synthetic' else 'pg_ca'
             data = (f"host={p['data_host_name']} hostaddr={p['data_host_addr']} port={p['pg_port']} dbname={p['db_name']} user={role} "
-                    f"password={passwords[role]} sslmode=verify-full sslrootcert=/run/secrets/pg_ca "
+                    f"password={passwords[role]} sslmode=verify-full sslrootcert=/run/secrets/{ca} "
                     f"sslcert=/run/secrets/{prefix}_pg_client_cert sslkey=/run/secrets/{prefix}_pg_client_key\n")
         elif kind == 'socket_dsn':
             role = SOCKET_DSN_ROLES[name]
@@ -291,15 +295,18 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
                 tokens[f"{e['host']}:{e['path']}"] = data
         elif kind == 'signing_key':
             data = signing
+            if service == 'runtime-worker-synthetic':
+                data = secrets.token_urlsafe(24).encode('ascii')
+                _write(out / 'management/synthetic-signing.key.hex', data.hex())
         elif kind == 'machine_key_peppers':
             data = f'1 {secrets.token_hex(32)}\n'
         elif kind == 'hex_key':
-            stem = name.rsplit('.', 1)[0]
-            data = shared['host-control'] if stem in ('host-control', 'transport') else shared['guard-transport'] if stem == 'guard-transport' \
-                else secrets.token_hex(32)
+            group = next((key for key, paths in SHARED_VALUES.items() if f"{e['host']}:{e['path']}" in paths), None)
+            data = shared[group] if group else secrets.token_hex(32)
         elif kind == 'host_runtime_config':
             # The shipped example with this stage's guard port (params guard_port = the Compose GUARD_PORT).
-            config = json.loads(RUNTIME_EXAMPLE.read_text())
+            example = RUNTIME_EXAMPLE.with_name('agent-host-synthetic.runtime-config.example.json') if service == 'agent-host-synthetic' else RUNTIME_EXAMPLE
+            config = json.loads(example.read_text())
             config['guard_url'] = f"https://127.0.0.1:{p['guard_port']}/internal/v1/runtime/authorize"
             data = json.dumps(config, indent=1) + '\n'
         elif kind == 'host_model_configuration':
@@ -327,7 +334,7 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
     _write(management / 'service-secrets.json', json.dumps(tokens, indent=1, sort_keys=True))
     manifest = {'schema': 'nexloop-stage-secrets/1', 'signing_key_id': p['signing_key_id'], 'roles': roles,
                 'shared_values': SHARED_VALUES, 'files': entries,
-                'management': ['signing.key.hex', 'role-passwords.sql', 'service-secrets.json', *(f'metrics/{n}' for n in METRICS_FILES)]}
+                'management': ['signing.key.hex', 'synthetic-signing.key.hex', 'role-passwords.sql', 'service-secrets.json', *(f'metrics/{n}' for n in METRICS_FILES)]}
     _write(out / 'manifest.json', json.dumps(manifest, indent=1, sort_keys=True))
     return summary(manifest)
 
@@ -1266,14 +1273,14 @@ def signing_key_state(connection, key_id):
     return None if row is None else (bytes(row[0]), row[1])
 
 
-def register_signing_key(out, *, tenant, signing_key_id, database_url_file, state=None):
+def register_signing_key(out, *, tenant, signing_key_id, database_url_file, state=None, synthetic=False):
     """Publish an empty manifest carrying management/signing.key.hex under `signing_key_id`. With `state` (the current row of that
     key id) an already registered identical key publishes nothing; a key id held by other material is refused."""
     import uuid
     from nexloop_eios import service_grants as G
     from nexloop_eios.postgres_artifacts import canonical_payload
     from nexloop_eios.trusted_configuration import apply_manifest_with_secrets, read_private_text
-    hex_file = Path(out) / 'management' / 'signing.key.hex'
+    hex_file = Path(out) / 'management' / ('synthetic-signing.key.hex' if synthetic else 'signing.key.hex')
     material = bytes.fromhex(read_private_text(hex_file, maximum=128))
     if len(material) != 32 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', signing_key_id or ''):
         raise Refused('signing key: 32 bytes in management/signing.key.hex and a key id without colons')
@@ -1300,16 +1307,16 @@ def signing_key_main(args):
     if bool(args.configurator_dsn_file) == bool(args.bootstrap_dsn_file):
         raise Refused('signing-key needs one of --configurator-dsn-file / --bootstrap-dsn-file')
     if args.configurator_dsn_file:
-        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=args.configurator_dsn_file)
+        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=args.configurator_dsn_file, synthetic=args.synthetic)
     # Window mode: the current row is read (read-only transaction) through the bootstrap socket; an identical registered key opens
     # no window and publishes nothing.
     with psycopg.connect(read_private_text(args.bootstrap_dsn_file, maximum=16384).strip(), connect_timeout=5) as reader:
         reader.execute('set transaction read only')
         state = signing_key_state(reader, args.signing_key_id)
     if state is not None:
-        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=None, state=state)
+        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=None, state=state, synthetic=args.synthetic)
     with configurator_window(args.bootstrap_dsn_file) as dsn:
-        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=dsn)
+        return register_signing_key(args.out, tenant=args.tenant, signing_key_id=args.signing_key_id, database_url_file=dsn, synthetic=args.synthetic)
 
 
 # Setup credentials (NX-032 A1 design §4.4, T6): business_setup and catalog_setup run once per consumer as their own service
@@ -1439,6 +1446,10 @@ def credential_main(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
+    lane = sub.add_parser('lane-mode', help='apply the stage lane mode for one real tenant through the configurator')
+    lane.add_argument('--stage-env', required=True)
+    lane.add_argument('--tenant', required=True)
+    lane.add_argument('--configurator-dsn-file', required=True)
     c = sub.add_parser('catalog')
     c.add_argument('--compose-app', type=Path, default=COMPOSE_APP)
     c.add_argument('--compose-data', type=Path, default=COMPOSE_DATA)
@@ -1479,6 +1490,7 @@ def main(argv=None):
     sk = sub.add_parser('signing-key', help='register management/signing.key.hex under a new key id (empty manifest; no authority change)')
     sk.add_argument('--out', type=Path, required=True)
     sk.add_argument('--tenant', required=True)
+    sk.add_argument('--synthetic', action='store_true', help='register the dedicated synthetic worker signing key')
     sk.add_argument('--signing-key-id', required=True)
     sk.add_argument('--configurator-dsn-file', type=Path)
     sk.add_argument('--bootstrap-dsn-file', type=Path)
@@ -1550,6 +1562,13 @@ def main(argv=None):
         if args.command == 'catalog':
             out = {'files': [{k: v for k, v in e.items() if k != 'secret'} for e in catalog(args.compose_app, args.compose_data)]}
             code = 0
+        elif args.command == 'lane-mode':
+            from nexloop_eios.stage_render import load_env
+            from nexloop_eios.trusted_configuration import configurator_connection
+            mode = load_env(args.stage_env).get('NEXLOOP_LANE_QUEUE_ENFORCE', 'check')
+            with configurator_connection(args.configurator_dsn_file) as db:
+                result = db.execute('select control.nexloop_lane_queue_mode_set(%s,%s,%s)', (args.tenant, 'real', mode))
+                out, code = result.fetchone()[0], 0
         elif args.command == 'register':
             if not args.dry_run and (not (args.signing_key_id and args.credential_expires_at)
                                      or bool(args.configurator_dsn_file) == bool(args.bootstrap_dsn_file)):

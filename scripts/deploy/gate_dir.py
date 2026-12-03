@@ -39,6 +39,8 @@ SERVER_CERTIFICATES = [
     ('api-loopback', 'api_loopback_cert', 'api_loopback_key', '127.0.0.1', 10001),
     ('agent-host', 'host_cert', 'host_key', '127.0.0.1', 10020),
     ('guard', 'guard_cert', 'guard_key', '127.0.0.1', 10001),
+    ('agent-host-synthetic', 'synth_host_cert', 'synth_host_key', '127.0.0.1', 10020),
+    ('guard-synthetic', 'synth_guard_cert', 'synth_guard_key', '127.0.0.1', 10001),
     ('webchat-delivery', 'webchat_delivery_cert', 'webchat_delivery_key', '127.0.0.1', 10001),
 ]
 CA_SECRET = 'pg_ca'  # every *_ca file of the stage tree is the same intermediate+root bundle (stage_secrets ca_bundle)

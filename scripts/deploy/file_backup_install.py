@@ -9,7 +9,7 @@ file backup's own repository behind rest-server --append-only). Run as root thro
     sudo bash file_backup_install.sh /path/file-backup.json --uninstall
 
 Owner decisions 2026-10-26 (D1-D6): enabled now; the recorder connects from APP_HOST over hostssl (D2); the unit's only privilege is
-CAP_DAC_READ_SEARCH and its sandbox shows nothing of /srv/nexloop but the two data directories and secrets/backup (D3); restic is the
+CAP_DAC_READ_SEARCH and its sandbox shows nothing of /srv/nexloop but the four data directories and secrets/backup (D3); restic is the
 official binary of versions.lock.json, its archive's sha256 checked (D5). D4 as changed by the owner on 2026-10-27: repo1 is the file
 backup's own repository on DATA_HOST (never the restore journal's), reached only through rest-server --append-only - a forged
 future-dated snapshot in a shared repository would let keep-within forget the journal's real ones (L6 F1). No sftp any more.
@@ -98,7 +98,7 @@ BASE = '/opt/nexloop/file-backup'
 SERVICE, TIMER = 'nexloop-file-backup.service', 'nexloop-file-backup.timer'
 MAINT_SERVICE, MAINT_TIMER = 'nexloop-file-backup-maint.service', 'nexloop-file-backup-maint.timer'  # repo2's daily maintenance
 RECORDER = 'nexloop_backup_recorder'
-DATA_ROOTS = ('/srv/nexloop/data/artifacts', '/srv/nexloop/data/runtime')
+DATA_ROOTS = ('/srv/nexloop/data/artifacts', '/srv/nexloop/data/artifacts-synthetic', '/srv/nexloop/data/runtime', '/srv/nexloop/data/runtime-synthetic')
 # secrets/backup holds these and nothing else (D3: the sandbox shows the whole directory); install_repo2_secrets.sh writes the repo2
 # three and keeps <file>.pre-repo2 copies for its rollback.
 OWN = {'recorder.dsn': 'user', 'pg-ca.crt': 'root', 'restic-files-repo1.repository': 'user', 'restic-files-repo1.pass': 'user',

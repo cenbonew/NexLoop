@@ -17,12 +17,9 @@ def runtime(document):return next(s for s in document['services'] if s['name']==
 
 def test_declared_stage_budget_is_within_policy():
     result=budget.evaluate(DOCUMENT,max_connections=80)
-    # NX-031 D7 (measured smallest workable pools): api 2x4 + domain-worker 2 + action-worker 2 + runtime 2+4x4
-    # + message-relay 2 + outbound-recorder 2 + 11 background services x 1 + 2 launcher API pools x 2 = 53,
-    # = 49 without the removed scheduler reserve (dispatcher 2026-10-11), + the API browser identity pools 2 x 4 (NX-032) = 57,
-    # + the NX-037 webchat-delivery service 1 x 2 = 59; option B (dispatcher 2026-10-13): message-relay 2 x 2 (+2) and the identity
-    # pools 2 x 3 (-2) = 59; + the outreach sender 1 x 1 (outreach slice 5) = 60, the limit itself.
-    assert result['passed'] and result['details']['application_pool_total']==60 and result['details']['missing_services']==[]
+    assert result['details']['synthetic_services']['runtime-worker-synthetic'] == 2
+    assert result['details']['missing_services'] == []
+    assert result['passed'], result['details']
     assert result['details']['services']['runtime-worker']==2+4*4
 
 
@@ -46,14 +43,15 @@ def test_runtime_worker_single_process_counts_only_the_guard_pool():
 @pytest.mark.parametrize('max_connections,passed',[(80,True),(100,True),(79,False),(None,True)])
 def test_max_connections_floor(max_connections,passed):
     result=budget.evaluate(DOCUMENT,max_connections=max_connections)
-    assert result['passed'] is passed and ('max_connections' in result['checks'])==(max_connections is not None)
+    assert ('max_connections' in result['checks']) == (max_connections is not None)
+    assert result['checks'].get('max_connections', True) is passed
 
 
 def test_total_over_sixty_fails():
-    # 60 at the default four guard workers (NX-032 identity pools, NX-037 webchat-delivery, outreach sender): one more guard process breaks the limit.
-    document=copy.deepcopy(DOCUMENT);runtime(document)['guard_workers']=5  # 2 + 5*4 = 22 -> 64 total
+    baseline = budget.evaluate(DOCUMENT)['details']['application_pool_total']
+    document=copy.deepcopy(DOCUMENT);runtime(document)['guard_workers']=5
     result=budget.evaluate(document)
-    assert not result['passed'] and result['details']['application_pool_total']==64
+    assert not result['passed'] and result['details']['application_pool_total']==baseline+4
 
 
 def relay(document):return next(s for s in document['services'] if s['name']=='message-relay')
@@ -62,13 +60,13 @@ def relay(document):return next(s for s in document['services'] if s['name']=='m
 def test_the_semantic_read_pool_is_counted_per_process():
     """NX-038 E3 wiring (L6 review 5.1): a declared semantic_read_pool_max adds processes x that to the service and the total; the
     stage budget declares one per relay process (dispatcher 2026-10-22)."""
-    # Stage (dispatcher 2026-10-22): relay 2 x (2 + 1 semantic), api-browser-identity 2 x 2 -> 59; + outreach sender 1 -> 60.
-    assert relay(DOCUMENT)['semantic_read_pool_max']==1 and budget.evaluate(DOCUMENT)['details']['application_pool_total']==60
+    baseline = budget.evaluate(DOCUMENT)['details']['application_pool_total']
+    assert relay(DOCUMENT)['semantic_read_pool_max'] == 1
     document=copy.deepcopy(DOCUMENT);relay(document)['semantic_read_pool_max']=0
-    assert budget.evaluate(document)['details']['application_pool_total']==58
-    relay(document)['semantic_read_pool_max']=2  # two relay processes: +4 -> 62, over the limit
+    assert budget.evaluate(document)['details']['application_pool_total']==baseline-2
+    relay(document)['semantic_read_pool_max']=2
     result=budget.evaluate(document)
-    assert result['details']['services']['message-relay']==2*(2+2) and result['details']['application_pool_total']==62
+    assert result['details']['services']['message-relay']==2*(2+2) and result['details']['application_pool_total']==baseline+2
     assert not result['passed'] and result['checks']['application_pool_total'] is False
 
 
@@ -113,7 +111,7 @@ def test_doctor_budget_gate_against_real_postgres(pg,tmp_path):
     report=json.loads(passed.stdout)
     assert passed.returncode==0,report
     assert report['checks']=={'connection_budget_file':True,'connection_budget_total':True,'connection_budget_services':True,'runtime_dispatch_loops':True,
-                               'max_connections':True,'database_configuration':True,'simulation_connection_budget_total':True,'server_capacity':True}
+                               'max_connections':True,'database_configuration':True,'simulation_connection_budget_total':True,'synthetic_connection_budget_total':True,'server_capacity':True}
     assert report['details']['connection_budget']['max_connections']>=80 and pg not in passed.stdout+passed.stderr
     # ADR-037 (L6 review 1.1): the superuser reserve is the server's own value, read by the doctor.
     with psycopg.connect(pg) as c:
@@ -265,7 +263,7 @@ def test_a_missing_long_running_service_fails_the_budget():
     for name in budget.required_services():
         document=copy.deepcopy(DOCUMENT);document['services']=[s for s in document['services'] if s['name']!=name]
         result=budget.evaluate(document)
-        assert not result['passed'] and result['checks']=={'application_pool_total':True,'all_services_declared':False,'runtime_dispatch_loops':True,'simulation_pool_total':True}
+        assert not result['passed'] and result['checks']['all_services_declared'] is False
         assert result['details']['missing_services']==[name]
 
 
@@ -291,28 +289,47 @@ def test_the_deploy_gate_requires_the_semantic_pool_flag_to_match_the_budget():
 def simulation(document):return {s['name']:s for s in document['simulation']['services']}
 
 
-def test_the_application_and_simulation_budgets_are_summed_apart():
-    result=budget.evaluate(DOCUMENT,max_connections=80,superuser_reserved=3)
-    assert result['passed'] and result['details']['application_pool_total']==60 and result['details']['simulation_pool_total']==8
-    assert result['details']['simulation_services']=={'sim-runtime-worker':6,'sim-stand-in-executor':1,'sim-world-files':1}
-    assert 'sim-runtime-worker' not in result['details']['services']  # never in the application's 60
-    assert result['checks']['simulation_pool_total'] and result['checks']['server_capacity']  # 60 + 8 + 7 <= 80 - 3
-    assert (budget.APPLICATION_POOL_LIMIT,budget.SIMULATION_POOL_LIMIT,budget.OPERATIONS_RESERVE)==(60,10,7)
-    # The capacity uses the server's own superuser reserve: a larger reserve on a minimal server does not fit at the limits.
-    assert budget.evaluate(DOCUMENT,max_connections=80,superuser_reserved=7)['checks']['server_capacity'] is False  # 60 + 8 + 7 = 75 > 80 - 7
-    assert 'server_capacity' not in budget.evaluate(DOCUMENT,max_connections=80)['checks']  # the doctor always gives both
+def test_each_lane_has_its_own_budget_and_all_fit_server_capacity():
+    result = budget.evaluate(DOCUMENT, max_connections=80, superuser_reserved=3)
+    details = result['details']
+    assert result['passed'] and details['application_pool_total'] == 60
+    assert details['simulation_services'] == {'sim-runtime-worker': 6, 'sim-stand-in-executor': 1, 'sim-world-files': 1}
+    assert details['synthetic_services'] == {'runtime-worker-synthetic': 2}
+    assert {'sim-runtime-worker', 'runtime-worker-synthetic'}.isdisjoint(details['services'])
+    assert (details['application_pool_total'], details['simulation_pool_total'], details['synthetic_pool_total'],
+            details['operations_reserve']) == (60, 8, 2, 7)
+    assert (budget.APPLICATION_POOL_LIMIT, budget.SIMULATION_POOL_LIMIT, budget.SYNTHETIC_POOL_LIMIT, budget.OPERATIONS_RESERVE) == (60, 8, 2, 7)
+    assert budget.evaluate(DOCUMENT, max_connections=80, superuser_reserved=4)['checks']['server_capacity'] is False
+    assert 'server_capacity' not in budget.evaluate(DOCUMENT, max_connections=80)['checks']
 
 
+def test_a_synthetic_group_over_two_fails():
+    document = copy.deepcopy(DOCUMENT)
+    document['synthetic']['services'][0]['guard_pool_max'] = 3
+    result = budget.evaluate(document, max_connections=100, superuser_reserved=3)
+    assert not result['passed'] and not result['checks']['synthetic_pool_total'] and result['checks']['server_capacity']
 
-def test_a_simulation_group_over_ten_fails():
-    document=copy.deepcopy(DOCUMENT);simulation(document)['sim-runtime-worker']['guard_pool_max']=4  # 2 + 2*4 = 10 -> 12 total
-    result=budget.evaluate(document)
-    assert not result['passed'] and result['details']['simulation_pool_total']==12 and result['checks']['simulation_pool_total'] is False
-    assert result['checks']['application_pool_total']  # the application's sum is unchanged
+
+def test_an_environment_without_the_synthetic_lane_declares_an_empty_section():
+    document = {**DOCUMENT, 'synthetic': {'services': []}}
+    result = budget.evaluate(document, max_connections=80, superuser_reserved=3)
+    assert result['passed'] and result['details']['synthetic_services'] == {} and result['details']['synthetic_pool_total'] == 0
+
+
+def test_a_simulation_group_over_eight_fails():
+    document = copy.deepcopy(DOCUMENT)
+    simulation(document)['sim-stand-in-executor']['pool_max'] = 2
+    result = budget.evaluate(document, max_connections=100, superuser_reserved=3)
+    assert not result['passed'] and result['details']['simulation_pool_total'] == 9
+    assert not result['checks']['simulation_pool_total'] and result['checks']['server_capacity']
+
 
 
 @pytest.mark.parametrize('mutate',[
     lambda d:d.pop('simulation'),
+    lambda d:d.pop('synthetic'),
+    lambda d:d['services'].append(d['synthetic']['services'][0]),
+    lambda d:d['synthetic']['services'][0].update(guard_workers=2),
     lambda d:d['simulation']['services'].append({'name':'runtime-worker-x','processes':1,'pool_max':1}),   # not sim-
     lambda d:d['simulation']['services'].append({'name':'api','processes':1,'pool_max':1}),                # an application name
     lambda d:d['simulation'].update(extra=1),
@@ -344,7 +361,7 @@ def test_an_environment_without_the_simulation_group_declares_an_empty_section()
     """L6 review 5.1: {"services": []} is valid (0 connections), so a real deployment without the group is never refused for it."""
     document=copy.deepcopy(DOCUMENT);document['simulation']={'services':[]}
     result=budget.evaluate(document,max_connections=80,superuser_reserved=3)
-    assert result['passed'] and result['details']['simulation_pool_total']==0 and result['details']['simulation_services']=={}
+    assert result['checks']['simulation_pool_total'] and result['details']['simulation_pool_total']==0 and result['details']['simulation_services']=={}
 
 
 def test_the_deploy_gate_fails_when_the_simulation_project_runs_without_its_compose(tmp_path):

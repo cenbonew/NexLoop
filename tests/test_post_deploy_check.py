@@ -16,7 +16,7 @@ PROJECT = 'nexloop-app'
 HOST = 'app.stage.invalid'
 HTTPS, HTTP = f'https://{HOST}:8443', f'http://{HOST}:8080'
 EXPECTED = P.shared_namespaces(P.COMPOSE)
-SERVICES = sorted({*EXPECTED, *EXPECTED.values(), 'gateway'})
+SERVICES = sorted({*EXPECTED, *EXPECTED.values(), 'gateway', 'agent-host-synthetic', 'runtime-worker-synthetic'})
 
 
 def capture(*, state=None, restarts=None, netns=None, http=None, logs=None, drop=()):
@@ -55,6 +55,7 @@ def test_a_healthy_deployment_passes_every_check():
 
 
 @pytest.mark.parametrize('case,failed', [
+    (dict(drop=('agent-host-synthetic',)), 'containers'), (dict(drop=('runtime-worker-synthetic',)), 'containers'),
     (dict(state={'gateway': 'restarting'}), 'containers'), (dict(restarts={'webchat-delivery': 2}), 'containers'),
     (dict(netns={'webchat-delivery': 'bridge'}), 'netns'), (dict(drop=('action-worker',)), 'netns'),
     (dict(http={HTTPS + '/': 502}), 'gateway'), (dict(http={HTTP + '/': 200}), 'gateway'),

@@ -9,6 +9,7 @@
  "secret_uids": {
   "action-worker": 10001,
   "agent-host": 10020,
+  "agent-host-synthetic": 10020,
   "agent-host-model": 10020,
   "alert-evaluator": 10001,
   "api": 10001,
@@ -29,6 +30,7 @@
   "reply-guarantor": 10001,
   "retention-keeper": 10001,
   "runtime-worker": 10001,
+  "runtime-worker-synthetic": 10001,
   "shared": 10001,
   "webchat-delivery": 10001
  },

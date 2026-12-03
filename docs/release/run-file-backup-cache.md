@@ -11,7 +11,7 @@
   - 有另一个进程正在用这个缓存时，本轮不用缓存（`cache: busy`），不共享、不等待。
 - 缓存目录：
   - 由安装器创建，0700，属 `nexloop-file-backup`；
-  - 不在任何备份源（`/srv/nexloop/data/artifacts`、`/srv/nexloop/data/runtime`）或 staging 之内，执行器也会检查这一点，重叠就拒绝运行；
+  - 不在任何备份源（`/srv/nexloop/data/artifacts`、`/srv/nexloop/data/artifacts-synthetic`、`/srv/nexloop/data/runtime`、`/srv/nexloop/data/runtime-synthetic`）或 staging 之内，执行器也会检查这一点，重叠就拒绝运行；
   - **可以随时删除**（`rm -rf /var/lib/nexloop-file-backup/cache/*`）。删了只会让下一轮变慢：建缓存时 repo2 每段约多 10 秒，check 回到不带缓存的耗时。
 - repo2 每日维护（`file_backup_maint.py`）：
   - 每天的 `check` 仍然不带缓存（`--no-cache`），和 15 分钟那一轮完全分开；

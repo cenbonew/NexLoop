@@ -93,7 +93,7 @@ def test_compose_examples_publish_only_the_planned_ports_and_keep_secrets_per_se
     published = {name: s.get('ports') for name, s in app['services'].items() if s.get('ports')}
     assert list(published) == ['app-net'] and all(p.startswith('${APP_HOST_ADDR') for p in published['app-net'])
     for name, s in app['services'].items():
-        own = ('app-net', 'agent-host', 'agent-link-relay', 'action-worker', 'webchat-delivery', 'claim-extraction-worker', 'claim-matcher', 'recall-indexer', 'world-glossary-translator')
+        own = ('runtime-worker-synthetic', 'agent-host-synthetic', 'app-net', 'agent-host', 'agent-link-relay', 'action-worker', 'webchat-delivery', 'claim-extraction-worker', 'claim-matcher', 'recall-indexer', 'world-glossary-translator')
         if name not in own:  # NX-037 / G-CLAIM-EGRESS: own namespaces
             assert s['network_mode'] == 'service:app-net' and s.get('read_only') is True and s['environment']['REAL_DISPATCH_ENABLED'] == '${REAL_DISPATCH_ENABLED:-false}', name
         if name in ('action-worker', 'webchat-delivery', 'claim-extraction-worker', 'claim-matcher', 'recall-indexer', 'world-glossary-translator'):
@@ -325,13 +325,45 @@ def subnet_guard_problems(template, compose_doc, compose_env_text, stage_env_tex
 
 def test_every_container_cidr_of_the_app_firewall_is_a_fixed_compose_subnet():
     template = STAGE / 'firewall/app-host.nft.template'
-    assert nft_container_cidrs(template) == {'APP_CONTAINER_CIDR', 'EFFECT_EGRESS_CIDR', 'AGENT_EGRESS_CIDR', 'CLAIM_EGRESS_CIDR'}
+    assert nft_container_cidrs(template) == {'APP_CONTAINER_CIDR', 'EFFECT_EGRESS_CIDR', 'AGENT_EGRESS_CIDR', 'CLAIM_EGRESS_CIDR', 'SYNTH_LANE_CIDR'}
     # The deploy gate checks the same networks on the rendered and the running Compose (deploy_checks.FIREWALL_NETWORKS).
     from nexloop_eios.deploy_checks import FIREWALL_NETWORKS
     assert set(FIREWALL_NETWORKS.values()) == nft_container_cidrs(template)
     assert subnet_guard_problems(template, compose('compose.app.example.yaml'), (STAGE / 'compose.app.env.example').read_text(),
                                  (STAGE / 'stage.env.example').read_text()) == []
     assert compose_subnet_variables(compose('compose.app.example.yaml'))['app'] == 'APP_CONTAINER_CIDR'
+
+
+def test_synth_lane_compose_bridge(env):
+    source = (STAGE / 'compose.app.example.yaml').read_text()
+    network = yaml.safe_load(interpolate(source, STAGE / 'compose.app.env.example'))['networks']['synth_lane']
+    assert compose_subnet_variables(yaml.safe_load(source))['synth_lane'] == 'SYNTH_LANE_CIDR'
+    assert network['enable_ipv6'] is False
+    assert network['driver_opts']['com.docker.network.bridge.name'] == render.load_env(env)['SYNTH_LANE_BRIDGE'] == 'nx-synth'
+    assert 'com.docker.network.bridge.enable_ip_masquerade' not in network['driver_opts']
+
+
+def test_synth_lane_firewall(env):
+    values = render.load_env(env)
+    rules, _ = render.render((STAGE / 'firewall/app-host.nft.template').read_text(), values)
+
+    def chain(name):
+        body = rules.split(f'chain {name} {{', 1)[1].split('\n  }', 1)[0]
+        return [line.strip() for line in body.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+
+    cidr = values['SYNTH_LANE_CIDR']
+    bridge = values['SYNTH_LANE_BRIDGE']
+    jump = f'ip saddr {cidr} jump synth_lane'
+    ipv6_drop = f'meta nfproto ipv6 iifname "{bridge}" drop'
+    assert chain('forward')[1:4] == ['ct direction reply accept', jump, ipv6_drop]
+    assert chain('input')[1:5] == [
+        ipv6_drop, f'ip saddr {cidr} udp dport 53 drop', f'ip saddr {cidr} tcp dport 53 drop', jump,
+    ]
+    assert chain('synth_lane') == [
+        f"ip daddr {values['DATA_HOST_ADDR']} tcp dport {values['PG_PORT']} accept",
+        f'ip saddr {cidr} ip daddr {cidr} oifname "{bridge}" accept',
+        'counter drop',
+    ]
 
 
 def test_the_subnet_guard_catches_the_unfixed_application_network():

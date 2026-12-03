@@ -358,6 +358,13 @@ def run_checks(run, *, project, compose, https_base, http_base, routes, control,
         rows, results['containers'] = [], {'pass': False, 'reason': str(error)}
     if 'containers' not in results:
         results['containers'] = check_containers(rows)
+        if rows:
+            import yaml
+            configured = yaml.safe_load(Path(compose).read_text())['services']
+            required = {'runtime-worker-synthetic', 'agent-host-synthetic'} & configured.keys()
+            missing = sorted(required - {row['service'] for row in rows})
+            if missing:
+                results['containers'].update({'pass': False, 'missing': missing})
     results['netns'] = check_netns(rows, shared_namespaces(compose))
     results['gateway'] = check_gateway(run, https_base, http_base)
     results['routes'] = check_routes(run, https_base, routes, control)

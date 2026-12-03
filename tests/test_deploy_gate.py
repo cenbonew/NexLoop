@@ -32,7 +32,7 @@ def stage(tmp_path):
 
 
 def running(**changes):
-    services = {s['name']: {'processes': s['processes'], 'pg': True} for s in BUDGET['services']}
+    services = {s['name']: {'processes': s['processes'], 'pg': True} for s in [*BUDGET['services'], *BUDGET['synthetic']['services']]}
     services['runtime-worker']['guard_children'] = 4
     services['caddy'] = {'processes': 1, 'pg': False}
     for name, value in changes.items():
@@ -320,3 +320,36 @@ def test_the_glossary_tariff_copy_must_match_the_agent_hosts_tariff(tmp_path):
     assert result(check(example)) == (False, 'translator_tariff_elsewhere')
     del command[command.index('--tariff-file'):command.index('--tariff-file') + 2]
     assert result(check(example)) == (False, 'translator_tariff_not_mounted')
+
+
+@pytest.mark.parametrize('reserved, fits', [(3, True), (4, False), (None, False)])
+def test_both_doctor_paths_use_live_server_capacity(tmp_path, monkeypatch, reserved, fits):
+    from unittest.mock import MagicMock
+    import psycopg
+    from nexloop_eios import doctor
+
+    dsn = tmp_path / 'roles.dsn'
+    dsn.write_text('dbname=unused')
+    dsn.chmod(0o600)
+    settings = {'show max_connections': '80', 'show superuser_reserved_connections': str(reserved)}
+    connection = MagicMock()
+
+    def execute(sql):
+        if sql == 'show superuser_reserved_connections' and reserved is None:
+            raise psycopg.OperationalError('setting unavailable')
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (settings.get(sql),)
+        return cursor
+
+    connection.execute.side_effect = execute
+    connection.__enter__.return_value = connection
+    monkeypatch.setattr(psycopg, 'connect', lambda *args, **kwargs: connection)
+    monkeypatch.setattr(deploy_checks, 'roles', lambda *args, **kwargs: {'checks': {}, 'details': {}})
+    path = ROOT / 'deploy/stage/connection-budget.v1.json'
+    cli = doctor.connection_budget(budget_file=path, database_url=dsn.read_text())
+    gate = deploy_checks.deploy_gate({'host_role': 'app', 'connection_budget': str(path), 'roles_database_url_file': str(dsn)})
+    for report in (cli, gate):
+        checks = report['checks']
+        assert checks['connection_budget_total'] and checks['simulation_connection_budget_total']
+        assert checks['synthetic_connection_budget_total'] and checks['server_capacity'] is fits
+    assert cli['details']['connection_budget'] == gate['details']['connection_budget']

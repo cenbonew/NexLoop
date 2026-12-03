@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts/deploy'))
 import running_snapshot as R  # noqa: E402
 
 BUDGET = json.loads((ROOT / 'deploy/stage/connection-budget.v1.json').read_text())
+APP_SERVICES = [*BUDGET['services'], *BUDGET['synthetic']['services']]
 COMPOSE = yaml.safe_load((ROOT / 'deploy/stage/compose.app.example.yaml').read_text())
 GUARD = '/usr/local/bin/python -m nexloop_eios.runtime_guard_worker --database-url-file /run/secrets/runtime_worker_dsn'
 
@@ -47,7 +48,7 @@ def test_the_stage_compose_running_passes_the_gate_process_checks():
     assert value['services']['runtime-worker'] == {'pg': True, 'processes': 1, 'guard_children': 4}
     assert value['services']['api']['processes'] == 2 and value['services']['message-relay']['processes'] == 2
     assert value['services']['plan-reevaluator-launcher'] == {'pg': True, 'processes': 1}
-    assert {s['name']: s['processes'] for s in BUDGET['services']} == {n: r['processes'] for n, r in value['services'].items()}
+    assert {s['name']: s['processes'] for s in APP_SERVICES} == {n: r['processes'] for n, r in value['services'].items()}
     out = gate(capture())
     assert out['checks']['running_processes_registered'] is True and out['checks']['running_guard_children_exact'] is True, out
 
@@ -71,8 +72,8 @@ def test_the_cli_writes_a_private_file_from_a_capture_and_never_overwrites(tmp_p
     out = tmp_path / 'running.json'
     run = subprocess.run([sys.executable, str(ROOT / 'scripts/deploy/running_snapshot.py'), '--capture', str(cap), '--out', str(out)],
                          capture_output=True, text=True)
-    assert run.returncode == 0 and json.loads(run.stdout) == {'ok': True, 'services': len(BUDGET['services']),
-                                                         'processes': sum(s['processes'] for s in BUDGET['services']), 'guard_children': 4,
+    assert run.returncode == 0 and json.loads(run.stdout) == {'ok': True, 'services': len(APP_SERVICES),
+                                                         'processes': sum(s['processes'] for s in APP_SERVICES), 'guard_children': 4,
                                                          'networks': 0}
     assert out.stat().st_mode & 0o777 == 0o600 and json.loads(out.read_text())['schema'] == 'nexloop-running/1'
     again = subprocess.run([sys.executable, str(ROOT / 'scripts/deploy/running_snapshot.py'), '--capture', str(cap), '--out', str(out)],

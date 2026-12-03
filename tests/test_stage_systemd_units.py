@@ -101,6 +101,9 @@ def test_the_file_backup_unit_is_the_installers_and_sandboxed_as_d3():
     commands = service['ExecStart']
     assert [re.search(r'--kind (\w+)', c).group(1) + '/' + re.search(r'--repo (repo\d)', c).group(1) for c in commands] == [
         'artifact/repo1', 'artifact/repo2', 'runtime/repo1', 'runtime/repo2']  # the installer reads the results in this order
+    assert [re.search(r'--additional-source-root (\S+)', c).group(1) for c in commands] == [
+        '/srv/nexloop/data/artifacts-synthetic', '/srv/nexloop/data/artifacts-synthetic',
+        '/srv/nexloop/data/runtime-synthetic', '/srv/nexloop/data/runtime-synthetic']
     assert all(('--environment-file' in c) == ('repo2' in c) for c in commands)
     # repo1's options (the installer's env file: --cacert <stage CA bundle> once repo1 is DATA_HOST's rest-server), on repo1 lines only.
     assert all(c.endswith(' $FILE_BACKUP_REPO1_OPTIONS') == ('repo1' in c) for c in commands)
@@ -108,7 +111,7 @@ def test_the_file_backup_unit_is_the_installers_and_sandboxed_as_d3():
                for c in commands)
     assert service['AmbientCapabilities'] == service['CapabilityBoundingSet'] == ['CAP_DAC_READ_SEARCH']
     assert service['TemporaryFileSystem'] == ['/srv/nexloop:ro'] and 'ReadOnlyPaths' not in service
-    assert service['BindReadOnlyPaths'][0].split() == ['/srv/nexloop/data/artifacts', '/srv/nexloop/data/runtime', '/srv/nexloop/secrets/backup']
+    assert service['BindReadOnlyPaths'][0].split() == ['/srv/nexloop/data/artifacts', '/srv/nexloop/data/artifacts-synthetic', '/srv/nexloop/data/runtime', '/srv/nexloop/data/runtime-synthetic', '/srv/nexloop/secrets/backup']
     assert service['ReadWritePaths'] == ['/var/lib/nexloop-file-backup/staging /var/lib/nexloop-file-backup/cache'] and service['MemoryDenyWriteExecute'] == ['@MDWE@']
     hidden = service['InaccessiblePaths'][0].split()
     # /etc/nexloop must exist (no "-"): the host-health DSN and every other private configuration of this host are under it.

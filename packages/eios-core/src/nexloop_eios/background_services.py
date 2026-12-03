@@ -119,6 +119,7 @@ def _parser(service):
     if service in ('commitment-keeper','commercial-recorder'):
         parser.add_argument('--settings-file',type=Path,required=True)
     if service=='retention-keeper':
+        parser.add_argument('--additional-artifact-root', action='append', type=Path, default=[])
         # NX-029 D8: the Agent Host's loopback runs/purge (all three or none; without them Run files stay queued).
         parser.add_argument('--host-port',type=int);parser.add_argument('--host-key-file',type=Path);parser.add_argument('--host-ca-file',type=Path)
     if service=='incentive-issuer':
@@ -407,7 +408,9 @@ def run(service,arguments,stop):
             from nexloop_eios.retention import HostPurger
             host_args=(arguments.host_port,arguments.host_key_file,arguments.host_ca_file)
             if any(a is not None for a in host_args) and not all(a is not None for a in host_args):raise ValueError('host purge configuration')
-            launcher={'artifact_store':backend._store,
+            from nexloop_eios.local_artifacts import LocalBlobStore
+            additional_stores = [stack.enter_context(LocalBlobStore(root)) for root in arguments.additional_artifact_root]
+            launcher={'artifact_store':backend._store, 'additional_artifact_stores':additional_stores,
                 'host':HostPurger(port=arguments.host_port,key_file=arguments.host_key_file,ca_file=arguments.host_ca_file) if all(a is not None for a in host_args) else None}
         def services():
             # Re-read the credential and re-authenticate every tick: revocation applies at once.

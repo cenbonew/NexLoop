@@ -316,3 +316,35 @@ def test_api_samples_and_the_snapshot_api_block_merge_every_process(observed):
     for service, sample in [('admin', {'calls': 1}), ('read', {'timeouts': 1}), ('read', {'calls': 'many'}), ('read', {'route': 1})]:
         with pytest.raises(psycopg.errors.InvalidParameterValue):
             record_sample(pool, 'api', service, sample)
+
+
+@pytest.mark.parametrize('registered', [False, True], ids=['no-claimant', 'claimant-not-leasing'])
+def test_stalled_synthetic_job_fires_without_a_lease(observed, registered):
+    o = observed
+    admin = o['admin']
+    rules = load_rules(RULES.with_name('alert-rules.v41.json'))
+    assert apply_rules(rules, TENANT, database_url_file=o['w']['configurator'])['configured']
+    if registered:
+        from nexloop_eios.trusted_configuration import configurator_connection
+        with configurator_connection(o['w']['configurator']) as db:
+            db.execute("select control.nexloop_queue_claimant_register(%s,'real','synthetic',%s)",
+                       (TENANT, 'nexloop-service-synthetic-runtime-worker-principal'))
+    assert admin.execute("""select count(*) from control.nexloop_queue_claimants
+        where tenant_id=%s and world='real' and queue='synthetic' and revoked_at is null""", (TENANT,)).fetchone()[0] == int(registered)
+    def evaluate():
+        assert o['evaluate']()['rules_version'] == 41
+        return admin.execute("""select firing from control.nexloop_alert_state
+            where tenant_id=%s and world='real' and rule_id='synthetic_queue_stalled'""", (TENANT,)).fetchall()
+    assert evaluate() == []
+    job = str(uuid.uuid4())
+    admin.execute("""insert into runtime.invocations(invocation_id,tenant_id,capability_name,capability_version,
+        actor_id,trace_id,request_id,correlation_id,input_digest,status,job_id,created_at,updated_at)
+        values(%s,%s,'NexLoop.queue.synthetic','1','fixture','fixture','fixture','fixture','fixture','pending',%s,now(),now())""",
+                  (job, TENANT, job))
+    admin.execute("""insert into runtime.jobs(job_id,invocation_id,tenant_id,world,queue,capability_name,capability_version,
+        capability_type,execution_mode,actor_id,trace_id,request_id,normalized_input,plan_snapshot,status,created_at,updated_at,available_at)
+        values(%s,%s,%s,'real','synthetic','NexLoop.queue.synthetic','1','runtime','async','fixture','fixture','fixture',
+               '{}','{}','pending',now()-interval '11 minutes',now(),now()-interval '11 minutes')""", (job, job, TENANT))
+    assert evaluate() == [(True,)]
+    admin.execute("update runtime.jobs set status='succeeded' where job_id=%s", (job,))
+    assert evaluate() == [(False,)]

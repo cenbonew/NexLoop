@@ -45,6 +45,8 @@ def test_budget_registers_the_identity_pool_and_stays_within_60():
 def test_compose_and_budget_match_both_ways(compose):
     assert deploy_checks.compose_budget(BUDGET, compose) == {'checks': {'compose_matches_budget': True}, 'details': {'compose_budget': []}}
     cases = {
+        'budget_entry_without_service:runtime-worker-synthetic': lambda c: c['services'].pop('runtime-worker-synthetic'),
+        'synthetic_runtime_pools_differ:runtime-worker-synthetic': lambda c: c['services']['runtime-worker-synthetic']['environment'].update(NEX_EIOS_DB_POOL_MAX='3'),
         'budget_entry_without_service:incentive-issuer': lambda c: c['services'].pop('incentive-issuer'),
         'process_count_differs:api': lambda c: c['services'].pop('api-2'),
         'unlabelled_service:extra': lambda c: c['services'].update(extra={'image': 'x'}),
@@ -54,13 +56,19 @@ def test_compose_and_budget_match_both_ways(compose):
         bad = copy.deepcopy(compose)
         change(bad)
         assert code in deploy_checks.compose_budget(BUDGET, bad)['details']['compose_budget'], code
+    empty_lane = {**BUDGET, 'synthetic': {'services': []}}
+    assert 'service_not_in_budget:runtime-worker-synthetic' in deploy_checks.compose_budget(empty_lane, compose)['details']['compose_budget']
+    without_lane = copy.deepcopy(compose)
+    for name in ('runtime-worker-synthetic', 'agent-host-synthetic'):
+        without_lane['services'].pop(name)
+    assert deploy_checks.compose_budget(empty_lane, without_lane)['checks']['compose_matches_budget']
 
 
 def test_every_service_is_hardened_and_holds_only_its_own_secrets(compose):
     services = compose['services']
     owners = {}
     for name, spec in services.items():
-        if name not in ('app-net', 'agent-host', 'agent-link-relay', 'action-worker', 'webchat-delivery', 'claim-extraction-worker',
+        if name not in ('runtime-worker-synthetic', 'agent-host-synthetic', 'app-net', 'agent-host', 'agent-link-relay', 'action-worker', 'webchat-delivery', 'claim-extraction-worker',
                         'claim-matcher', 'recall-indexer', 'world-glossary-translator'):
             assert spec['network_mode'] == 'service:app-net', name
         if name in ('claim-extraction-worker', 'claim-matcher', 'recall-indexer', 'world-glossary-translator'):
@@ -110,12 +118,12 @@ def test_every_service_is_hardened_and_holds_only_its_own_secrets(compose):
 PARSERS = {name: (lambda svc: lambda argv: background_services._parser(svc).parse_args(argv))(name) for name in background_services.SERVICES}
 PARSERS.update({'message-relay': message_relay_cli.arguments, 'message-relay-2': message_relay_cli.arguments, 'outbound-recorder': outbound_messages._arguments, 'action-worker': effect_worker._arguments,
                 'webchat-delivery': local_json_delivery_arguments,
-                'runtime-worker': runtime_worker._arguments})
+                'runtime-worker-synthetic': runtime_worker._arguments, 'runtime-worker': runtime_worker._arguments})
 
 
 def test_every_command_is_accepted_by_its_real_parser_and_names_only_its_own_secret_files(compose):
     services = compose['services']
-    assert set(PARSERS) | {'api-1', 'api-2', 'domain-worker', 'gateway', 'agent-host', 'app-net', 'app-link-relay', 'agent-link-relay'} == set(services)
+    assert set(PARSERS) | {'api-1', 'api-2', 'agent-host-synthetic', 'domain-worker', 'gateway', 'agent-host', 'app-net', 'app-link-relay', 'agent-link-relay'} == set(services)
     for name, parse in PARSERS.items():
         command = services[name]['command']
         parse(command)  # raises SystemExit when a required argument is missing
@@ -125,6 +133,13 @@ def test_every_command_is_accepted_by_its_real_parser_and_names_only_its_own_sec
     api = services['api-1']['command']
     assert api[api.index('--identity-pool-max') + 1] == '2' and api[api.index('--mode') + 1] == 'stage'
     assert 'python -m nexloop_eios.domain_worker' in services['domain-worker']['command'][0]
+
+
+def test_operations_host_and_worker_keep_their_original_startup(compose):
+    services = compose['services']
+    for name in ('agent-host', 'runtime-worker'):
+        for field in ('entrypoint', 'command'):
+            assert 'loopback_relay' not in ' '.join(services[name].get(field, [])), (name, field)
 
 
 def test_agent_host_has_its_own_namespace_and_only_two_relayed_links(compose):
@@ -232,7 +247,7 @@ def test_the_real_dispatch_switch_is_one_compose_variable_closed_by_default_and_
     assert 'REAL_DISPATCH_ENABLED=false' in env.read_text().splitlines()
     for overrides, want in (({}, 'false'), ({'REAL_DISPATCH_ENABLED': ''}, 'false'), ({'REAL_DISPATCH_ENABLED': 'true'}, 'true')):
         rendered = yaml.safe_load(interpolate(text, env, overrides))
-        values = {s['environment']['REAL_DISPATCH_ENABLED'] for s in rendered['services'].values() if s.get('environment')}
+        values = {s['environment']['REAL_DISPATCH_ENABLED'] for s in rendered['services'].values() if 'REAL_DISPATCH_ENABLED' in s.get('environment', {})}
         assert values == {want} and rendered['services']['app-net']['extends']['file'] == f'real-dispatch.{want}.yaml'
     docker = shutil.which('docker')
     if docker:
@@ -243,7 +258,7 @@ def test_the_real_dispatch_switch_is_one_compose_variable_closed_by_default_and_
             run = config(value)
             assert run.returncode == 0, run.stderr[-2000:]
             services = json.loads(run.stdout)['services']
-            assert {n for n, s in services.items() if (s.get('environment') or {}).get('REAL_DISPATCH_ENABLED') == value} == set(services) - {'app-net'}
+            assert {n for n, s in services.items() if (s.get('environment') or {}).get('REAL_DISPATCH_ENABLED') == value} == set(services) - {'app-net', 'agent-host-synthetic', 'runtime-worker-synthetic'}
         for value in ('yes', '1', 'open'):
             assert config(value).returncode != 0, value
 
@@ -339,3 +354,61 @@ def test_the_relay_context_strategy_is_one_compose_variable_of_both_relays_recen
                              cwd=STAGE, capture_output=True, text=True, timeout=60, env={**os.environ, 'RELAY_CONTEXT_STRATEGY': 'ontology_hybrid'})
         assert run.returncode == 0, run.stderr[-2000:]
         assert strategies(json.loads(run.stdout)) == dict.fromkeys(relays, 'ontology_hybrid')
+
+
+def test_synthetic_lane_has_only_its_two_peers_and_its_own_secrets(compose):
+    from nexloop_eios.loopback_relay import parse_rule
+    import shlex
+
+    lane = {'runtime-worker-synthetic', 'agent-host-synthetic'}
+    services = compose['services']
+    assert {name for name, s in services.items() if 'synth_lane' in s.get('networks', {})} == lane
+    listeners, destinations = {}, {}
+    for name in lane:
+        s = services[name]
+        assert set(s['networks']) == {'synth_lane'} and 'network_mode' not in s
+        assert s['dns'] == ['127.0.0.1'] and not s.get('ports')
+        assert s['image'] == services[name.removesuffix('-synthetic')]['image']
+        for secret in s['secrets']:
+            assert f'/secrets/{name}/' in compose['secrets'][secret]['file']
+        assert s['healthcheck']['test'][-1] == ('8200' if name == 'runtime-worker-synthetic' else '8100')
+        script = s['entrypoint'][2]
+        line = next(line for line in script.splitlines() if '--rule' in line)
+        args = shlex.split(line)
+        rules = [parse_rule(args[i + 1]) for i, arg in enumerate(args) if arg == '--rule']
+        assert len(rules) == 2
+        listen, target = zip(*rules)
+        listeners[name], destinations[name] = set(listen), set(target)
+    worker, host = services['runtime-worker-synthetic'], services['agent-host-synthetic']
+    assert worker['volumes'] == ['/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts']
+    assert host['volumes'] == ['/srv/nexloop/data/runtime-synthetic:/private/runtime']
+    keeper = services['retention-keeper']
+    assert '/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts-synthetic' in keeper['volumes']
+    roots = PARSERS['retention-keeper'](keeper['command']).additional_artifact_root
+    assert list(map(str, roots)) == ['/var/lib/nexloop/artifacts-synthetic']
+    worker_guard = (worker['networks']['synth_lane']['ipv4_address'], 8200)
+    host_control = (host['networks']['synth_lane']['ipv4_address'], 8100)
+    assert listeners['runtime-worker-synthetic'] == {('127.0.0.1', 8100), worker_guard}
+    assert destinations['runtime-worker-synthetic'] == {host_control, ('127.0.0.1', 8200)}
+    assert listeners['agent-host-synthetic'] == {('127.0.0.1', 8200), host_control}
+    assert destinations['agent-host-synthetic'] == {worker_guard, ('127.0.0.1', 8100)}
+    assert set(host['secrets']) == {'synth_host_cert', 'synth_host_key', 'synth_host_transport_key',
+                                   'synth_guard_ca', 'synth_host_guard_key', 'synth_host_runtime_config'}
+    args = runtime_worker._arguments(worker['command'])
+    assert args.queue == 'synthetic' and args.guard_workers == args.dispatch_loops == 1
+    pool_max = int(worker['environment']['NEX_EIOS_DB_POOL_MAX'])
+    assert pool_max == 2 == connection_budget.evaluate(BUDGET)['details']['synthetic_services']['runtime-worker-synthetic']
+    text = (STAGE / 'compose.app.example.yaml').read_text()
+    for setting, wanted in [('', 'check'), ('enforce', 'enforce')]:
+        rendered = yaml.safe_load(interpolate(text, STAGE / 'compose.app.env.example', {'NEXLOOP_LANE_QUEUE_ENFORCE': setting}))
+        assert rendered['services']['runtime-worker-synthetic']['environment']['NEXLOOP_LANE_QUEUE_ENFORCE'] == wanted
+
+
+def test_synthetic_host_configuration_only_names_mounted_guard_files(compose):
+    cfg = json.loads((STAGE / 'agent-host-synthetic.runtime-config.example.json').read_text())
+    assert cfg['runtime_profile'] == 'deterministic-test'
+    assert set(cfg) == {'runtime_profile', 'guard_url', 'guard_key_file', 'guard_ca_file', 'cost_currency',
+                        'effect_tools', 'deterministic_protocols', 'plan_outcome_tool', 'maximum_active_runs', 'run_admission_wait_ms'}
+    assert cfg['guard_url'] == 'https://127.0.0.1:8200/internal/v1/runtime/authorize'
+    mounts = compose['services']['agent-host-synthetic']['secrets']
+    assert all(cfg[k].removeprefix('/run/secrets/') in mounts for k in ('guard_key_file', 'guard_ca_file'))

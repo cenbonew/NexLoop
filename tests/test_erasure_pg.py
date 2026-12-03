@@ -187,18 +187,24 @@ def test_run_files_and_artifacts_leave_only_when_their_deletion_is_confirmed(era
     assert admin.execute("select action from runtime.audit_events where event_id=%s",('run-purge:'+run,)).fetchone()==('nexloop.erasure.run_purged',)
     # Artifacts of another principal: expired → deleted with tombstone and audit; corrupted file → refused, nothing written;
     # not yet expired → never a candidate; a claim of it is refused in SQL whatever the keeper sends.
-    with LocalBlobStore(tmp_path/'artifacts') as store:
-        def artifact(payload,*,expired=True,corrupt=False):
-            ref=store.put(tenant_id=TENANT,world='real',payload=payload,media_type='application/json')
+    with (LocalBlobStore(tmp_path/'artifacts') as store,
+          LocalBlobStore(tmp_path/'artifacts-synthetic') as synthetic_store):
+        def artifact(payload,*,expired=True,corrupt=False,destination=store):
+            ref=destination.put(tenant_id=TENANT,world='real',payload=payload,media_type='application/json')
             fault(admin,"""insert into runtime.nexloop_local_artifacts(tenant_id,world,artifact_id,principal_id,sha256,size_bytes,media_type,object_key,retention_until,status,
                 payload_digest,upload_worker,upload_token,upload_fence,lease_until,permit_id) values(%s,'real',%s,'synthetic-other-principal',%s,%s,'application/json','k',%s,
                 'available',%s,%s,'t',1,clock_timestamp(),'p')""",(TENANT,ref.artifact_id,('0'*64 if corrupt else ref.sha256),ref.size_bytes,
                 datetime.now(UTC)-timedelta(days=1) if expired else datetime.now(UTC)+timedelta(days=30),'0'*64,secrets.token_hex(16)))
             return ref.artifact_id
         gone,broken,young=artifact(b'{"a":1}'),artifact(b'{"b":2}',corrupt=True),artifact(b'{"c":3}',expired=False)
-        assert set(port.artifact_candidates())=={gone,broken}
-        summary=keeper(c,artifact_store=store).run_once()
-        assert summary['artifacts_deleted']==1 and summary['artifacts_failed']==1
+        lane_expired = artifact(b'{"lane":1}', destination=synthetic_store)
+        lane_young = artifact(b'{"lane":2}', expired=False, destination=synthetic_store)
+        assert set(port.artifact_candidates())=={gone,broken,lane_expired}
+        stores = dict(artifact_store=store, additional_artifact_stores=[synthetic_store])
+        summary=keeper(c,**stores).run_once()
+        assert not list(synthetic_store.root.glob(f'*/{lane_expired}'))
+        assert list(synthetic_store.root.glob(f'*/{lane_young}'))
+        assert summary['artifacts_deleted']==2 and summary['artifacts_failed']==1
         status=dict(admin.execute('select artifact_id,status from runtime.nexloop_local_artifacts where artifact_id=any(%s)',([gone,broken,young],)).fetchall())
         assert status=={gone:'deleted',broken:'deleting',young:'available'}
         assert admin.execute("select count(*) from runtime.nexloop_erasure_tombstones where subject_key=any(%s)",([broken,young],)).fetchone()==(0,)
@@ -210,9 +216,12 @@ def test_run_files_and_artifacts_leave_only_when_their_deletion_is_confirmed(era
         mark_erasing(admin,TENANT,c['consumer'])
         with admin.transaction():
             admin.execute('set local role nexloop_owner');admin.execute("select set_config('eios.tenant_id',%s,true)",(TENANT,))
-            admin.execute("insert into runtime.nexloop_erasure_artifacts(tenant_id,world,artifact_id,request_id) values(%s,'real',%s,%s)",
-                (TENANT,young,'test-erasure-'+c['consumer'][:16]))
-        assert keeper(c,artifact_store=store).run_once()['artifacts_deleted']==1
+            for artifact_id in (young, lane_young):
+                admin.execute("insert into runtime.nexloop_erasure_artifacts(tenant_id,world,artifact_id,request_id) values(%s,'real',%s,%s)",
+                    (TENANT,artifact_id,'test-erasure-'+c['consumer'][:16]))
+        assert keeper(c,**stores).run_once()['artifacts_deleted']==2
+        assert not list(synthetic_store.root.glob(f'*/{lane_young}'))
+        assert admin.execute("select reason from runtime.nexloop_erasure_tombstones where subject_key=%s",(lane_young,)).fetchone()==('consumer_erasure',)
         assert admin.execute("select reason from runtime.nexloop_erasure_tombstones where subject_key=%s",(young,)).fetchone()==('consumer_erasure',)
     # Only the keeper's own grant reaches the port: a service without it is refused.
     with pytest.raises(Exception):retention.ErasurePort(c['env']['worker'],c['env'].session(),c['env']['signer']).requests()
