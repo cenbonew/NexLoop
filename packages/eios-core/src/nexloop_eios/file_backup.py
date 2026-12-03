@@ -120,14 +120,32 @@ def _copy(source_fd, target):
     return digest.hexdigest(), size
 
 
-def stage_artifacts(entries, source_root, staging):
+def _source_with_entry(roots, ref):
+    """Locate an inventory entry across roots, preserving one logical backup path per ref."""
+    present = []
+    for root in roots:
+        try:
+            os.lstat(Path(root) / ref)
+        except FileNotFoundError:
+            continue
+        present.append(root)
+    if len(present) > 1:
+        raise BackupUnavailable('inventory entry exists in multiple source roots')
+    return present[0] if present else None
+
+
+def stage_artifacts(entries, source_root, staging, *, additional_source_roots=()):
+    roots = (source_root, *additional_source_roots)
     rows, skipped = [], {'missing': 0, 'mismatch': 0}
     for entry in entries:
         ref = entry.get('ref')
         if type(ref) is not str or not _ARTIFACT_REF.fullmatch(ref) or not _SHA256.fullmatch(str(entry.get('sha256'))):
             raise BackupUnavailable('inventory entry invalid')
         try:
-            source = _open_source(source_root, ref)
+            root = _source_with_entry(roots, ref) if additional_source_roots else source_root
+            if root is None:
+                raise FileNotFoundError(ref)
+            source = _open_source(root, ref)
         except (FileNotFoundError, NotADirectoryError, OSError):
             skipped['missing'] += 1
             continue
@@ -270,14 +288,18 @@ def _stage_with_wal(source_root, ref, target):
     return 'recovered'
 
 
-def stage_runs(entries, source_root, staging, recovered=None):
+def stage_runs(entries, source_root, staging, recovered=None, *, additional_source_roots=()):
+    roots = (source_root, *additional_source_roots)
     rows, skipped, absent = [], {'missing': 0, 'not_checkpointed': 0, 'integrity': 0}, 0
     for entry in entries:
         ref = entry.get('ref')
         if type(ref) is not str or not _RUN_REF.fullmatch(ref):
             raise BackupUnavailable('inventory entry invalid')
+        root = _source_with_entry(roots, ref) if additional_source_roots else source_root
         try:
-            info = os.lstat(Path(source_root) / ref)
+            if root is None:
+                raise FileNotFoundError(ref)
+            info = os.lstat(Path(root) / ref)
         except FileNotFoundError:
             absent += 1
             continue
@@ -286,7 +308,7 @@ def stage_runs(entries, source_root, staging, recovered=None):
             continue
         target = staging / 'runs' / ref / 'runtime.sqlite'
         try:
-            wal = os.lstat(Path(source_root) / ref / 'runtime.sqlite-wal')
+            wal = os.lstat(Path(root) / ref / 'runtime.sqlite-wal')
             if not stat.S_ISREG(wal.st_mode):
                 skipped['not_checkpointed'] += 1
                 continue
@@ -295,7 +317,7 @@ def stage_runs(entries, source_root, staging, recovered=None):
             pending = False
         if pending:
             try:
-                outcome = _stage_with_wal(source_root, ref, target)
+                outcome = _stage_with_wal(root, ref, target)
             except (FileNotFoundError, NotADirectoryError, OSError):
                 outcome = 'missing'
             if outcome != 'recovered':
@@ -309,7 +331,7 @@ def stage_runs(entries, source_root, staging, recovered=None):
             sha256, size = digest.hexdigest(), target.stat().st_size
         else:
             try:
-                source = _open_source(source_root, f'{ref}/runtime.sqlite')
+                source = _open_source(root, f'{ref}/runtime.sqlite')
             except (FileNotFoundError, NotADirectoryError, OSError):
                 skipped['missing'] += 1
                 continue
@@ -396,7 +418,7 @@ def _clear_cache(cache_dir):
 
 
 def run_file_backup(*, kind, recorder_conninfo, source_root, staging_root, repository_file, password_file, environment_file=None,
-                    repo='repo1', key_ref=None, restic='restic', s3_bucket_lookup=None, cacert=None, cache_dir=None):
+                    repo='repo1', key_ref=None, restic='restic', s3_bucket_lookup=None, cacert=None, cache_dir=None, additional_source_roots=()):
     if kind not in KINDS or repo not in ('repo1', 'repo2') or (key_ref is not None and not _LABEL.fullmatch(key_ref)) \
             or (s3_bucket_lookup is not None and s3_bucket_lookup not in BUCKET_LOOKUPS) or (cacert is not None and not Path(cacert).is_file()):
         raise BackupUnavailable('file backup arguments invalid')
@@ -406,13 +428,16 @@ def run_file_backup(*, kind, recorder_conninfo, source_root, staging_root, repos
     read_private_text(password_file, maximum=4096)
     environment = _environment(environment_file)
     _private_directory(staging_root)
+    additional_source_roots = tuple(additional_source_roots)
+    source_roots = (source_root, *additional_source_roots)
     if cache_dir is not None:
         _private_directory(cache_dir)
         # The cache is never backed up: it may not be (or hold, or sit inside) the source or the staging tree.
-        if _inside(cache_dir, (source_root, staging_root)):
+        if _inside(cache_dir, (*source_roots, staging_root)):
             raise BackupUnavailable('cache directory overlaps the source or the staging tree')
-    if not Path(source_root).is_dir():
-        raise BackupUnavailable('source root missing')
+    for root in source_roots:
+        if Path(root).is_symlink() or not Path(root).is_dir():
+            raise BackupUnavailable('source root missing or invalid')
     started = _now()
     entries = inventory(recorder_conninfo, manifest_kind)
     staging = Path(staging_root) / ('stage-' + uuid.uuid4().hex)
@@ -420,8 +445,8 @@ def run_file_backup(*, kind, recorder_conninfo, source_root, staging_root, repos
     lock = None
     try:
         recovered = []
-        rows, skipped, absent = (stage_artifacts(entries, source_root, staging) if kind == 'artifact'
-                                 else stage_runs(entries, source_root, staging, recovered))
+        rows, skipped, absent = (stage_artifacts(entries, source_root, staging, additional_source_roots=additional_source_roots) if kind == 'artifact'
+                                 else stage_runs(entries, source_root, staging, recovered, additional_source_roots=additional_source_roots))
         digest = manifest_digest(rows)
         body = json.dumps({'schema': MANIFEST_SCHEMA, 'kind': manifest_kind, 'file_manifest_digest': digest,
                            'entries': sorted(rows)}, separators=(',', ':'), sort_keys=True)
@@ -486,6 +511,7 @@ def main(argv=None):
     parser.add_argument('--kind', choices=sorted(KINDS), required=True)
     for name in ('recorder-dsn-file', 'source-root', 'staging-root', 'repository-file', 'password-file'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--additional-source-root', action='append', type=Path, default=[])
     parser.add_argument('--environment-file', type=Path)
     parser.add_argument('--repo', choices=('repo1', 'repo2'), default='repo1')
     parser.add_argument('--key-ref')
@@ -499,7 +525,7 @@ def main(argv=None):
                                  source_root=args.source_root, staging_root=args.staging_root, repository_file=args.repository_file,
                                  password_file=args.password_file, environment_file=args.environment_file, repo=args.repo,
                                  key_ref=args.key_ref, restic=args.restic, s3_bucket_lookup=args.s3_bucket_lookup, cacert=args.cacert,
-                                 cache_dir=args.cache_dir)
+                                 cache_dir=args.cache_dir, additional_source_roots=args.additional_source_root)
     except Exception as error:
         print(json.dumps({'ok': False, 'error': type(error).__name__}))
         return 1

@@ -519,3 +519,31 @@ def test_a_cache_held_by_another_process_is_not_shared(env):
         os.close(held)
     assert result['verify_status'] == 'verified' and result['cache'] == 'busy' and not any(c['cache'] for c in calls(e))
     assert run(e, 'runtime', cache_dir=cache)['cache'] == 'used'  # released: the next run uses it
+
+
+@pytest.mark.parametrize('kind,create,path', [
+    ('artifact', lambda env: artifact(env, b'test'), lambda ref: 'artifacts/' + ref),
+    ('runtime', run_store, lambda ref: f'runs/{ref}/runtime.sqlite'),
+])
+def test_both_roots_produce_one_complete_snapshot(env, tmp_path, kind, create, path):
+    primary = create(env)
+    synthetic_root = tmp_path / 'source-synthetic'
+    synthetic_root.mkdir()
+    synthetic = create({**env, 'source': synthetic_root})
+
+    result = run(env, kind, additional_source_roots=[synthetic_root])
+
+    assert result['verify_status'] == 'verified' and result['file_count'] == 2
+    assert (snapshot(env, result) / path(primary)).is_file()
+    assert (snapshot(env, result) / path(synthetic)).is_file()
+    assert len(env['recorded']) == 1
+
+
+def test_duplicate_artifact_reference_across_roots_is_refused(env, tmp_path):
+    ref = artifact(env, b'one')
+    alternate = tmp_path / 'alternate'
+    (alternate / ref).parent.mkdir(parents=True)
+    (alternate / ref).write_bytes(b'one')
+    with pytest.raises(fb.BackupUnavailable, match='multiple source roots'):
+        run(env, 'artifact', additional_source_roots=[alternate])
+    assert env['recorded'] == [] and list(env['staging'].iterdir()) == []

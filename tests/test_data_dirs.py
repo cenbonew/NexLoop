@@ -27,9 +27,12 @@ def prepared(**over):
 
 def test_every_bind_data_directory_is_listed_with_its_account():
     by = {d['path'].rsplit('/data/', 1)[1]: d for d in dirs()}
-    assert set(by) == {'runtime', 'runtime-synthetic', 'artifacts', 'webchat-delivery', 'relay-vault', 'relay-vault-2', 'incentive-ledger', 'outreach-outbox'}
+    assert set(by) == {'runtime', 'runtime-synthetic', 'artifacts', 'artifacts-synthetic', 'webchat-delivery', 'relay-vault', 'relay-vault-2', 'incentive-ledger', 'outreach-outbox'}
     assert by['runtime']['uid'] == 10020 and by['runtime']['services'] == ['agent-host']
     assert by['runtime-synthetic']['uid'] == 10020 and by['runtime-synthetic']['services'] == ['agent-host-synthetic']
+    assert by['artifacts-synthetic']['uid'] == 10001
+    assert by['artifacts-synthetic']['services'] == ['retention-keeper', 'runtime-worker-synthetic']
+    assert 'runtime-worker-synthetic' not in by['artifacts']['services']
     assert by['incentive-ledger'] == {'path': '/srv/nexloop/data/incentive-ledger', 'uid': 10001, 'services': ['incentive-issuer']}
     assert all(d['uid'] == 10001 for k, d in by.items() if k not in ('runtime', 'runtime-synthetic')) and len(by['artifacts']['services']) > 10
 
@@ -38,11 +41,11 @@ def test_plan_prints_one_install_line_per_directory():
     lines = D.plan(dirs())
     assert 'install -d -o 10001 -g 10001 -m 0700 /srv/nexloop/data/incentive-ledger' in lines
     assert 'install -d -o 10001 -g 10001 -m 0700 /srv/nexloop/data/outreach-outbox' in lines
-    assert 'install -d -o 10020 -g 10020 -m 0700 /srv/nexloop/data/runtime' in lines and len(lines) == len(set(lines)) == 8
+    assert 'install -d -o 10020 -g 10020 -m 0700 /srv/nexloop/data/runtime' in lines and len(lines) == len(set(lines)) == 9
 
 
 def test_prepared_directories_pass():
-    assert D.check(dirs(), prepared()) == {'pass': True, 'checked': 8, 'failing': []}
+    assert D.check(dirs(), prepared()) == {'pass': True, 'checked': 9, 'failing': []}
 
 
 LEDGER = '/srv/nexloop/data/incentive-ledger'

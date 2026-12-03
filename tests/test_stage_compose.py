@@ -135,6 +135,13 @@ def test_every_command_is_accepted_by_its_real_parser_and_names_only_its_own_sec
     assert 'python -m nexloop_eios.domain_worker' in services['domain-worker']['command'][0]
 
 
+def test_operations_host_and_worker_keep_their_original_startup(compose):
+    services = compose['services']
+    for name in ('agent-host', 'runtime-worker'):
+        for field in ('entrypoint', 'command'):
+            assert 'loopback_relay' not in ' '.join(services[name].get(field, [])), (name, field)
+
+
 def test_agent_host_has_its_own_namespace_and_only_two_relayed_links(compose):
     """NX-037 D4: the Agent Host is not in the application namespace; the agent link is internal; exactly two relay rules per side."""
     services = compose['services']
@@ -373,6 +380,12 @@ def test_synthetic_lane_has_only_its_two_peers_and_its_own_secrets(compose):
         listen, target = zip(*rules)
         listeners[name], destinations[name] = set(listen), set(target)
     worker, host = services['runtime-worker-synthetic'], services['agent-host-synthetic']
+    assert worker['volumes'] == ['/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts']
+    assert host['volumes'] == ['/srv/nexloop/data/runtime-synthetic:/private/runtime']
+    keeper = services['retention-keeper']
+    assert '/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts-synthetic' in keeper['volumes']
+    roots = PARSERS['retention-keeper'](keeper['command']).additional_artifact_root
+    assert list(map(str, roots)) == ['/var/lib/nexloop/artifacts-synthetic']
     worker_guard = (worker['networks']['synth_lane']['ipv4_address'], 8200)
     host_control = (host['networks']['synth_lane']['ipv4_address'], 8100)
     assert listeners['runtime-worker-synthetic'] == {('127.0.0.1', 8100), worker_guard}

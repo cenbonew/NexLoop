@@ -236,3 +236,42 @@ def test_invalid_identity_and_header_metadata_rejected(store,fields):
     parameters=dict(tenant_id='t1',world='real',payload=b'hello',media_type='text/plain')
     parameters.update(fields)
     with pytest.raises(ValueError):store.put(**parameters)
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_retention_confirms_erasure_only_after_the_synthetic_store_is_checked(store, tmp_path, corrupt):
+    from unittest.mock import Mock
+    from nexloop_eios.retention import RetentionKeeper
+
+    with LocalBlobStore(tmp_path / 'artifacts-synthetic') as synthetic:
+        ref = synthetic.put(tenant_id='tenant', world='real', payload=b'artifact', media_type='text/plain')
+        session = SimpleNamespace(authentication=SimpleNamespace(tenant_id=ref.tenant_id), world=ref.world, run_context=None)
+        keeper = RetentionKeeper(None, session, None, artifact_store=store, additional_artifact_stores=[synthetic])
+        keeper.port = Mock()
+        keeper.port.due.return_value = {'due': []}
+        keeper.port.approvals_expire.return_value = {'expired': 0}
+        keeper.port.member_login_clear.return_value = {'subjects': 0, 'events': 0}
+        keeper.port.entry_tickets_clear.return_value = {'tickets': 0, 'events': 0}
+        keeper.port.questions_expire.return_value = {'expired': 0}
+        keeper.erasure = Mock()
+        keeper.erasure.requests.return_value = []
+        keeper.erasure.artifact_candidates.return_value = [ref.artifact_id]
+        keeper.erasure.artifact_claim.return_value = {
+            'sha256': '0' * 64 if corrupt else ref.sha256, 'size_bytes': ref.size_bytes,
+            'media_type': ref.media_type, 'fence': 1,
+        }
+
+        def confirm(artifact_id, worker, fence):
+            assert artifact_id == ref.artifact_id and fence == 1
+            with pytest.raises(FileNotFoundError):
+                synthetic.read(ref)
+
+        keeper.erasure.artifact_deleted.side_effect = confirm
+        summary = keeper.run_once()
+        if corrupt:
+            keeper.erasure.artifact_deleted.assert_not_called()
+            assert synthetic.read(ref) == b'artifact'
+            assert summary['artifacts_deleted'] == 0 and summary['artifacts_failed'] == 1
+        else:
+            keeper.erasure.artifact_deleted.assert_called_once()
+            assert summary['artifacts_deleted'] == 1 and summary['artifacts_failed'] == 0

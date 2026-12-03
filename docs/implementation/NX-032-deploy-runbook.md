@@ -37,7 +37,7 @@
   ssh "$SSH_ALIAS_DATA" sudo install -d -m 0750 "$NEXLOOP_ROOT" "$NEXLOOP_ROOT/config" "$NEXLOOP_ROOT/data"
   ssh "$SSH_ALIAS_DATA" sudo install -d -m 0700 "$NEXLOOP_ROOT/secrets" "$NEXLOOP_ROOT/secrets/postgres" "$NEXLOOP_ROOT/secrets/valkey"
   ```
-  - APP_HOST：同样建立 `config`、`data/artifacts`、`data/runtime` 和 `secrets/<service>`。每个服务一个目录，属主为该服务的 UID（`sudo chown <uid>:<uid>`）。
+  - APP_HOST：同样建立 `config`、`data/artifacts`、`data/runtime`、`data/artifacts-synthetic`、`data/runtime-synthetic` 和 `secrets/<service>`。每个服务一个目录，属主为该服务的 UID（`sudo chown <uid>:<uid>`）。
   - 服务用户（如 `$AGENT_HOST_UID`、`$CI_UID`）使用 `sudo useradd --system --uid <uid> --no-create-home --shell /usr/sbin/nologin <name>`。
 - **预期**：命令无输出，退出码 0。
 - **撤销**：`sudo rm -r "$NEXLOOP_ROOT"`。此时目录是空的，删除前先 `ls -A` 确认里面只有本步建立的目录。删除用户用 `sudo userdel <name>`。

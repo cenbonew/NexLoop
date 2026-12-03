@@ -231,7 +231,7 @@ def venv(tmp_path):
 
 def setup(tmp_path, repo2=True, **over):
     root = tmp_path / 'root'
-    for d in ('srv/nexloop/data/artifacts', 'srv/nexloop/data/runtime', 'srv/nexloop/secrets/api', 'srv/nexloop/release', 'etc/ssh'):
+    for d in ('srv/nexloop/data/artifacts', 'srv/nexloop/data/artifacts-synthetic', 'srv/nexloop/data/runtime', 'srv/nexloop/data/runtime-synthetic', 'srv/nexloop/secrets/api', 'srv/nexloop/release', 'etc/ssh'):
         (root / d).mkdir(parents=True)
     private(root / 'srv/nexloop/secrets/api/database.dsn', None, 'another service secret\n')
     private(root / 'etc/ssh/ssh_host_ed25519_key', None, 'host key\n')
@@ -317,7 +317,7 @@ def test_installs_reruns_and_never_shows_a_secret(tmp_path):
     for p in ('User=nexloop-file-backup', 'AmbientCapabilities=CAP_DAC_READ_SEARCH', 'SystemCallFilter=~open_by_handle_at name_to_handle_at',
               'SystemCallErrorNumber=EPERM', 'SystemCallArchitectures=native', 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH',
               'TemporaryFileSystem=/srv/nexloop:ro', 'EnvironmentFile=/etc/nexloop/file-backup.env', 'ReadWritePaths=/var/lib/nexloop-file-backup/staging /var/lib/nexloop-file-backup/cache',
-              'BindReadOnlyPaths=/srv/nexloop/data/artifacts /srv/nexloop/data/runtime /srv/nexloop/secrets/backup'):
+              'BindReadOnlyPaths=/srv/nexloop/data/artifacts /srv/nexloop/data/artifacts-synthetic /srv/nexloop/data/runtime /srv/nexloop/data/runtime-synthetic /srv/nexloop/secrets/backup'):
         assert p in props, p
     hidden = [dry[i + 1] for i, a in enumerate(dry) if a == '--hidden']
     assert {'/etc/nexloop', '/srv/nexloop/secrets/api', '/srv/nexloop/release', '/etc/ssh/ssh_host_ed25519_key'} <= set(hidden)

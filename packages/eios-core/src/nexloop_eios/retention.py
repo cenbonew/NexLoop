@@ -121,12 +121,13 @@ class RetentionKeeper:
     """One tick: due expiry classes (bounded passes), confirmed erasures (bounded steps), then Run files and Artifacts, then approvals past due_by (NX-056 A3).
 
     ``host`` purges one Run directory (HostPurger; None: Run files stay queued); ``artifact_store`` is the service's
-    LocalBlobStore (None: Artifacts stay queued). Nothing is reported as deleted that was not deleted."""
+    LocalBlobStore (None: Artifacts stay queued). A deletion is recorded after every configured store has been checked."""
 
-    def __init__(self,pool,session,signer,*,host=None,artifact_store=None,max_steps=50):
+    def __init__(self,pool,session,signer,*,host=None,artifact_store=None,additional_artifact_stores=(),max_steps=50):
         self.pool,self.session,self.signer=pool,session,signer
         self.port=RetentionPort(pool,session,signer);self.erasure=ErasurePort(pool,session,signer)
-        self.host,self.artifact_store,self.max_steps=host,artifact_store,max_steps
+        self.host,self.max_steps=host,max_steps
+        self.artifact_stores=(() if artifact_store is None else (artifact_store,)) + tuple(additional_artifact_stores)
 
     def run_once(self):
         due=self.port.due();ref='sweep:'+str(uuid.uuid4())
@@ -151,14 +152,15 @@ class RetentionKeeper:
                 outcome=self.host(run_id)
                 self.erasure.run_purged(run_id,outcome)
                 summary['runs_failed' if outcome=='failed' else 'runs_purged']+=1
-        if self.artifact_store is not None:
+        if self.artifact_stores:
             from nexloop_eios.local_artifacts import BlobReference
             for artifact_id in self.erasure.artifact_candidates():
                 worker=secrets.token_hex(16)
                 try:
                     claim=self.erasure.artifact_claim(artifact_id,worker)
                     ref=BlobReference(self.session.authentication.tenant_id,self.session.world,artifact_id,claim['sha256'],claim['size_bytes'],claim['media_type'])
-                    self.artifact_store.remove(ref)
+                    for store in self.artifact_stores:
+                        store.remove(ref)
                 except Exception:
                     # The file may still exist: no tombstone; the lease expires and the next tick retries.
                     summary['artifacts_failed']+=1

@@ -461,10 +461,11 @@ services:
     entrypoint: [nexloop-retention-keeper]
     command: [--database-url-file, /run/secrets/retention_keeper_dsn, --service-credential-file, /run/secrets/retention_keeper_credential,
               --signing-key-file, /run/secrets/signing_key, --signing-key-id, "${SIGNING_KEY_ID:?signing key id}", --artifact-root,
-              /var/lib/nexloop/artifacts, --world, real, --host-port, "${HOST_INTERNAL_PORT:?Host port}", --host-key-file, /run/secrets/retention_keeper_host_key,
+              /var/lib/nexloop/artifacts, --additional-artifact-root, /var/lib/nexloop/artifacts-synthetic, --world, real, --host-port, "${HOST_INTERNAL_PORT:?Host port}", --host-key-file, /run/secrets/retention_keeper_host_key,
               --host-ca-file, /run/secrets/host_ca]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
+      - ${NEXLOOP_ROOT:?root}/data/artifacts-synthetic:/var/lib/nexloop/artifacts-synthetic
     secrets: [retention_keeper_dsn, retention_keeper_pg_client_cert, retention_keeper_pg_client_key, retention_keeper_credential, signing_key, pg_ca, retention_keeper_host_key, host_ca]
     labels:
       nexloop.budget-service: retention-keeper
@@ -548,7 +549,7 @@ services:
       NEXLOOP_LANE_QUEUE_ENFORCE: "${NEXLOOP_LANE_QUEUE_ENFORCE:-check}"
       NEX_EIOS_DB_POOL_MAX: "2"
     volumes:
-      - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
+      - ${NEXLOOP_ROOT:?root}/data/artifacts-synthetic:/var/lib/nexloop/artifacts
     secrets: [synth_runtime_worker_dsn, synth_runtime_worker_pg_client_cert, synth_runtime_worker_pg_client_key, synth_runtime_worker_credential, synth_signing_key, synth_pg_ca, synth_guard_transport_key, synth_guard_cert, synth_guard_key, synth_host_control_key, synth_host_ca]
     labels:
       nexloop.budget-service: runtime-worker-synthetic
