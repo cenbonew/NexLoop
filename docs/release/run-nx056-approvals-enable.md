@@ -463,6 +463,14 @@ S7、R2 需要单步处理时也使用同一份配置。按需替换下面的审
 .venv/bin/python scripts/stage/approval_drill.py --config ~/.nexloop/nx056-day2.json --account-label approver3 cancel --approval-id '<审批 ID>' --reason '<撤回原因>'
 ```
 
+**阶段 A 中断后的 R1 回收（L6 2026-12-03 条件）。** 阶段 A 不能续跑。中断发生在 8.3 之后、8.4 之前时（包括停顿中按 Ctrl-C），开关仍是打开的，必须先用单步命令把它关掉。关闭属于收紧，不需要审批，预期状态为 `closed`：
+
+```bash
+.venv/bin/python scripts/stage/approval_drill.py --config ~/.nexloop/nx056-day2.json --account-label approver3 request --operation set_real_dispatch --body-json '{"scope_kind":"action_type","action_type":"eios:action:nexloop.service.request:1","enabled":false,"data_mode":null,"reason":"演练一：关闭"}'
+```
+
+关闭之后，由调度用 §8b 的开关查询读回确认已关。之后的 8.5、8.6 由负责人二选一：改用单步命令（`request` / `cancel` / `decide`）按 §8b.2 表逐步执行，每步结果交调度核对；或者把第 2 天顺延到 D2 整体重做。
+
 ### 8b.1 前提（任何一条不满足就不开始）
 
 | # | 前提 | 只读核对（`ro` 见 §0.3） | 预期 |
