@@ -146,3 +146,20 @@ def test_the_stage_manifest_version_never_goes_down_within_one_manifest_version(
     for previous, version in ((v(n * 1000 + 9, 1), v((n + 1) * 1000 + 1, 0)), (v(n * 1000 + 1, 1), v(n * 1000 + 1, 2)),
                               (n * 1000 + 1, v(n * 1000 + 2, 0)), (n, v(n, 0)), (0, v(n * 1000 + 1, 0))):
         W.assert_stage_not_lowered(previous, version)
+
+
+def test_governed_retirement_excludes_the_grant_but_keeps_the_immutable_lineage():
+    rows = chain((2, {'active': False}), (3, {}))
+    rows[1]['retired'] = True
+    effective = W.with_follow(ROLES, rows)
+    assert GOAL2 not in effective['roles']['owner'] and GOAL3 in effective['roles']['owner']
+    rows[0].update(active=False, retired=True)
+    effective = W.with_follow(ROLES, rows)
+    assert GOAL1 not in effective['roles']['owner'] and GOAL3 in effective['roles']['owner']
+
+
+def test_lifecycle_actions_are_granted_to_the_owner_only_and_never_followed():
+    for verb in ('retire', 'reactivate'):
+        rid = f'eios:action:nexloop.action_definition.{verb}:1'
+        assert [role for role, grants in ROLES['roles'].items() if rid in grants] == ['owner']
+        assert rid not in W.WORKBENCH_FOLLOWABLE

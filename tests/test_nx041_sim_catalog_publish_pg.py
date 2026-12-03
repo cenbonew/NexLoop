@@ -157,19 +157,29 @@ WRITE = r'(insert\s+into|update|delete\s+from)\s+control\.nexloop_action_definit
 def test_a_simulation_definition_has_two_write_paths_only(db):
     """L6 sim-catalog-publish review 1.3: a simulation world's definitions do not advance the authority revision, which is safe only while
     they are written by the catalog publication (insert) and leave with the world (S2 whole deletion, after its credentials are revoked).
-    Every other function writing the table writes world 'real' only; the one deactivation path is D23 option B's one-for-one version
-    replacement (migration action_version_replace), world 'real' only too. A new writer turns this red: it must then get a per-world
-    revision (review §5) before it may touch a simulation world."""
+    Every other writer is limited to real-world definitions, including D23 option B's one-for-one replacement.
+    NX-066: lifecycle status only
+    The real-world owner Action is checked separately from the catalog writers."""
+    import re
+
     admin = db
     writers = dict(admin.execute(r"""select p.oid::regprocedure::text, p.prosrc from pg_proc p join pg_namespace n on n.oid=p.pronamespace
         where n.nspname not in ('pg_catalog','information_schema') and p.prosrc ~* %s""", (WRITE,)).fetchall())
+    lifecycle = 'control.nexloop_governed_set_action_definition_status(text,text,text,text,text,jsonb)'
+    lifecycle_source = writers.pop(lifecycle)
+    statement_pattern = WRITE.replace(r'\M', r'\b') + r'[^;]*'
+    assert [m.group(0) for m in re.finditer(statement_pattern, lifecycle_source, re.I)] == [
+        "update control.nexloop_action_definitions set active=activate where tenant_id=p_tenant and world='real' and resource_id=resource"
+    ]
+    for role in ('nexloop_configurator', 'nexloop_api', 'nexloop_domain_worker', 'nexloop_action_worker', 'nexloop_scheduler', 'nexloop_runtime'):
+        assert admin.execute("select has_function_privilege(%s::text,%s::text,'execute')", (role, lifecycle)).fetchone() == (False,)
+
     assert sorted(writers) == ['authz.nexloop_review_decide_v0082(text,text,text,text,text)', 'authz.nexloop_schema_proposal_publish(text,text,text,text,text)',
                                'control.nexloop_action_version_replace()', 'control.nexloop_configure_manifest(text,text,text,text,bytea,jsonb)',
                                'control.nexloop_governed_publish_sim_catalog(text,text,text,text,text,jsonb)']
-    import re
     for name, source in writers.items():
-        statements = [m.group(0) for m in re.finditer(WRITE.replace(r'\M', r'\b') + r'[^;]*', source, re.I)]
-        if name == 'control.nexloop_action_version_replace()':  # the one deactivation: active only, world real only
+        statements = [m.group(0) for m in re.finditer(statement_pattern, source, re.I)]
+        if name == 'control.nexloop_action_version_replace()':  # catalog replacement changes active in real only
             assert statements and all(s.lower().startswith('update') and "set active=false" in s and "world='real'" in s for s in statements), statements
             continue
         assert statements and not any(s.lower().startswith('update') for s in statements), name  # no deactivation of any definition
@@ -188,6 +198,10 @@ def test_the_database_refuses_any_update_delete_or_truncate_of_a_simulation_defi
     admin = db
     world = new_world(admin)
     publish(admin, world)
+    with pytest.raises(psycopg.errors.InvalidParameterValue, match='owner_world_only'), admin.transaction():
+        admin.execute("""select control.nexloop_governed_set_action_definition_status(%s,%s,%s,%s,%s,%s)""",
+                      (TENANT_A, world, 'synthetic-owner', 'synthetic-subject', 'synthetic-retirement',
+                       Jsonb({'operation': 'retire_action_definition', 'request_id': 'synthetic-retirement', 'resource_id': SERVICE})))
     dynamic = ("do $$begin execute format('update %s set active=false where world=" + "''" + world + "''"
                + "', 'control.nexloop_action_definitions');end$$")
     for sql, args in (("update control.nexloop_action_definitions set active=false where world=%s", (world,)),

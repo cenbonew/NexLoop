@@ -123,3 +123,42 @@
   - 成员擦除：改写该成员写的备注。
   - 对象删除（例如保留期到期）：备注随对象一起删除。
 - **无法擦除的情况**：正文里写了某人的姓名或电话，而备注所在的对象没有关联到该消费者、正文也没有写出消费者 ID 时，消费者擦除识别不出这条备注，只有等对象删除才会消失。这是已知限制。
+
+## 5. 负责人在 Mac 上执行机器接入 Action
+
+把下面四个 JSON 分别保存为本人所有的 0600 文件。准备私有的用户名文件和 stage CA 文件。每次运行选择一个配置，用钥匙串把密码通过标准输入交给 CLI。
+
+```bash
+security find-generic-password -s '<KEYCHAIN_SERVICE>' -a '<KEYCHAIN_ACCOUNT>' -w |
+  python3 scripts/deploy/machine_access_owner.py --password-stdin \
+    --origin https://stage.example.test --ca-file '<STAGE_CA_FILE>' \
+    --username-file '<OWNER_USERNAME_FILE>' --config '<CONFIG_FILE>'
+```
+
+1. 授权读取 Commitment。
+
+   ```json
+   {"operation":"grant_machine_capability","body":{"client_id":"example-client","capability":"object.get","object_types":["Commitment"]}}
+   ```
+
+2. 签发有效期为 7 天的 test world 密钥。运行时加 `--key-out '<NEW_KEY_FILE>'`，路径须尚未存在。CLI 将明文写入该 0600 文件，标准输出只包含密钥元数据和 HTTP 状态。
+
+   ```json
+   {"operation":"issue_machine_key","reason":"试用窗口 A","body":{"client_id":"example-client","world":"test","scope":["object.get"],"expires_in_days":7}}
+   ```
+
+3. 收回能力授权。
+
+   ```json
+   {"operation":"revoke_machine_grant","body":{"client_id":"example-client","capability":"object.get","reason":"试用结束"}}
+   ```
+
+4. 吊销密钥。用签发回执中的 `key_id` 替换示例 UUID。
+
+   ```json
+   {"operation":"revoke_machine_key","body":{"key_id":"00000000-0000-4000-8000-000000000001","reason":"试用结束"}}
+   ```
+
+已有机器主体可直接执行上述步骤。确需登记或重新启用时，分别使用 `register_machine_client`（`client_id`、`display_name`、`purpose`）或 `activate_machine_client`（`client_id`、`reason`），并显式加 `--allow-register`。
+
+可选的顶层 `reason` 只参与生成幂等键。相同配置重跑时复用原意图，Action 请求体仍使用 `body` 中的字段。遇到 `unknown` 或签发重放冲突时，停止重试并先对账。签发成功但明文写入失败时，CLI 返回 `issued_secret_lost` 和 `key_id`，并以非零状态退出。遇到 `issued_secret_lost` 或带有 `key_id` 的 `issuance_unverified`，先用回执里的 `key_id` 吊销该密钥，再用不同的顶层 `reason` 发起新的签发意图。若 `issuance_unverified` 的 `key_id` 为 `null`，停止重试并先对账。

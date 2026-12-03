@@ -14,6 +14,12 @@ def test_application_roles_have_no_business_table_writes(admin,pg):
             assert flags==(False,False,False,False)
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 app.execute("insert into ontology.objects(tenant_id,type_name,object_id,schema_version,properties,created_at,updated_at) values ('synthetic','Consumer','unauthorized',1,'{}',now(),now())")
+            for statement in (
+                'update control.nexloop_action_definition_revisions set reason=reason',
+                'delete from control.nexloop_action_definition_revisions',
+            ):
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    app.execute(statement)
             if role!='nexloop_runtime':assert verify(app)['revision']==json.loads((Path(__file__).resolve().parents[1]/'versions.lock.json').read_text())['packages']['nexloop-eios-core']['bootstrap_revision']
             else:
                 with pytest.raises(psycopg.errors.InsufficientPrivilege): verify(app)

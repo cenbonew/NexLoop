@@ -21,6 +21,8 @@ OBJECT_BASIS = ('object and property read grants (eios:object / eios:property), 
 # read, so the ceiling has nothing to apply to; test_publication_holder_inspection_reads_service_grants_only pins that.
 HOLDER_INSPECTION = ('reads service holders\' grant facts (subject_kind service) as publication data, authorizes no subject; reachable '
                      'only inside another function (no direct EXECUTE)')
+RETIREMENT_INSPECTION = ('inspects grant holders as retirement precondition evidence, authorizes no subject; '
+                         'owner-only EXECUTE')
 CONFIGURATION = 'writes or checks the configured grants (trusted configuration), decides no request'
 REGISTRY = {
     'authz.nexloop_browser_authority_fact_snapshot_before_role_ceiling(text,text,text,text[])': WRAPPED,
@@ -57,10 +59,13 @@ REGISTRY = {
     'authz.nexloop_property_access_basis_before_role_source_v0211(text,text,text,text)': OBJECT_BASIS,
     'authz.nexloop_schema_publish_gate(text,text,jsonb)': HOLDER_INSPECTION + ' (F3 gates wrapper and readiness precheck)',
     'runtime.nexloop_schema_publish_smoke_checks(text,text,text,boolean)': HOLDER_INSPECTION + ' (smoke rounds of the alert maintenance)',
+    'control.nexloop_retirement_effect_covered(text,text,text,integer)': RETIREMENT_INSPECTION + ' (checks whether effect fallback survives retirement)',
+    'control.nexloop_action_retire_judgment(text,text,timestamp with time zone)': RETIREMENT_INSPECTION + ' (checks holders have followed to the successor)',
     'authz.nexloop_workbench_grant_guard()': CONFIGURATION,
     'control.nexloop_configure_workbench(text,jsonb,jsonb)': CONFIGURATION,
     'control.nexloop_workbench_fact_instance(jsonb,text,text)': CONFIGURATION,
     'control.nexloop_workbench_granted(jsonb,text[])': CONFIGURATION,
+    'control.nexloop_revoke_retired_workbench_grants(text)': CONFIGURATION + ' (configurator removes retired Action grants after role apply)',
 }
 READS_GRANTS = r"""(fact_kind\s*=\s*'grants'|when 'grants'|p_kind\s*=\s*'grants'|->'grants'|nexloop_workbench_granted\()"""
 
@@ -98,6 +103,21 @@ def test_a_machine_command_passes_the_ceiling_check_untouched(admin):
                              (tenant, principal, 'eios:action:nexloop.object.add_note:1')).fetchone()[0] is True
     entry = admin.execute("select prosrc from pg_proc where oid='authz.nexloop_goal_governed_action(text,text,text,text,text)'::regprocedure").fetchone()[0]
     assert "a->>'principal_id'" in entry and 'authz.nexloop_goal_governed_action_before_role_ceiling(' in entry
+
+
+def test_retirement_inspection_is_internal_and_workbench_revoke_is_configurator_only(admin):
+    inspections = {name for name, why in REGISTRY.items() if why.startswith(RETIREMENT_INSPECTION)}
+    revoke = 'control.nexloop_revoke_retired_workbench_grants(text)'
+    for name in sorted(inspections | {revoke}):
+        owner, grantees = admin.execute("""select p.proowner::regrole::text,
+            array(select a.grantee::regrole::text
+              from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+              where a.privilege_type='EXECUTE' and a.grantee<>p.proowner)
+            from pg_proc p where p.oid=%s::regprocedure""", (name,)).fetchone()
+        assert owner == 'nexloop_owner', name
+        assert grantees == (['nexloop_configurator'] if name == revoke else []), (name, grantees)
+    source = admin.execute('select prosrc from pg_proc where oid=%s::regprocedure', (revoke,)).fetchone()[0]
+    assert "if session_user<>'nexloop_configurator'" in source
 
 
 def test_publication_holder_inspection_reads_service_grants_only(admin):

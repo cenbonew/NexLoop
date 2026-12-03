@@ -66,6 +66,8 @@ NX053_REVOKE={'nexloop.contact_key.revoke':'contact_key.revoke','nexloop.effect.
     'nexloop.machine_client.register':'machine_client.register',
     'nexloop.machine_client.deactivate':'machine_client.deactivate',
     'nexloop.machine_client.activate':'machine_client.activate',
+    'nexloop.action_definition.retire':'action_definition.retire',
+    'nexloop.action_definition.reactivate':'action_definition.reactivate',
     'nexloop.machine_key.issue':'machine_key.issue',
     'nexloop.machine_key.rotate':'machine_key.rotate',
     'nexloop.machine_key.revoke':'machine_key.revoke',
