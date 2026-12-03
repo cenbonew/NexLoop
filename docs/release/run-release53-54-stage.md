@@ -39,6 +39,8 @@ python3 scripts/deploy/stage_secrets.py check --out "$STAGE_SECRET_TREE"
 
 命令生成两个合成服务的 17 个挂载文件和 `management/synthetic-signing.key.hex`，并更新凭据索引和清单。数据库口令取自同角色已有 DSN，`role-passwords.sql` 无需重跑。任一目标已存在即拒绝，发布中途报错会回滚。通过 `check` 后，按清单的 UID 和 `0600` 权限安装新增挂载文件，再按 ADR-048 发布步骤注册凭据和签名密钥。
 
+G1 的 keeper 和合成 worker 使用相同的容器 UID，Compose 将合成 worker 已安装的 `host-control.key` 和 `host-ca.crt` 逐文件挂给 keeper。`generate` 和 `add-synthetic-lane` 继续按同一份清单生成文件，`SHARED_VALUES` 的客户端/Host 配对保持原样。已安装合成车道时，发布 G1 直接复用这两个文件。目录准备及一次性残留核验见 [NX-029 实现记录](../implementation/NX-029-implementation.md#65-adr-048-g1-合成-run-文件与-c4-残留核验)。
+
 ## 0. 记号
 
 - `$NEXLOOP_ROOT`：APP_HOST 上的部署根目录；`$RUN`：DATA_HOST 上的运行目录（同 run-nx054-s8-backfill）；`<树>`：管理机上的秘密树（`stage_secrets.py generate` 的输出目录）；`<检出>`：管理机上 ad8f42dc 的检出。

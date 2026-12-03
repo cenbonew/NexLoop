@@ -20,32 +20,36 @@ def dirs():
 
 
 def prepared(**over):
-    value = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': 0o700} for d in dirs()}
+    value = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': d.get('mode', 0o700), 'gid': d.get('gid', d['uid'])} for d in dirs()}
     value.update(over)
     return lambda path: value.get(path)
 
 
 def test_every_bind_data_directory_is_listed_with_its_account():
     by = {d['path'].rsplit('/data/', 1)[1]: d for d in dirs()}
-    assert set(by) == {'runtime', 'runtime-synthetic', 'artifacts', 'artifacts-synthetic', 'webchat-delivery', 'relay-vault', 'relay-vault-2', 'incentive-ledger', 'outreach-outbox'}
+    assert set(by) == {'runtime', 'runtime-synthetic', 'synthetic-purge-socket', 'artifacts', 'artifacts-synthetic', 'webchat-delivery', 'relay-vault', 'relay-vault-2', 'incentive-ledger', 'outreach-outbox'}
     assert by['runtime']['uid'] == 10020 and by['runtime']['services'] == ['agent-host']
     assert by['runtime-synthetic']['uid'] == 10020 and by['runtime-synthetic']['services'] == ['agent-host-synthetic']
     assert by['artifacts-synthetic']['uid'] == 10001
     assert by['artifacts-synthetic']['services'] == ['retention-keeper', 'runtime-worker-synthetic']
     assert 'runtime-worker-synthetic' not in by['artifacts']['services']
     assert by['incentive-ledger'] == {'path': '/srv/nexloop/data/incentive-ledger', 'uid': 10001, 'services': ['incentive-issuer']}
-    assert all(d['uid'] == 10001 for k, d in by.items() if k not in ('runtime', 'runtime-synthetic')) and len(by['artifacts']['services']) > 10
+    assert all(d['uid'] == 10001 for k, d in by.items() if k not in ('runtime', 'runtime-synthetic', 'synthetic-purge-socket')) and len(by['artifacts']['services']) > 10
 
 
 def test_plan_prints_one_install_line_per_directory():
     lines = D.plan(dirs())
     assert 'install -d -o 10001 -g 10001 -m 0700 /srv/nexloop/data/incentive-ledger' in lines
     assert 'install -d -o 10001 -g 10001 -m 0700 /srv/nexloop/data/outreach-outbox' in lines
-    assert 'install -d -o 10020 -g 10020 -m 0700 /srv/nexloop/data/runtime' in lines and len(lines) == len(set(lines)) == 9
+    assert 'install -d -o 10020 -g 10020 -m 0700 /srv/nexloop/data/runtime' in lines and len(lines) == len(set(lines)) == 10
+    assert 'install -d -o 10020 -g 10001 -m 0710 /srv/nexloop/data/synthetic-purge-socket' in lines
 
 
 def test_prepared_directories_pass():
-    assert D.check(dirs(), prepared()) == {'pass': True, 'checked': 9, 'failing': []}
+    assert D.check(dirs(), prepared()) == {'pass': True, 'checked': 10, 'failing': []}
+    socket = '/srv/nexloop/data/synthetic-purge-socket'
+    wrong = {socket: {'kind': 'directory', 'uid': 10020, 'gid': 10001, 'mode': 0o755}}
+    assert D.check(dirs(), prepared(**wrong))['failing'][0]['reason'] == 'wrong_socket_directory_permissions'
 
 
 LEDGER = '/srv/nexloop/data/incentive-ledger'

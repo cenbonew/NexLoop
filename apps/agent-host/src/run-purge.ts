@@ -1,5 +1,5 @@
 /** NX-029 D8: removal of one settled Run's private runtime directory (Pi SQLite and its WAL files).
- *  Reached only through the Host's loopback internal API with the internal key; the retention keeper calls it for Runs
+ *  Reached through the Host's authenticated internal purge API; the retention keeper calls it for Runs
  *  the database already holds terminal and in its purge queue. The directory must be a real directory under the runtime
  *  root (never a symlink); a missing directory is reported as absent, never as purged. */
 import {constants,closeSync,fsyncSync,lstatSync,openSync,readdirSync,rmSync} from 'node:fs';

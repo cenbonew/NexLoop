@@ -19,7 +19,7 @@ ENV = f'APP_HOST_NAME={HOST}\nGATEWAY_HTTPS_PORT=8443\nGATEWAY_REDIRECT_PORT=808
 def _cli(tmp_path, extra_capture=None):
     env = tmp_path / 'stage.env'; env.write_text(ENV)
     dirs = P.data_dirs.bind_dirs(P.COMPOSE, {'NEXLOOP_ROOT': '/srv/nexloop', 'AGENT_HOST_UID': '10020'})
-    prepared = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': 0o700} for d in dirs}
+    prepared = {d['path']: {'kind': 'directory', 'uid': d['uid'], 'mode': d.get('mode', 0o700), 'gid': d.get('gid', d['uid'])} for d in dirs}
     cap = tmp_path / 'capture.json'; cap.write_text(json.dumps({**capture(), 'stat': prepared, **(extra_capture or {})}))
     dsn = tmp_path / 'ro.dsn'; dsn.write_text('postgresql://ro@db.invalid/nexloop?sslmode=verify-full\n'); dsn.chmod(0o600)
     return ['--stage-env', str(env), '--capture', str(cap), '--route', '/api/v1/workbench/data-health'], dsn

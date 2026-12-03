@@ -462,11 +462,19 @@ services:
     command: [--database-url-file, /run/secrets/retention_keeper_dsn, --service-credential-file, /run/secrets/retention_keeper_credential,
               --signing-key-file, /run/secrets/signing_key, --signing-key-id, "${SIGNING_KEY_ID:?signing key id}", --artifact-root,
               /var/lib/nexloop/artifacts, --additional-artifact-root, /var/lib/nexloop/artifacts-synthetic, --world, real, --host-port, "${HOST_INTERNAL_PORT:?Host port}", --host-key-file, /run/secrets/retention_keeper_host_key,
-              --host-ca-file, /run/secrets/host_ca]
+              --host-ca-file, /run/secrets/host_ca, --synthetic-host-socket, /synthetic-purge/purge.sock,
+              --synthetic-host-key-file, /run/secrets/synth_host_control_key, --synthetic-host-ca-file, /run/secrets/synth_host_ca]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
       - ${NEXLOOP_ROOT:?root}/data/artifacts-synthetic:/var/lib/nexloop/artifacts-synthetic
-    secrets: [retention_keeper_dsn, retention_keeper_pg_client_cert, retention_keeper_pg_client_key, retention_keeper_credential, signing_key, pg_ca, retention_keeper_host_key, host_ca]
+      - type: bind
+        source: ${NEXLOOP_ROOT:?root}/data/synthetic-purge-socket
+        target: /synthetic-purge
+        read_only: true
+        bind: {create_host_path: false}
+    # The synthetic worker and keeper have the same image UID. Share the existing
+    # client-side Host control key and CA as individual files.
+    secrets: [retention_keeper_dsn, retention_keeper_pg_client_cert, retention_keeper_pg_client_key, retention_keeper_credential, signing_key, pg_ca, retention_keeper_host_key, host_ca, synth_host_control_key, synth_host_ca]
     labels:
       nexloop.budget-service: retention-keeper
   alert-evaluator:
@@ -587,9 +595,13 @@ services:
     user: "${AGENT_HOST_UID:?Agent Host UID}:${AGENT_HOST_UID:?Agent Host UID}"
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/runtime-synthetic:/private/runtime
+      - type: bind
+        source: ${NEXLOOP_ROOT:?root}/data/synthetic-purge-socket
+        target: /synthetic-purge
+        bind: {create_host_path: false}
     command: [--node, /usr/local/bin/node, --runtime-root, /private/runtime, --internal-key-file, /run/secrets/synth_host_transport_key,
               --port, "${HOST_INTERNAL_PORT:?Host port}", --tls-certificate-file, /run/secrets/synth_host_cert, --tls-key-file, /run/secrets/synth_host_key,
-              --runtime-config-file, /run/secrets/synth_host_runtime_config]
+              --runtime-config-file, /run/secrets/synth_host_runtime_config, --purge-socket, /synthetic-purge/purge.sock]
     secrets: [synth_host_cert, synth_host_key, synth_host_transport_key, synth_guard_ca, synth_host_guard_key, synth_host_runtime_config]
     labels:
       nexloop.budget-service: none

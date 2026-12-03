@@ -59,12 +59,13 @@ def guard_server(worker,tmp_path,key,spawn=None,workers=None):
     finally:server.shutdown();server.server_close();thread.join(5);assert not thread.is_alive()
 
 @contextmanager
-def host(runtime,key,configuration):
+def host(runtime,key,configuration,*,purge_socket=None):
     port=free_port();node=shutil.which('node');assert node
     child=subprocess.Popen([sys.executable,str(ROOT/'scripts/agent_host.py'),'--node',node,
         '--runtime-root',str(runtime),'--internal-key-file',str(key),'--port',str(port),
         '--tls-certificate-file',str(key.parent/'host-cert.pem'),'--tls-key-file',str(key.parent/'host-key.pem'),
-        '--runtime-config-file',str(configuration)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+        '--runtime-config-file',str(configuration),
+        *(['--purge-socket',str(purge_socket)] if purge_socket is not None else [])],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
         env={k:v for k,v in os.environ.items() if not k.startswith(('MODEL_','DATABASE_'))})
     with httpx.Client(base_url=f'https://127.0.0.1:{port}',verify=trusted_tls(key),trust_env=False,timeout=5) as client:
         try:

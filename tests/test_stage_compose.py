@@ -85,7 +85,9 @@ def test_every_service_is_hardened_and_holds_only_its_own_secrets(compose):
     shared = {s for s, o in owners.items() if len(o) > 1}
     # The two API processes share their files, and so do the two relays (dispatcher 2026-10-13: same configuration, own vaults).
     # The extraction model file is also the world-glossary translator's (the owner shares the key, 2026-10-29); it stays in its directory.
-    assert shared <= SHARED | {'pg_ca', 'claim_extraction_worker_model'} | {s for s in owners if s.startswith('api_') and owners[s] == {'api-1', 'api-2'}} \
+    purge_secrets = {'synth_host_control_key', 'synth_host_ca'}
+    assert all(owners[s] == {'retention-keeper', 'runtime-worker-synthetic'} for s in purge_secrets)
+    assert shared <= SHARED | purge_secrets | {'pg_ca', 'claim_extraction_worker_model'} | {s for s in owners if s.startswith('api_') and owners[s] == {'api-1', 'api-2'}} \
         | {s for s in owners if s.startswith('message_relay_') and owners[s] == {'message-relay', 'message-relay-2'}}, shared
     assert set(services['agent-host']['secrets']) == {'host_cert', 'host_key', 'host_transport_key', 'guard_ca', 'host_guard_key', 'host_runtime_config', 'host_model_configuration', 'host_model_tariff', 'host_model_key'}
     # Model credentials only where a model is called; channel provider configuration only in the action worker.
@@ -116,7 +118,8 @@ def test_every_service_is_hardened_and_holds_only_its_own_secrets(compose):
 
 
 PARSERS = {name: (lambda svc: lambda argv: background_services._parser(svc).parse_args(argv))(name) for name in background_services.SERVICES}
-PARSERS.update({'message-relay': message_relay_cli.arguments, 'message-relay-2': message_relay_cli.arguments, 'outbound-recorder': outbound_messages._arguments, 'action-worker': effect_worker._arguments,
+PARSERS.update({'retention-keeper': lambda argv: background_services._arguments('retention-keeper', argv),
+                'message-relay': message_relay_cli.arguments, 'message-relay-2': message_relay_cli.arguments, 'outbound-recorder': outbound_messages._arguments, 'action-worker': effect_worker._arguments,
                 'webchat-delivery': local_json_delivery_arguments,
                 'runtime-worker-synthetic': runtime_worker._arguments, 'runtime-worker': runtime_worker._arguments})
 
@@ -381,11 +384,22 @@ def test_synthetic_lane_has_only_its_two_peers_and_its_own_secrets(compose):
         listeners[name], destinations[name] = set(listen), set(target)
     worker, host = services['runtime-worker-synthetic'], services['agent-host-synthetic']
     assert worker['volumes'] == ['/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts']
-    assert host['volumes'] == ['/srv/nexloop/data/runtime-synthetic:/private/runtime']
+    assert host['volumes'][0] == '/srv/nexloop/data/runtime-synthetic:/private/runtime'
     keeper = services['retention-keeper']
     assert '/srv/nexloop/data/artifacts-synthetic:/var/lib/nexloop/artifacts-synthetic' in keeper['volumes']
-    roots = PARSERS['retention-keeper'](keeper['command']).additional_artifact_root
-    assert list(map(str, roots)) == ['/var/lib/nexloop/artifacts-synthetic']
+    keeper_args = PARSERS['retention-keeper'](keeper['command'])
+    assert list(map(str, keeper_args.additional_artifact_root)) == ['/var/lib/nexloop/artifacts-synthetic']
+    assert str(keeper_args.synthetic_host_socket) == '/synthetic-purge/purge.sock'
+    assert host['command'][-2:] == ['--purge-socket', str(keeper_args.synthetic_host_socket)]
+    assert host['volumes'][1] == {'type': 'bind', 'source': '/srv/nexloop/data/synthetic-purge-socket', 'target': '/synthetic-purge',
+                                  'bind': {'create_host_path': False}}
+    assert keeper['volumes'][-1] == {**host['volumes'][1], 'read_only': True}
+    assert {'synth_host_control_key', 'synth_host_ca'} <= set(keeper['secrets'])
+    assert keeper['network_mode'] == 'service:app-net' and not keeper.get('networks')
+    assert {name for name, service in services.items() if 'synthetic-purge-socket' in str(service.get('volumes', []))} == {'agent-host-synthetic', 'retention-keeper'}
+    with pytest.raises(SystemExit) as partial:
+        PARSERS['retention-keeper'](keeper['command'][:-2])
+    assert partial.value.code == 2
     worker_guard = (worker['networks']['synth_lane']['ipv4_address'], 8200)
     host_control = (host['networks']['synth_lane']['ipv4_address'], 8100)
     assert listeners['runtime-worker-synthetic'] == {('127.0.0.1', 8100), worker_guard}

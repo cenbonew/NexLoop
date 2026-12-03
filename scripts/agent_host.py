@@ -104,10 +104,13 @@ def main():
     parser.add_argument('--tls-certificate-file', type=Path, required=True)
     parser.add_argument('--tls-key-file', type=Path, required=True)
     parser.add_argument('--runtime-config-file', type=Path)
+    parser.add_argument('--purge-socket', type=Path)
     parser.add_argument('--allow-local-model-key', action='store_true', help='Explicit local-only MODEL_API_KEY inheritance; requires private stage=false model configuration')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error('unprivileged local port required')
+    if args.purge_socket is not None and (args.runtime_config_file is None or not args.purge_socket.is_absolute()):
+        parser.error('the purge socket needs an absolute path and a runtime config')
     fd = None
     try:
         node = args.node.resolve(strict=True)
@@ -117,6 +120,18 @@ def main():
         if entry.is_symlink() or not entry.is_file():
             raise ValueError('built Agent Host required')
         root, fd = acquire_owner(args.runtime_root)
+        if args.purge_socket is not None:
+            directory = args.purge_socket.parent.lstat()
+            if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or stat.S_IMODE(directory.st_mode) != 0o710:
+                raise Refused('purge socket directory must be owned by the Host with mode 0710')
+            try:
+                socket_info = args.purge_socket.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISSOCK(socket_info.st_mode) or socket_info.st_uid != os.getuid():
+                    raise Refused('purge socket path refused')
+                args.purge_socket.unlink()
         # No broad inheritance: optional local model key is the sole secret
         # exception, scoped to private stage=false Host model configuration.
         env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'TMPDIR') if key in os.environ}
@@ -124,7 +139,8 @@ def main():
         os.execve(node, [str(node), str(entry), str(root), str(fd),
                         str(args.internal_key_file.absolute()), str(args.port),
                         str(args.tls_certificate_file.absolute()), str(args.tls_key_file.absolute()),
-                        *([str(args.runtime_config_file.absolute())] if args.runtime_config_file else [])], env)
+                        *([str(args.runtime_config_file.absolute())] if args.runtime_config_file else []),
+                        *([str(args.purge_socket)] if args.purge_socket else [])], env)
     except Exception as error:
         if fd is not None:
             os.close(fd)

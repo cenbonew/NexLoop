@@ -24,8 +24,9 @@ Checks (each pass or fail, with its evidence as counts, codes and container name
                 kept; |skew| above --clock-skew-fail (2 s) fails, above --clock-skew-warn (0.5 s) passes with a warning. Signed
                 requests between the hosts carry a few seconds of tolerance; a skew past it refuses every signature.
 8. data_dirs    (D-LEDGER) every ${NEXLOOP_ROOT}/data directory the Compose file binds exists, is a directory and is owned (rwx) by
-                the account of the services binding it (data_dirs.py; NEXLOOP_ROOT and AGENT_HOST_UID from the stage env). Missing,
+                its expected service account (data_dirs.py also checks the keeper's group on the purge socket directory). Missing,
                 root-owned (Docker created it) or no directory found at all fails.
+9. synthetic_purge  the running keeper's configured Unix socket answers an authenticated TLS readiness probe, without purging a Run.
 The database DSN (--database-url-file) must log in as a read-only role with SELECT on control.schema_migrations (the lineage
 read); the metrics role has no such right and the check then fails with InsufficientPrivilege. Checks 6-7 need psycopg: on a host
 whose python lacks it, the run stops with an input error (exit 2) naming the container mode instead of crashing; with
@@ -59,6 +60,9 @@ LOG_PATTERNS = {'tick_failed': re.compile(r'tick failed', re.I), 'traceback': re
                 'undefined_function': re.compile(r'UndefinedFunction|\b42883\b'), 'undefined_table': re.compile(r'UndefinedTable|\b42P01\b'),
                 'dependency_unavailable': re.compile(r'dependency_unavailable')}
 CONTROL_ROUTE = '/api/v1/workbench/post-deploy-check-absent'
+PURGE_PROBE = ('from pathlib import Path; from nexloop_eios.retention import HostPurger; import sys; '
+               'socket, key, ca = map(Path, sys.argv[1:]); '
+               'sys.exit(not HostPurger(socket_path=socket, key_file=key, ca_file=ca).ready())')
 
 
 class InputError(ValueError):
@@ -135,13 +139,27 @@ def containers(run, project):
         labels = _labels(info.get('Config', {}).get('Labels') or row.get('Labels'))
         out.append({'name': row.get('Names', row['ID']), 'service': labels.get(SERVICE_LABEL, ''), 'id': info.get('Id', row['ID']),
                     'state': (info.get('State') or {}).get('Status', row.get('State', '')), 'restarts': int(info.get('RestartCount', 0)),
-                    'network_mode': (info.get('HostConfig') or {}).get('NetworkMode', '')})
+                    'network_mode': (info.get('HostConfig') or {}).get('NetworkMode', ''),
+                    'command': (info.get('Config') or {}).get('Cmd', [])})
     return out
 
 
 def check_containers(rows):
     bad = [{'name': r['name'], 'state': r['state'], 'restarts': r['restarts']} for r in rows if r['state'] != 'running' or r['restarts'] != 0]
     return {'pass': bool(rows) and not bad, 'containers': len(rows), 'failing': bad, **({} if rows else {'reason': 'no_containers'})}
+
+
+def check_synthetic_purge(run, rows, configured):
+    from nexloop_eios.deploy_checks import SYNTHETIC_PURGE_FLAGS, _argument
+    keeper = next((row for row in rows if row['service'] == 'retention-keeper'), None)
+    expected = [_argument(configured.get('retention-keeper', {}).get('command'), flag) for flag in SYNTHETIC_PURGE_FLAGS]
+    if keeper is None or not all(expected) or expected != [_argument(keeper['command'], flag) for flag in SYNTHETIC_PURGE_FLAGS]:
+        return {'pass': False, 'reason': 'keeper_arguments_missing_or_mismatched'}
+    try:
+        run.docker('exec', keeper['id'], 'python3', '-c', PURGE_PROBE, *expected)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return {'pass': False, 'reason': 'purge_listener_unavailable'}
+    return {'pass': True}
 
 
 def shared_namespaces(compose_path):
@@ -358,13 +376,14 @@ def run_checks(run, *, project, compose, https_base, http_base, routes, control,
         rows, results['containers'] = [], {'pass': False, 'reason': str(error)}
     if 'containers' not in results:
         results['containers'] = check_containers(rows)
-        if rows:
-            import yaml
-            configured = yaml.safe_load(Path(compose).read_text())['services']
-            required = {'runtime-worker-synthetic', 'agent-host-synthetic'} & configured.keys()
-            missing = sorted(required - {row['service'] for row in rows})
-            if missing:
-                results['containers'].update({'pass': False, 'missing': missing})
+    import yaml
+    configured = yaml.safe_load(Path(compose).read_text())['services']
+    required = {'runtime-worker-synthetic', 'agent-host-synthetic'} & configured.keys()
+    if required:
+        missing = sorted(required - {row['service'] for row in rows})
+        if missing:
+            results['containers'].update({'pass': False, 'missing': missing})
+        results['synthetic_purge'] = check_synthetic_purge(run, rows, configured)
     results['netns'] = check_netns(rows, shared_namespaces(compose))
     results['gateway'] = check_gateway(run, https_base, http_base)
     results['routes'] = check_routes(run, https_base, routes, control)
