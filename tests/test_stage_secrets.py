@@ -6,6 +6,8 @@ import hashlib
 import ipaddress
 import json
 import re
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -886,6 +888,164 @@ def test_synthetic_lane_generated_files_match_the_two_peers(tree):
     assert role == 'synthetic_runtime_worker'
     assert {g['resource_id'] for g in manifest['grants'] if g['principal'] == role} == {
         'eios:action:NexLoop.queue.synthetic:1', 'eios:action:nexloop.plan.outcome:1'}
+
+
+@pytest.fixture
+def old_synthetic_tree(tree, tmp_path):
+    out = tmp_path / 'old'
+    shutil.copytree(tree['out'], out)
+    services = {'runtime-worker-synthetic', 'agent-host-synthetic'}
+    wanted = {e['path']: e for e in S.catalog() if e['host'] == 'app' and e['service'] in services}
+    signing = 'management/synthetic-signing.key.hex'
+    for path in wanted:
+        (out / 'app/secrets' / path).unlink()
+    for service in services:
+        (out / 'app/secrets' / service).rmdir()
+    (out / signing).unlink()
+
+    manifest_path = out / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['files'] = [e for e in manifest['files'] if e['host'] != 'app' or e['path'] not in wanted]
+    manifest['management'].remove(Path(signing).name)
+    for group in ('synth-control', 'synth-guard'):
+        del manifest['shared_values'][group]
+    manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    store = out / 'management/service-secrets.json'
+    tokens = json.loads(store.read_text())
+    del tokens['app:runtime-worker-synthetic/service-credential']
+    store.write_text(json.dumps(tokens, indent=1, sort_keys=True))
+    params = json.loads(tree['params'].read_text())
+    params['guard_port'] += 1
+    params_path = tmp_path / 'params.json'
+    params_path.write_text(json.dumps(params))
+    argv = ['add-synthetic-lane', '--out', str(out), '--ca-dir', str(tree['ca']), '--params', str(params_path)]
+    return out, wanted, signing, argv
+
+
+def _file_hashes(out):
+    return {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in out.rglob('*') if path.is_file()}
+
+
+def test_add_synthetic_lane_matches_full_generation(tree, old_synthetic_tree, capsys):
+    from psycopg.conninfo import conninfo_to_dict
+
+    out, wanted, signing, argv = old_synthetic_tree
+    before = _file_hashes(out)
+    ca_before = _file_hashes(tree['ca'])
+    store = 'management/service-secrets.json'
+    old_tokens = json.loads((out / store).read_text())
+    assert S.main(argv) == 0
+    success = capsys.readouterr()
+    after = _file_hashes(out)
+    added = {f'app/secrets/{path}' for path in wanted} | {signing}
+    assert len(added) == 18 and after.keys() - before.keys() == added
+    assert _file_hashes(tree['ca']) == ca_before
+    assert {p: after[p] for p in before.keys() - {store, 'manifest.json'}} == {
+        p: before[p] for p in before.keys() - {store, 'manifest.json'}}
+
+    manifest = json.loads((out / 'manifest.json').read_text())
+    recorded = {e['path']: e for e in manifest['files'] if e['host'] == 'app' and e['path'] in wanted}
+    for path, entry in wanted.items():
+        assert recorded[path] == dict(entry, generated=True, sha256=after[f'app/secrets/{path}'])
+    assert manifest['management'].count(Path(signing).name) == 1
+    for path in added:
+        actual, full = (out / path).stat(), (tree['out'] / path).stat()
+        assert stat.S_IMODE(actual.st_mode) == stat.S_IMODE(full.st_mode) == 0o600
+        assert (actual.st_uid, actual.st_gid) == (full.st_uid, full.st_gid)
+    assert S.check(out)['ok']
+
+    root = out / 'app/secrets'
+    worker, host = root / 'runtime-worker-synthetic', root / 'agent-host-synthetic'
+    for group in ('synth-control', 'synth-guard'):
+        members = S.SHARED_VALUES[group]
+        assert manifest['shared_values'][group] == members
+        first, second = [root / member.removeprefix('app:') for member in members]
+        assert first.read_bytes() == second.read_bytes()
+    assert (worker / 'signing.key').read_bytes().hex() == (out / signing).read_text()
+    assert (worker / 'signing.key').read_bytes() != (root / 'shared/signing.key').read_bytes()
+    token = (worker / 'service-credential').read_text()
+    assert json.loads((out / store).read_text()) == {**old_tokens, 'app:runtime-worker-synthetic/service-credential': token}
+    params = json.loads(Path(argv[-1]).read_text())
+    config = json.loads((host / 'runtime-config.json').read_text())
+    example = json.loads((ROOT / 'deploy/stage/agent-host-synthetic.runtime-config.example.json').read_text())
+    assert config == dict(example, guard_url=f"https://{LOOPBACK}:{params['guard_port']}/internal/v1/runtime/authorize")
+
+    dsn = conninfo_to_dict((worker / 'dsn').read_text())
+    donor = conninfo_to_dict((root / 'domain-worker/dsn').read_text())
+    assert dsn == dict(conninfo_to_dict((tree['out'] / 'app/secrets/runtime-worker-synthetic/dsn').read_text()),
+                       password=donor['password'])
+    assert dsn['sslrootcert'] == '/run/secrets/synth_pg_ca'
+    assert cn(worker / 'pg-client.crt') == dsn['user'] == donor['user']
+    bundle = tree['ca'] / 'bundle.crt'
+    for entry in wanted.values():
+        path = root / entry['path']
+        if entry['kind'] == 'ca_bundle':
+            assert path.read_bytes() == bundle.read_bytes()
+        elif entry['kind'] in ('server_cert', 'client_cert'):
+            server = entry['kind'] == 'server_cert'
+            purpose = 'sslserver' if server else 'sslclient'
+            san = ['-verify_hostname', 'localhost', '-verify_ip', LOOPBACK] if server else []
+            subprocess.run(['openssl', 'verify', '-CAfile', str(bundle), '-purpose', purpose, *san, str(path)],
+                           check=True, capture_output=True)
+
+    assert S.main(argv) == 2
+    refused = capsys.readouterr()
+    assert 'already exist' in refused.out
+    assert _file_hashes(out) == after
+    output = ''.join([success.out, success.err, refused.out, refused.err]).encode()
+    private = [token.encode(), donor['password'].encode(), (out / signing).read_bytes()]
+    for path, entry in wanted.items():
+        if entry['kind'].endswith('_key'):
+            private.extend(line for line in (root / path).read_bytes().splitlines() if not line.startswith(b'-----'))
+    for value in private:
+        assert value and value not in output
+
+
+def test_add_synthetic_lane_refuses_a_partial_tree_before_writing(old_synthetic_tree, monkeypatch):
+    out, _, signing, argv = old_synthetic_tree
+    (out / signing).symlink_to('missing')
+    before = set(out.rglob('*'))
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail('generation began with an existing destination')
+
+    monkeypatch.setattr(S, '_write', unexpected_write)
+    assert S.main(argv) == 2
+    assert set(out.rglob('*')) == before
+
+
+@pytest.mark.parametrize('phase', ['generation', 'publication'])
+def test_add_synthetic_lane_rolls_back_on_failure(old_synthetic_tree, monkeypatch, capsys, phase):
+    out, _, signing, argv = old_synthetic_tree
+    before, paths = _file_hashes(out), set(out.rglob('*'))
+    private = []
+    if phase == 'generation':
+        write = S._write
+
+        def fail_write(target, data, *args, **kwargs):
+            if target.name == 'signing.key':
+                private.append(data)
+                raise OSError(data.decode())
+            return write(target, data, *args, **kwargs)
+
+        monkeypatch.setattr(S, '_write', fail_write)
+    else:
+        replace = S.os.replace
+
+        def fail_replace(source, target):
+            if target == out / 'manifest.json':
+                value = (out / signing).read_bytes()
+                private.append(value)
+                assert _file_hashes(out)['management/service-secrets.json'] != before['management/service-secrets.json']
+                raise OSError(value.decode())
+            return replace(source, target)
+
+        monkeypatch.setattr(S.os, 'replace', fail_replace)
+    assert S.main(argv) == 2
+    assert set(out.rglob('*')) == paths and _file_hashes(out) == before
+    captured = capsys.readouterr()
+    assert private and private[0] not in (captured.out + captured.err).encode()
 
 
 @pytest.mark.parametrize('setting,expected', [('', 'check'), ('NEXLOOP_LANE_QUEUE_ENFORCE=enforce', 'enforce')])

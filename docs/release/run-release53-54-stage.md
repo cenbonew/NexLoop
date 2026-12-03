@@ -28,6 +28,17 @@
 - `scripts/deploy/stage_secrets.py add-service`：给已有的秘密树添加一个 compose 里新出现的后台服务的文件（DSN、PG 客户端证书、服务凭据）。只生成这几类文件；服务挂了渠道凭据、provider 文件或密钥就拒绝；树里已有该服务的任何文件也拒绝。测试 `tests/test_stage_secrets.py::test_add_service_*`。
 - `scripts/deploy/outreach_sender_p9.py`：只读，读 `docker compose config --format json`，核对外联执行器只用回环 provider、不挂任何渠道凭据（P9）。测试 `tests/test_outreach_sender_p9.py`。
 
+### ADR-048 合成车道秘密文件
+
+在管理机上，用包含 ADR-048 Compose 配置的检出和现有 stage 的中间 CA、私有参数执行。操作期间独占管理树。
+
+```bash
+python3 scripts/deploy/stage_secrets.py add-synthetic-lane --out "$STAGE_SECRET_TREE" --ca-dir "$CA_DIR" --params "$PRIVATE_PARAMS"
+python3 scripts/deploy/stage_secrets.py check --out "$STAGE_SECRET_TREE"
+```
+
+命令生成两个合成服务的 17 个挂载文件和 `management/synthetic-signing.key.hex`，并更新凭据索引和清单。数据库口令取自同角色已有 DSN，`role-passwords.sql` 无需重跑。任一目标已存在即拒绝，发布中途报错会回滚。通过 `check` 后，按清单的 UID 和 `0600` 权限安装新增挂载文件，再按 ADR-048 发布步骤注册凭据和签名密钥。
+
 ## 0. 记号
 
 - `$NEXLOOP_ROOT`：APP_HOST 上的部署根目录；`$RUN`：DATA_HOST 上的运行目录（同 run-nx054-s8-backfill）；`<树>`：管理机上的秘密树（`stage_secrets.py generate` 的输出目录）；`<检出>`：管理机上 ad8f42dc 的检出。
