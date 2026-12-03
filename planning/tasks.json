@@ -4938,6 +4938,12 @@
         "ref": "sha256:7e32759d1cf3a08a8a3a9cad538f05cf5456302dd6ee3ed4ffd3771019d13ca9",
         "summary": "第 1 天演练证据可复用，第 2 天演练及次日过期、拒绝执行和告警解除仍待现场证据。",
         "recorded_at": "2026-11-24T16:37:20+08:00"
+      },
+      {
+        "type": "command",
+        "ref": "pytest -q -n 3 tests/test_stage_approval_drill.py tests/test_stage_approval_drill_evidence.py tests/test_stage_approval_drill_plan.py",
+        "summary": "第 2 天负责人执行面：approval_drill 增加 Keychain 管道读口令（5 秒超时）、--config（拒绝任意层级口令类键）、plan --phase 0|A|B|C 判停与重跑拒绝。Codex 09/09b 编写，调度沙箱外复跑 36/36 通过。stage 演练与验收仍待负责人执行、L6 判定。",
+        "recorded_at": "2026-12-03T22:22:55+08:00"
       }
     ]
   },
