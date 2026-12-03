@@ -7,6 +7,7 @@ row written only through the configurator's definer functions."""
 import copy
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -30,8 +31,10 @@ from nexloop_eios.effect_contexts import EFFECT
 from system_catalog_fixture import publish_system_catalog
 from nexloop_eios.conversation_runtime_bridge import ConversationRuntimeBridge, ROUTE
 from nexloop_eios.lane_queue import lane_queue_hint
+from nexloop_eios.contact_restrictions import load_reply_policy
 
 SYNTHETIC = 'NexLoop.queue.synthetic'
+REPLY_POLICY = Path(__file__).resolve().parents[1] / 'deploy/configuration/reply-guarantee.v4.json'
 
 
 def configurator(f):
@@ -227,6 +230,8 @@ def test_the_lane_tables_are_written_only_through_the_configurator_functions(mes
                                     ('select * from runtime.nexloop_lane_enrollments', ())):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     db.execute(statement, args)
+            assert not db.execute("select has_function_privilege("
+                "'authz.nexloop_reply_fallback_command_before_lane_v0457(text,text,text,text,text)', 'execute')").fetchone()[0]
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         admin.execute('select control.nexloop_lane_queue_mode_set(%s,%s,%s)', (f['tenant'], 'real', 'enforce'))
     assert admin.execute('select count(*) from control.nexloop_lane_queue_modes where tenant_id=%s', (f['tenant'],)).fetchone()[0] == 0
@@ -281,18 +286,18 @@ def assignment_binding(table):
         where i.tenant_id=%s and i.world='real' and i.run_id=%s and o.type_name='MessageAssignment'"""
 
 
-def configure_lane(admin, f, persona, *actions):
+def configure_lane(admin, f, persona, *actions, mode='enforce'):
     publish_system_catalog(admin, f['tenant'], (), (SYNTHETIC,))
     targets = [('eios:action:' + name + ':1', ResourceType.ACTION, Operation.EXECUTE)
                for name in (QUEUE, SYNTHETIC, *actions)]
     token = seed_multi_uuid(admin, f['tenant'], targets, suffix='-lane-admission')
     set_persona(admin, f, persona)
-    set_mode(f, 'enforce')
+    set_mode(f, mode)
     return token
 
 
 @contextmanager
-def check_admission(admin, f, service, persona, bindings, monkeypatch):
+def check_admission(admin, f, service, persona, bindings, monkeypatch, *, mode='enforce', budget=None):
     """Probe committed prerequisites before calling the real accept + register transaction."""
     expected = 'synthetic' if persona == 'synthetic' else 'operations'
     accept = service.accept_runtime_event
@@ -306,8 +311,10 @@ def check_admission(admin, f, service, persona, bindings, monkeypatch):
         assert admin.execute("select authz.nexloop_run_lane_consumer(%s,'real',%s)", key).fetchone() == (f['consumer'],)
         profile = 'deterministic-test' if expected == 'synthetic' else 'deepseek-flash'
         assert (request['queue'], request['command']['runtime_profile']) == (expected, profile)
+        if budget is not None:
+            assert request['command']['budget'] == budget
 
-        if expected == 'synthetic':
+        if expected == 'synthetic' and mode == 'enforce':
             before = counts(admin, f)
             refused('lane queue mismatch', lambda: accept(**{**request, 'queue': 'operations'}))
             assert counts(admin, f) == before
@@ -319,7 +326,7 @@ def check_admission(admin, f, service, persona, bindings, monkeypatch):
             from runtime.nexloop_lane_enrollments e join runtime.jobs j
             on j.tenant_id=e.tenant_id and j.world=e.world and j.job_id=e.task_id
             where e.tenant_id=%s and e.run_id=%s and e.task_id=%s""", (*key, result['task_id'])).fetchone()
-        assert row == (expected, expected, 'enforce', False, 1, request['command']['runtime_profile'])
+        assert row == (expected, expected, mode, False, 1, request['command']['runtime_profile'])
         observed.append(run_id)
         return result
 
@@ -342,30 +349,42 @@ def test_conversation_bridge_default_lane(message_plan, admin, monkeypatch, pers
         assert bridge.deliver_one(run_token=f['run'].token)['run_id'] == f['run'].run_id
 
 
+@pytest.mark.parametrize('mode', ['check', 'enforce'])
 @pytest.mark.parametrize('persona', ['synthetic', 'real'])
-@pytest.mark.parametrize('path', ['relay', 'context_bridge', 'reply_fallback'])
-def test_message_admission_lane(v6, admin, monkeypatch, persona, path):
+def test_v4_reply_fallback_admission_lane(v6, admin, monkeypatch, persona, mode):
     from nexloop_eios.reply_fallback import FallbackReplyLauncher
-    from test_reply_fallback_pg import POLICY, make_due
+    from test_reply_fallback_pg import make_due
 
     f = v6
     recipe = dict(f['f']['recipe'], runtime_profile='deepseek-flash')
     lane = dict(tenant=f['original']['tenant'], pg=f['original']['pg'], consumer=recipe['consumer_id'])
-    token = configure_lane(admin, lane, persona, ROUTE, 'nexloop.reply.fallback')
+    token = configure_lane(admin, lane, persona, ROUTE, 'nexloop.reply.fallback', mode=mode)
+    api = f['backend']
+    owner = api.authenticate(token, world='real')
+    source = api.authenticate(f['source_token'], world='real')
+    planner = api.authenticate(f['f']['tokens']['assembly-planner'], world='real')
+    policy = load_reply_policy(REPLY_POLICY)
+    launcher = FallbackReplyLauncher(route=owner, source=source, planner=planner, recipe=recipe,
+                                     executor_token=f['f']['tokens']['assembly-executor'], policy=policy)
+    make_due(admin)
+    bindings = [assignment_binding('nexloop_message_fallback_issuances')]
+    with check_admission(admin, lane, owner, persona, bindings, monkeypatch, mode=mode, budget=policy['fallback']['run_budget']):
+        assert launcher.start(message_id=f['message']['id'], state={'consumer_id': lane['consumer']}) == 'started'
+
+
+@pytest.mark.parametrize('persona', ['synthetic', 'real'])
+@pytest.mark.parametrize('path', ['relay', 'context_bridge'])
+def test_message_admission_lane(v6, admin, monkeypatch, persona, path):
+    f = v6
+    recipe = dict(f['f']['recipe'], runtime_profile='deepseek-flash')
+    lane = dict(tenant=f['original']['tenant'], pg=f['original']['pg'], consumer=recipe['consumer_id'])
+    token = configure_lane(admin, lane, persona, ROUTE)
     api = f['backend']
     owner = api.authenticate(token, world='real')
     source = api.authenticate(f['source_token'], world='real')
     planner = api.authenticate(f['f']['tokens']['assembly-planner'], world='real')
     services = dict(route=owner, source=source, planner=planner, recipe=recipe,
                     executor_token=f['f']['tokens']['assembly-executor'])
-    if path == 'reply_fallback':
-        make_due(admin)
-        launcher = FallbackReplyLauncher(**services, policy=POLICY)
-        bindings = [assignment_binding('nexloop_message_fallback_issuances')]
-        with check_admission(admin, lane, owner, persona, bindings, monkeypatch):
-            assert launcher.start(message_id=f['message']['id'], state={'consumer_id': lane['consumer']}) == 'started'
-        return
-
     relay = MessageRelay(**services, vault=f['vault'])
     bindings = [MESSAGE_ROUTE, assignment_binding('nexloop_message_run_issuances')]
     if path == 'relay':

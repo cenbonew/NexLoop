@@ -197,7 +197,7 @@ def test_real_run_entry_refuses_until_verify_and_the_planned_switches_hold(pg, a
         return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     code, out = attempt({})
-    assert code == 3 and 'reply_fallback_currency_differs' not in out['refused']  # reply-guarantee.v3.json is CNY
+    assert code == 3 and 'reply_fallback_currency_differs' not in out['refused']  # reply-guarantee.v4.json is CNY
     assert code == 3 and set(out['refused']) == {'model_budget_is_cumulative_cap', 'model_budget_covers_trial', 'merge_configuration_active', 'switch_deployment_differs',
                                                  'switch_tenant_differs', 'switch_data_mode_differs', 'switch_actions_differs'}
     activate_calibrated_recall_profile(admin, p['tenant'])

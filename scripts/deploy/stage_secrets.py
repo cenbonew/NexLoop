@@ -1354,7 +1354,7 @@ CATALOG = {'capabilities_path': ROOT / 'deploy/configuration/capabilities.v1.jso
 # Worker configuration files that need no database read (run-41 §4.1, design §4): the shipped settings and an empty match
 # configuration. recall-types.json and relay-run-profile.json read the published state: scripts/deploy/tenant_config.py (T6).
 WORKER_CONFIG = {'commitments.json': 'deploy/configuration/commitments.v1.json', 'commercial.json': 'deploy/configuration/commercial.v1.json',
-                 'plan-reevaluation.json': 'deploy/configuration/plan-reevaluation.v2.json', 'reply-guarantee.json': 'deploy/configuration/reply-guarantee.v3.json'}
+                 'plan-reevaluation.json': 'deploy/configuration/plan-reevaluation.v2.json', 'reply-guarantee.json': 'deploy/configuration/reply-guarantee.v4.json'}
 
 
 def emit_worker_config(directory):

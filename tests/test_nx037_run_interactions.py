@@ -142,7 +142,7 @@ def test_currency_preconditions_need_the_host_tariff_and_the_fallback_budget_in_
 
     good = host(cost_currency='CNY', model_tariff_file=str(tariff))
     assert R.currency_preconditions('CNY', good, cny_reply) == []
-    assert R.currency_preconditions('CNY', good) == []  # the shipped CNY policy (reply-guarantee.v3.json)
+    assert R.currency_preconditions('CNY', good) == []  # the shipped CNY policy (reply-guarantee.v4.json)
     v2 = ROOT / 'deploy/configuration/reply-guarantee.v2.json'
     assert R.currency_preconditions('CNY', good, v2) == ['reply_fallback_currency_differs']  # v2 stays USD
     assert R.currency_preconditions('CNY', host(model_tariff_file=str(tariff)), cny_reply) == ['host_currency_differs']
@@ -189,7 +189,7 @@ def test_cny_budgets_fit_the_tariff_floor_and_the_per_run_cap():
     host = json.loads((ROOT / 'deploy/stage/agent-host.runtime-config.example.json').read_text())
     per_request, cap = Decimal(host['maximum_request_cost']), Decimal(X.load_plan(R.TRIAL)['cost_caps']['per_run'])
     assert host['cost_currency'] == 'CNY' == tariff['currency'] and floor == Decimal('0.425984') and per_request >= floor
-    budgets = [load_reply_policy(config / 'reply-guarantee.v3.json')['fallback']['run_budget'],
+    budgets = [load_reply_policy(config / 'reply-guarantee.v4.json')['fallback']['run_budget'],
                load_settings(config / 'plan-reevaluation.v2.json')['run_budget']]
     for budget in budgets:
         assert budget['currency'] == 'CNY'
@@ -226,7 +226,7 @@ def test_the_test_stack_is_refused_outside_a_synthetic_tenant_the_real_driver_an
 
 
 def test_the_test_stack_host_is_deterministic_and_still_in_the_trial_currency(tmp_path):
-    reply = ROOT / 'deploy/configuration/reply-guarantee.v3.json'
+    reply = ROOT / 'deploy/configuration/reply-guarantee.v4.json'
 
     def host(**config):
         path = tmp_path / 'host.json'

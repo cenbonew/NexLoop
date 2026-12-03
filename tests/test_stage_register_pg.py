@@ -400,6 +400,8 @@ def test_publish_dry_run_without_a_database_compiles_and_emits_the_worker_config
     assert (result['compared'], result['object_types'], result['actions'], result['functions']) == (False, 22, 147, 2)
     assert sorted(p.name for p in out.iterdir()) == sorted(result['emitted']) and all(oct(p.stat().st_mode)[-3:] == '600' for p in out.iterdir())
     assert json.loads((out / 'claim-match.json').read_text()) == {}
+    from nexloop_eios.contact_restrictions import load_reply_policy
+    assert load_reply_policy(out / 'reply-guarantee.json')['version'] == 4
 
 
 def test_control_budget_editor_holds_edit_on_the_private_target_only_and_dry_run_never_prints_it(registered):

@@ -104,9 +104,15 @@ class FallbackReplyLauncher:
         if issued['run_id']!=run_id:raise FallbackUnavailable('fallback already issued')
         planner.bind_effect_context(step_id=step,step_revision=1,goal_revision=1,consumer_revision=recipe['consumer_revision'],
             control_revision=recipe['control_revision'],run_id=run_id,run_token=token,executor_token=executor_token)
-        # ADR-048: the lane picks the queue and, for the synthetic lane, the deterministic-test profile.
-        from nexloop_eios.lane_queue import lane_choice
-        queue,runtime_profile=lane_choice(route,recipe['consumer_id'],recipe['queue'],fallback['runtime_profile'])
+        if self.policy['version']==4:
+            # The issuance has bound the Run to its MessageAssignment before the Context signs the profile.
+            queue=issued.get('lane')
+            profiles=fallback['runtime_profiles']
+            if not isinstance(queue,str) or queue not in profiles:raise FallbackUnavailable('fallback lane unavailable')
+            runtime_profile=profiles[queue]
+        else:
+            from nexloop_eios.lane_queue import lane_choice
+            queue,runtime_profile=lane_choice(route,recipe['consumer_id'],recipe['queue'],fallback['runtime_profile'])
         command={'schema_version':'1.0','run_id':run_id,'tenant_id':tenant,'world_id':'real','mode':'real','request_id':issued['request_id'],
             'trigger_event_id':str(uuid.uuid5(uuid.NAMESPACE_URL,'nexloop:reply-fallback:'+tenant+':'+message_id)),
             'role_ref':recipe['role_ref'],'consumer_ref':'consumer:'+recipe['consumer_id'],
