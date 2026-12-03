@@ -79,6 +79,10 @@ def test_dry_run_lists_each_derived_grant_with_its_scope_difference(monkeypatch,
     derived = sorted((d['principal'], d['resource_id'], json.dumps(d['scope_diff'])) for d in report['follow_latest']['derived'])
     diff = json.dumps([{'type': 'Consumer', 'from': 1, 'to': 2}])
     assert derived == [('relay_planner', f'eios:action:{BIND}:2', diff), ('role_planner', f'eios:action:{BIND}:2', diff)]
+    assert report['workbench_owner_grants'] == [
+        'eios:action:nexloop.action_definition.reactivate:1',
+        'eios:action:nexloop.action_definition.retire:1',
+    ]
     assert report['follow_latest']['refused'] == [] and all('(schema publication pub-1)' in d['purpose'] for d in report['follow_latest']['derived'])
 
 

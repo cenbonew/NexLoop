@@ -27,7 +27,7 @@ from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios import consumer_twins
 from nexloop_eios.browser_http import WORKBENCH_COOKIE
-from nexloop_eios.goal_controls import CAPABILITIES
+from nexloop_eios.goal_controls import ACTION_DEFINITION_RESOURCE, CAPABILITIES
 
 _HEX=re.compile(r'[0-9a-f]{64}')
 _UUID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -350,6 +350,8 @@ OPERATIONS={
     'register_machine_client':{'client_id':_id(_MACHINE_CLIENT),'display_name':_text,'purpose':_reason},
     'deactivate_machine_client':{'client_id':_id(_MACHINE_CLIENT),'reason':_reason},
     'activate_machine_client':{'client_id':_id(_MACHINE_CLIENT),'reason':_reason},
+    'retire_action_definition':{'resource_id':_id(ACTION_DEFINITION_RESOURCE)},
+    'reactivate_action_definition':{'resource_id':_id(ACTION_DEFINITION_RESOURCE)},
     'issue_machine_key':{'client_id':_id(_MACHINE_CLIENT),'world':lambda v:v if v in ('real','test') else (_ for _ in ()).throw(ValueError('world')),
         'scope':_machine_scope,'expires_in_days':_days(1,90)},
     'rotate_machine_key':{'previous_key_id':_id(_UUID),'overlap_days':_days(0,7),'scope':_machine_scope,'expires_in_days':_days(1,90)},
@@ -395,9 +397,12 @@ class WorkbenchActions:
         from nexloop_eios.authorization import authority_request_scope
         from nexloop_eios.browser_authorization import authenticate_browser_business
         from nexloop_eios.goal_controls import GoalGovernedActions
-        self.backend.authenticate_workbench(self.inspected_session)  # open backend + current Human authentication (workbench realm)
-        with authority_request_scope():
-            pool=self.backend._pool;human=authenticate_browser_business(pool,self.inspected_session,world='real')
+        from nexloop_eios.request_connection import request_connection_scope
+        pool=self.backend._pool
+        # Bound requests that need an authority snapshot while holding a write connection.
+        with self.backend._lock, authority_request_scope(), request_connection_scope(pool):
+            self.backend.authenticate_workbench(self.inspected_session)
+            human=authenticate_browser_business(pool,self.inspected_session,world='real')
             with pool.connection() as db:
                 action=db.execute('select authz.nexloop_workbench_action_for(%s,%s,%s)',(human.token_digest,human.world,CAPABILITIES[operation])).fetchone()[0]
             if action is None:raise LookupError('Action not published')
@@ -521,7 +526,7 @@ def router(config,*,ports_for_browser):
             return error('not_found',404)  # NX-062 M5c: a handler's not_found (e.g. a note on an object the member cannot see)
         except psycopg.errors.InvalidParameterValue as refused:
             # 0210: a determination refusal names its fixed code (never a value); other handlers stay without details.
-            code=re.fullmatch(r'(?:effect determination|remediation|shadow copy|experiment report|consumer twin|strategy|experiment|consumer erasure|operator persona|contact preference|outreach controls|outreach purposes|outreach send|outreach approval|marketing consent|object sets|semantic release|evolution stop|object views|sim world|sim generation|sim clock|workbench member|extraction dead letter|approval|budget|relay backlog|action claim settle|human question|machine access|object note): ([a-z_]{1,40})',refused.diag.message_primary or '')
+            code=re.fullmatch(r'(?:effect determination|remediation|shadow copy|experiment report|consumer twin|strategy|experiment|consumer erasure|operator persona|contact preference|outreach controls|outreach purposes|outreach send|outreach approval|marketing consent|object sets|semantic release|evolution stop|object views|sim world|sim generation|sim clock|workbench member|extraction dead letter|approval|budget|relay backlog|action claim settle|human question|machine access|object note|action definition): ([a-z_]{1,40})',refused.diag.message_primary or '')
             if code and code.group(1)=='rate_limited':
                 # L6 B-1/A-10: an issuing limit answers like the browser limiter (429 with Retry-After: the 15-minute window).
                 limited=error('rate_limited',429,{'reason':'rate_limited'});limited.headers['Retry-After']='900';return limited

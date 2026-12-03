@@ -177,6 +177,9 @@ G1–G8 沿用 `nx039-gates/1`，语义不改；本稿启用 G9 并新增 G10–
 - **AT-024 负例**：构造“新增类型并附带提权 Action”的 proposal，在三个位置都被拒绝：候选写入、proposal 冻结、发布门槛。
 - **正例**：一次加法发布前后，上面四条全部可以复算。
 
+发布后按 ADR-047 §2.3 单独判断并停用前驱。可信配置方先用 `nexloop_record_action_pins` 登记当前发布的精确 Action 引用清单，再用 `nexloop_preview_action_retirements` 逐项确认。
+停用由 owner Action 执行，并保留可回退的修订。同一次部署提升工作台角色清单版本，先预览再应用。
+
 ## 6. 破坏性变更关闭与回退
 
 **关闭**：
