@@ -621,7 +621,7 @@ def _accepted_roles():
         return set(RUNTIME_WORKER_ROLES['real']) & set(RUNTIME_GUARD_ROLES['real'])
     accepted = {name: {role} for name, (_, role) in SERVICES.items()}
     accepted.update({
-        'runtime-worker': runtime_roles(),
+        'runtime-worker': runtime_roles(), 'runtime-worker-synthetic': runtime_roles(),
         'action-worker': literal('effect_worker.py', 'nexloop_action_worker'),
         'webchat-delivery': literal('local_json_delivery.py', 'nexloop_action_worker'),
         'message-relay': literal('message_relay_cli.py', 'nexloop_api'),
@@ -864,3 +864,43 @@ def test_browser_rates_dry_run_needs_no_seal_and_no_database(capsys):
     out = json.loads(capsys.readouterr().out)
     assert out == {'dry_run': True, 'applications': [], 'rate_policies': ['local_login', 'password_reset_complete', 'invitation_accept', 'oidc_start'],
                    'allowances': {}}
+
+
+def test_synthetic_lane_generated_files_match_the_two_peers(tree):
+    root = tree['out'] / 'app/secrets'
+    host, worker = root / 'agent-host-synthetic', root / 'runtime-worker-synthetic'
+    for client, server, original in (
+        (host / 'transport.key', worker / 'host-control.key', root / 'agent-host/transport.key'),
+        (host / 'guard-transport.key', worker / 'guard-transport.key', root / 'agent-host/guard-transport.key'),
+    ):
+        assert client.read_bytes() == server.read_bytes() != original.read_bytes()
+    for file in ('signing.key', 'service-credential'):
+        original = root / ('shared/signing.key' if file == 'signing.key' else 'runtime-worker/service-credential')
+        assert (worker / file).read_bytes() != original.read_bytes()
+    assert (worker / 'signing.key').read_bytes().hex() == (tree['out'] / 'management/synthetic-signing.key.hex').read_text()
+    assert 'sslrootcert=/run/secrets/synth_pg_ca ' in (worker / 'dsn').read_text()
+    config = json.loads((host / 'runtime-config.json').read_text())
+    assert config == json.loads((ROOT / 'deploy/stage/agent-host-synthetic.runtime-config.example.json').read_text())
+    manifest, stage = S.merged_manifest()
+    role = stage['credential_files']['runtime-worker-synthetic/service-credential']
+    assert role == 'synthetic_runtime_worker'
+    assert {g['resource_id'] for g in manifest['grants'] if g['principal'] == role} == {
+        'eios:action:NexLoop.queue.synthetic:1', 'eios:action:nexloop.plan.outcome:1'}
+
+
+@pytest.mark.parametrize('setting,expected', [('', 'check'), ('NEXLOOP_LANE_QUEUE_ENFORCE=enforce', 'enforce')])
+def test_lane_mode_applies_stage_configuration_through_the_configurator(tmp_path, monkeypatch, setting, expected):
+    from unittest.mock import MagicMock
+    from nexloop_eios import trusted_configuration
+
+    env = tmp_path / 'stage.env'
+    env.write_text(setting)
+    env.chmod(0o600)
+    dsn = tmp_path / 'configurator'
+    connect = MagicMock()
+    db = connect.return_value.__enter__.return_value
+    db.execute.return_value.fetchone.return_value = ({'mode': expected},)
+    monkeypatch.setattr(trusted_configuration, 'configurator_connection', connect)
+    assert S.main(['lane-mode', '--stage-env', str(env), '--tenant', 'tenant', '--configurator-dsn-file', str(dsn)]) == 0
+    connect.assert_called_once_with(str(dsn))
+    db.execute.assert_called_once_with('select control.nexloop_lane_queue_mode_set(%s,%s,%s)', ('tenant', 'real', expected))

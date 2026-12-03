@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
-FILES={'.dockerignore','Dockerfile','agent_host.py','agent-host-main.js','package.json','runtime.tar'}
+FILES={'.dockerignore','Dockerfile','loopback_relay.py','agent_host.py','agent-host-main.js','package.json','runtime.tar'}
 
 
 def prepare_host(output):
@@ -66,7 +66,7 @@ def prepare_host(output):
                     info.mode=0o755 if info.isdir() else 0o777
                     archive.addfile(info)
 
-        for source,name in [(ROOT/'deploy/community/Host.Dockerfile','Dockerfile'),(ROOT/'scripts/agent_host.py','agent_host.py'),(entry,'agent-host-main.js')]:
+        for source,name in [(ROOT/'deploy/community/Host.Dockerfile','Dockerfile'),(ROOT/'scripts/agent_host.py','agent_host.py'),(ROOT/'packages/eios-core/src/nexloop_eios/loopback_relay.py','loopback_relay.py'),(entry,'agent-host-main.js')]:
             if source.is_symlink():raise ValueError('regular owned source required')
             shutil.copyfile(source,output/name)
         (output/'package.json').write_text(json.dumps({'type':'module','private':True})+'\n')

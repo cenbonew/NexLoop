@@ -28,10 +28,10 @@ def test_tls_spec_names_the_compose_secret_files_and_every_dsn(tmp_path):
     spec = G.tls_spec(rendered_compose(), env, tmp_path / 'valkey.conf')
     compose = rendered_compose()['secrets']
     by = {c['name']: c for c in spec['certificates']}
-    assert set(by) == {'gateway', 'api-loopback', 'agent-host', 'guard', 'webchat-delivery'}
+    assert set(by) == {'gateway', 'api-loopback', 'agent-host', 'guard', 'agent-host-synthetic', 'guard-synthetic', 'webchat-delivery'}
     assert by['gateway'] == {'name': 'gateway', 'chain': '/srv/nexloop/secrets/gateway/server.crt', 'key': '/srv/nexloop/secrets/gateway/server.key',
                              'purpose': 'server', 'names': [env['APP_HOST_NAME']], 'uid': 0}
-    assert by['agent-host']['uid'] == 10020 and all(by[n]['names'] == ['127.0.0.1'] for n in ('api-loopback', 'agent-host', 'guard', 'webchat-delivery'))
+    assert by['agent-host']['uid'] == 10020 and all(by[n]['names'] == ['127.0.0.1'] for n in ('api-loopback', 'agent-host', 'guard', 'agent-host-synthetic', 'guard-synthetic', 'webchat-delivery'))
     assert all(c['chain'] == compose[s]['file'] for c, s in zip(spec['certificates'], [x[1] for x in G.SERVER_CERTIFICATES]))
     dsn_secrets = sorted(n for n in compose if n.endswith('_dsn'))
     assert [d['name'] for d in spec['dsn_files']] == dsn_secrets and len(dsn_secrets) >= 15

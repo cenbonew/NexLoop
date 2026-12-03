@@ -245,9 +245,14 @@ def guard_and_registration(budget, running=None):
         checks['running_processes_registered'] = False
         details['running'] = 'not_provided'
     else:
+        try:
+            synthetic = connection_budget.section_services(budget, 'synthetic')
+            services.update((entry['name'], entry) for entry in synthetic if type(entry) is dict and 'name' in entry)
+        except connection_budget.BudgetInvalid:
+            pass  # budget_all_required_declared already reports malformed declarations
         unregistered = sorted(n for n, r in running.get('services', {}).items() if r.get('pg') and n not in services)
         over = sorted(n for n, r in running.get('services', {}).items() if r.get('pg') and n in services and r.get('processes', 0) > services[n]['processes'])
-        guards = {n: r.get('guard_children') for n, r in running.get('services', {}).items() if n in services and 'guard_workers' in services[n]}
+        guards = {n: r.get('guard_children') for n, r in running.get('services', {}).items() if n in details['guard_workers']}
         checks['running_processes_registered'] = not unregistered and not over
         checks['running_guard_children_exact'] = bool(guards) and all(v == GUARD_WORKERS for v in guards.values())
         details.update(unregistered=unregistered, over_declared=over, running_guard_children=guards)
@@ -346,7 +351,7 @@ def secret_distribution(secret_root, *, compose=None, uids=None):
                 problems.append(f'hard_linked:{name}')
             elif uids and name in uids and fi.st_uid != uids[name]:
                 problems.append(f'file_owner:{name}')
-            if name == AGENT_HOST and _SECRET_NAME.search(f.name):
+            if name in (AGENT_HOST, 'agent-host-synthetic') and _SECRET_NAME.search(f.name):
                 problems.append('agent_host_holds_service_secret')
     dispatch_open = []  # rendered Compose: 'false' closed; the unrendered example: its default-false variable reference
     if compose is not None:
@@ -357,7 +362,7 @@ def secret_distribution(secret_root, *, compose=None, uids=None):
                     problems.append(f'secret_in_environment:{svc}')
                 if key == 'REAL_DISPATCH_ENABLED' and str(value).lower() != 'false' and str(value) != DISPATCH_TEMPLATE_DEFAULT:
                     dispatch_open.append(svc)
-            if svc == AGENT_HOST:
+            if svc in (AGENT_HOST, 'agent-host-synthetic'):
                 secrets = [s if isinstance(s, str) else s.get('source', '') for s in spec.get('secrets') or []]
                 if any(_SECRET_NAME.search(s) for s in secrets):
                     problems.append('agent_host_mounts_service_secret')
@@ -458,7 +463,11 @@ BUDGET_LABEL = 'nexloop.budget-service'
 def compose_budget(budget, compose):
     """Every budget entry is opened by the declared number of containers of the rendered APP_HOST Compose (label
     nexloop.budget-service), and every container names budget entries or "none"; any difference fails."""
-    declared = {s['name']: s['processes'] for s in budget.get('services', []) if type(s) is dict}
+    synthetic = budget.get('synthetic')
+    synthetic_entries = synthetic.get('services') if type(synthetic) is dict else None
+    synthetic_entries = synthetic_entries if type(synthetic_entries) is list else []
+    entries = [*budget.get('services', []), *synthetic_entries]
+    declared = {s['name']: s['processes'] for s in entries if type(s) is dict}
     seen, problems = {}, []
     for name, spec in (compose.get('services') or {}).items():
         label = ((spec.get('labels') or {}).get(BUDGET_LABEL) or '').strip()
@@ -479,7 +488,7 @@ def compose_budget(budget, compose):
             problems.append('service_not_in_budget:' + entry)
     # NX-038 E3 wiring (L6 review 5.1): a container's --semantic-read-pool-max is exactly its budget entry's
     # semantic_read_pool_max (absent = 0), so the semantic-read pool the process opens is the one the budget counts.
-    semantic = {s['name']: s.get('semantic_read_pool_max', 0) for s in budget.get('services', []) if type(s) is dict}
+    semantic = {s['name']: s.get('semantic_read_pool_max', 0) for s in entries if type(s) is dict}
     for name, spec in (compose.get('services') or {}).items():
         label = ((spec.get('labels') or {}).get(BUDGET_LABEL) or '').strip()
         command = [str(c) for c in (spec.get('command') or [])] if type(spec.get('command')) is list else []
@@ -487,6 +496,12 @@ def compose_budget(budget, compose):
         wanted = sum(semantic.get(e, 0) for e in label.split(',')) if label and label != 'none' else 0
         if flag != str(wanted):
             problems.append('semantic_read_pool_differs:' + name)
+    from nexloop_eios.connection_budget import SYNTHETIC_WORKER
+    problems.extend(_runtime_pool_problems(synthetic_entries, compose, 'synthetic'))
+    for name, spec in (compose.get('services') or {}).items():
+        label = ((spec.get('labels') or {}).get(BUDGET_LABEL) or '').strip()
+        if (name == SYNTHETIC_WORKER or SYNTHETIC_WORKER in label.split(',')) and (name != SYNTHETIC_WORKER or label != SYNTHETIC_WORKER):
+            problems.append('synthetic_budget_label_differs:' + name)
     return {'checks': {'compose_matches_budget': not problems}, 'details': {'compose_budget': sorted(problems)}}
 
 
@@ -509,8 +524,13 @@ def simulation_compose_budget(budget, compose):
     containers, every container labelled with an entry or none), and the simulation runtime worker's pools exactly as declared."""
     section = budget.get('simulation') if type(budget.get('simulation')) is dict else {}
     result = compose_budget({'services': section.get('services') or []}, compose)
-    problems = list(result['details']['compose_budget'])
-    for entry in section.get('services') or []:
+    problems = result['details']['compose_budget'] + _runtime_pool_problems(section.get('services') or [], compose, 'simulation')
+    return {'checks': {'simulation_compose_matches_budget': not problems}, 'details': {'simulation_compose_budget': sorted(problems)}}
+
+
+def _runtime_pool_problems(entries, compose, section):
+    problems = []
+    for entry in entries:
         if type(entry) is not dict or 'guard_workers' not in entry:
             continue
         for name, spec in (compose.get('services') or {}).items():
@@ -519,10 +539,10 @@ def simulation_compose_budget(budget, compose):
             command = [str(c) for c in spec.get('command') or []] if type(spec.get('command')) is list else []
             value = lambda flag: command[command.index(flag) + 1] if flag in command[:-1] else None  # noqa: E731
             pool = str((spec.get('environment') or {}).get('NEX_EIOS_DB_POOL_MAX', '4'))
-            if (value('--guard-workers'), value('--dispatcher-pool-max') or '2', pool, value('--dispatch-loops') or '4') != (
+            if (value('--guard-workers') or '1', value('--dispatcher-pool-max') or '2', pool, value('--dispatch-loops') or '4') != (
                     str(entry['guard_workers']), str(entry['dispatcher_pool_max']), str(entry['guard_pool_max']), str(entry['dispatch_loops'])):
-                problems.append('simulation_runtime_pools_differ:' + name)
-    return {'checks': {'simulation_compose_matches_budget': not problems}, 'details': {'simulation_compose_budget': sorted(problems)}}
+                problems.append(f'{section}_runtime_pools_differ:' + name)
+    return problems
 
 
 # Compose networks <-> firewall (G-APP-SUBNET, run sheet 4.2) -------------------------------------------------------------------
@@ -744,15 +764,22 @@ def deploy_gate(spec):
             merge(glossary_tariff_copy(spec['secret_root'], load('compose_json') if spec.get('compose_json') else None, spec.get('secret_uids')))
         else:
             checks['glossary_tariff_copy_matches'] = False
+    limits = {}
     if role == 'app' and spec.get('roles_database_url_file'):
         import psycopg
         from nexloop_eios.private_configuration import read_private_text
         try:
             with psycopg.connect(read_private_text(spec['roles_database_url_file'], maximum=16384), connect_timeout=5) as c, c.transaction():
                 c.execute('set transaction read only')
+                if spec.get('connection_budget'):
+                    from nexloop_eios import connection_budget
+                    limits = connection_budget.server_limits(c)
                 merge(roles(c, admin=tuple(spec.get('admin_roles', ADMIN_ROLES)), disabled=tuple(spec.get('disabled_roles', ('nexloop_bootstrap',)))))
-        except psycopg.Error:
+        except (psycopg.Error, ValueError, OSError):
             checks['roles_readable'] = False
+    if role == 'app' and spec.get('connection_budget'):
+        from nexloop_eios import connection_budget
+        merge(connection_budget.server_report(load('connection_budget'), **limits))
     if role == 'app' and spec.get('agent_host_config'):
         # The Agent Host's runtime configuration is owned by the Host uid (10020); the gate runs as root, so it reads it by that
         # uid (agent_host_config_uid, written by gate_dir) and reports why it could not.

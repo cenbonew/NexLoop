@@ -236,7 +236,7 @@ def test_the_manifest_claimants_are_validated_and_applied_through_the_definer_fu
     from pathlib import Path
     from nexloop_eios import service_grants as G
     manifest = G.load(Path(__file__).resolve().parents[1] / 'deploy/authorization/service-grants.v1.json')
-    assert manifest['queue_claimants'] == []  # nobody can lease the synthetic queue until its worker is deployed
+    assert G.queue_claimant_plan(manifest) == {'synthetic': {'nexloop-service-synthetic-runtime-worker-principal'}}
     worker = next(p for p in manifest['principals'] if p['role'] == 'runtime_worker')
     lane = dict(worker, role='lane_worker_test', subject_id='nexloop-service-lane-test', principal_id='nexloop-service-lane-test-principal',
                 credential_id='nexloop-service-lane-test-key', credential_reference='lane_worker_test', application_id='eios:application:nexloop-lane-test')

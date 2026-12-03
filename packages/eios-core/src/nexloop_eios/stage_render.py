@@ -132,6 +132,9 @@ PARAMETERS = {
     'EFFECT_EGRESS_CIDR': _cidr, 'ENTERPRISE_ENDPOINT_ADDR': _addr, 'ENTERPRISE_ENDPOINT_PORT': _remote_port,
     # G-CLAIM-EGRESS: the claim workers' own egress network (model allowlist and DATA_HOST PostgreSQL).
     'CLAIM_EGRESS_CIDR': _cidr,
+    'SYNTH_WORKER_ADDR': _addr, 'SYNTH_HOST_ADDR': _addr,
+    'NEXLOOP_LANE_QUEUE_ENFORCE': _match(re.compile(r'check|enforce')),
+    'SYNTH_SIGNING_KEY_ID': _match(re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')),
     'SYNTH_LANE_CIDR': _cidr, 'SYNTH_LANE_BRIDGE': _match(re.compile(r'nx-synth')),
     # NX-035 M8: the pgBackRest TLS server on APP_HOST (repo1); only DATA_HOST may connect to it.
     'PGBACKREST_TLS_PORT': _port,

@@ -1,0 +1,12 @@
+{
+  "guard_url": "https://127.0.0.1:8200/internal/v1/runtime/authorize",
+  "guard_key_file": "/run/secrets/synth_host_guard_key",
+  "guard_ca_file": "/run/secrets/synth_guard_ca",
+  "runtime_profile": "deterministic-test",
+  "cost_currency": "CNY",
+  "effect_tools": true,
+  "maximum_active_runs": 1,
+  "run_admission_wait_ms": 500,
+  "deterministic_protocols": true,
+  "plan_outcome_tool": true
+}

@@ -23,3 +23,17 @@ def test_cli_check_and_render_only_numbers(capsys):
     assert 'nexloop_refusals_last_5m{key="NXB01",tenant="t",world="real"} 2' in text
     assert 'nexloop_cost_budgets_consumed{key="model",tenant="t",world="real"} 2.5' in text
     assert 'CNY' not in text and 'unavailable' not in text
+
+
+def test_v41_adds_the_synthetic_queue_age_rule():
+    from test_relay_reply_alert_pg import covered
+
+    previous = load_rules(RULES.with_name('alert-rules.v40.json'))
+    current = load_rules(RULES.with_name('alert-rules.v41.json'))
+    assert current['version'] == 41 and current['rules'][:-1] == previous['rules']
+    rule = current['rules'][-1]
+    assert (rule['rule_id'], rule['metric'], rule['condition'], rule['threshold'], rule['for_seconds']) == (
+        'synthetic_queue_stalled', 'queues.synthetic.oldest_pending_seconds', 'gt', 600, 0)
+    for queues in ({}, {'operations': {'oldest_pending_seconds': 900}}, {'synthetic': {'oldest_pending_seconds': None}}):
+        assert covered({'rules': [rule]}, {'queues': queues}) == (0, 1)
+    assert covered({'rules': [rule]}, {'queues': {'synthetic': {'oldest_pending_seconds': 601}}}) == (1, 1)

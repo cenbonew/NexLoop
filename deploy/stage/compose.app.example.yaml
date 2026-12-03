@@ -508,6 +508,90 @@ services:
     secrets: [outreach_sender_dsn, outreach_sender_pg_client_cert, outreach_sender_pg_client_key, outreach_sender_credential, signing_key, pg_ca]
     labels:
       nexloop.budget-service: outreach-sender
+  runtime-worker-synthetic:
+    image: ${BACKEND_IMAGE:?backend image by digest}
+    restart: unless-stopped
+    read_only: true
+    init: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    dns: [127.0.0.1]
+    healthcheck:
+      test: [CMD, python3, -c, "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 2).close()", "${GUARD_PORT:?port}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      synth_lane:
+        ipv4_address: "${SYNTH_WORKER_ADDR:?lane address}"
+    # Both TLS endpoints require loopback. Forward only the two lane ports and restart if either process exits.
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        python -m nexloop_eios.loopback_relay --rule "127.0.0.1:${HOST_INTERNAL_PORT:?port}=${SYNTH_HOST_ADDR:?lane peer}:${HOST_INTERNAL_PORT:?port}" --rule "${SYNTH_WORKER_ADDR:?lane address}:${GUARD_PORT:?port}=127.0.0.1:${GUARD_PORT:?port}" &
+        relay=$$!
+        nexloop-runtime-worker "$$@" &
+        service=$$!
+        trap 'kill "$$service" "$$relay" 2>/dev/null || true; wait || true' EXIT
+        trap 'exit 0' TERM INT
+        wait -n
+      - --
+    command: [--database-url-file, /run/secrets/synth_runtime_worker_dsn, --service-credential-file, /run/secrets/synth_runtime_worker_credential,
+              --signing-key-file, /run/secrets/synth_signing_key, --signing-key-id, "${SYNTH_SIGNING_KEY_ID:?signing key id}", --artifact-root,
+              /var/lib/nexloop/artifacts, --host-control-key-file, /run/secrets/synth_host_control_key, --host-ca-file, /run/secrets/synth_host_ca,
+              --guard-key-file, /run/secrets/synth_guard_transport_key, --guard-certificate-file, /run/secrets/synth_guard_cert, --guard-tls-key-file,
+              /run/secrets/synth_guard_key, --guard-workers, "1", --dispatcher-pool-max, "2", --dispatch-loops, "1", --guard-port, "${GUARD_PORT:?guard port}",
+              --host-origin, "https://127.0.0.1:${HOST_INTERNAL_PORT:?Host port}", --world, real, --queue, synthetic]
+    environment:
+      NEXLOOP_LANE_QUEUE_ENFORCE: "${NEXLOOP_LANE_QUEUE_ENFORCE:-check}"
+      NEX_EIOS_DB_POOL_MAX: "2"
+    volumes:
+      - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
+    secrets: [synth_runtime_worker_dsn, synth_runtime_worker_pg_client_cert, synth_runtime_worker_pg_client_key, synth_runtime_worker_credential, synth_signing_key, synth_pg_ca, synth_guard_transport_key, synth_guard_cert, synth_guard_key, synth_host_control_key, synth_host_ca]
+    labels:
+      nexloop.budget-service: runtime-worker-synthetic
+
+  agent-host-synthetic:
+    image: ${AGENT_HOST_IMAGE:?Agent Host image by digest}
+    restart: unless-stopped
+    read_only: true
+    init: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    dns: [127.0.0.1]
+    healthcheck:
+      test: [CMD, python3, -c, "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 2).close()", "${HOST_INTERNAL_PORT:?port}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      synth_lane:
+        ipv4_address: "${SYNTH_HOST_ADDR:?lane address}"
+    # Both TLS endpoints require loopback. Forward only the two lane ports and restart if either process exits.
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        python3 /opt/nexloop/scripts/loopback_relay.py --rule "127.0.0.1:${GUARD_PORT:?port}=${SYNTH_WORKER_ADDR:?lane peer}:${GUARD_PORT:?port}" --rule "${SYNTH_HOST_ADDR:?lane address}:${HOST_INTERNAL_PORT:?port}=127.0.0.1:${HOST_INTERNAL_PORT:?port}" &
+        relay=$$!
+        python3 /opt/nexloop/scripts/agent_host.py "$$@" &
+        service=$$!
+        trap 'kill "$$service" "$$relay" 2>/dev/null || true; wait || true' EXIT
+        trap 'exit 0' TERM INT
+        wait -n
+      - --
+    user: "${AGENT_HOST_UID:?Agent Host UID}:${AGENT_HOST_UID:?Agent Host UID}"
+    volumes:
+      - ${NEXLOOP_ROOT:?root}/data/runtime-synthetic:/private/runtime
+    command: [--node, /usr/local/bin/node, --runtime-root, /private/runtime, --internal-key-file, /run/secrets/synth_host_transport_key,
+              --port, "${HOST_INTERNAL_PORT:?Host port}", --tls-certificate-file, /run/secrets/synth_host_cert, --tls-key-file, /run/secrets/synth_host_key,
+              --runtime-config-file, /run/secrets/synth_host_runtime_config]
+    secrets: [synth_host_cert, synth_host_key, synth_host_transport_key, synth_guard_ca, synth_host_guard_key, synth_host_runtime_config]
+    labels:
+      nexloop.budget-service: none
 networks:
   # G-APP-SUBNET (run sheet 4.2, 2026-10-15): the application network's subnet is fixed to APP_CONTAINER_CIDR, the source the
   # APP_HOST nft rules match (app-host.nft.template, NX-037 D4). Without it Docker picks a subnet and those rules never match.
@@ -687,3 +771,20 @@ secrets:
   outreach_sender_pg_client_cert: {file: "${NEXLOOP_ROOT:?root}/secrets/outreach-sender/pg-client.crt"}
   outreach_sender_pg_client_key: {file: "${NEXLOOP_ROOT:?root}/secrets/outreach-sender/pg-client.key"}
   outreach_sender_credential: {file: "${NEXLOOP_ROOT:?root}/secrets/outreach-sender/service-credential"}
+  synth_runtime_worker_dsn: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/dsn"}
+  synth_runtime_worker_pg_client_cert: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/pg-client.crt"}
+  synth_runtime_worker_pg_client_key: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/pg-client.key"}
+  synth_runtime_worker_credential: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/service-credential"}
+  synth_signing_key: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/signing.key"}
+  synth_pg_ca: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/db-ca.crt"}
+  synth_guard_transport_key: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/guard-transport.key"}
+  synth_guard_cert: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/guard.crt"}
+  synth_guard_key: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/guard.key"}
+  synth_host_control_key: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/host-control.key"}
+  synth_host_ca: {file: "${NEXLOOP_ROOT:?root}/secrets/runtime-worker-synthetic/host-ca.crt"}
+  synth_host_cert: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/server.crt"}
+  synth_host_key: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/server.key"}
+  synth_host_transport_key: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/transport.key"}
+  synth_guard_ca: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/guard-ca.crt"}
+  synth_host_guard_key: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/guard-transport.key"}
+  synth_host_runtime_config: {file: "${NEXLOOP_ROOT:?root}/secrets/agent-host-synthetic/runtime-config.json"}
