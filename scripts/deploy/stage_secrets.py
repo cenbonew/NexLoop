@@ -925,6 +925,13 @@ def control_budget_targets(out):
     return value['control_ids']
 
 
+def _action_lifecycle_owner_grants():
+    from nexloop_eios import workbench_roles as W
+
+    roles = W.load(ROOT / 'deploy/authorization/workbench-roles.v1.json')
+    return sorted(r for r in roles['roles']['owner'] if r.startswith('eios:action:nexloop.action_definition.'))
+
+
 def register(out, *, tenant, database_url_file, signing_key_id, credential_expires_at, dry_run=False,
              grants_path=GRANTS, principals_path=PRINCIPALS):
     """Phase B: the service principals of the stage, their grants and their credentials through the trusted configuration
@@ -944,7 +951,7 @@ def register(out, *, tenant, database_url_file, signing_key_id, credential_expir
         if follow['refused']:
             raise G.ServiceGrantsRejected('follow_latest_refused')
     if dry_run:
-        return {'dry_run': True, 'follow_latest': follow, 'principals': sorted(p['role'] for p in manifest['principals']),
+        return {'dry_run': True, 'follow_latest': follow, 'workbench_owner_grants': _action_lifecycle_owner_grants(), 'principals': sorted(p['role'] for p in manifest['principals']),
                 # The public form: a private target id is never printed, only counted.
                 'grants': sorted(f"{g['principal']} {g['resource_type']} {g['resource_id']} {','.join(g['operations'])}" for g in listed['grants']),
                 'control_budget_targets': len(targets), 'private_object_grants': private_grants,
@@ -1379,8 +1386,10 @@ def publish_main(args):
     counts = {'object_types': len(compiled['object_types']), 'actions': len(compiled['actions']), 'functions': len(compiled['functions']),
               **({'stage_manifest': compiled['stage_manifest']} if 'stage_manifest' in compiled else {})}
     emitted = emit_worker_config(args.emit_config) if args.emit_config else None
+    dry_run_details = {'workbench_owner_grants': _action_lifecycle_owner_grants()} if args.dry_run else {}
     if args.dry_run and not (args.configurator_dsn_file or args.bootstrap_dsn_file):
-        return {'dry_run': True, 'compared': False, **counts, 'emitted': emitted}
+        return {'dry_run': True, 'compared': False, **counts, **dry_run_details,
+                'actions_to_publish': sorted(a['definition']['stable_name'] for a in compiled['actions']), 'emitted': emitted}
     if not args.signing_key_id or bool(args.configurator_dsn_file) == bool(args.bootstrap_dsn_file):
         raise Refused('publish needs one of --configurator-dsn-file / --bootstrap-dsn-file and --signing-key-id (or --dry-run alone)')
     signing = Path(args.out) / 'management' / 'signing.key.hex'
@@ -1392,7 +1401,7 @@ def publish_main(args):
     else:
         with configurator_window(args.bootstrap_dsn_file) as dsn:
             result = run(dsn)
-    return {**result, 'emitted': emitted}
+    return {**result, **dry_run_details, 'emitted': emitted}
 
 
 def credential_main(args):

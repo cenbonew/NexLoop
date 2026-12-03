@@ -2280,6 +2280,11 @@
       "version": "0456",
       "name": "0456_synthetic_lane_queue.sql",
       "sha256": "465e8a7ec3ddcf2b40186f3b8bbbd7660db2b580d357b34cf38d78bc03543f93"
+    },
+    {
+      "version": "0457",
+      "name": "0457_nx066_action_definition_lifecycle.sql",
+      "sha256": "2f27d374e4e36cc8ca8f5e8387751474f23ffcb18109ff960d74251ea93a1b1d"
     }
   ]
 }

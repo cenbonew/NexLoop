@@ -1,4 +1,5 @@
 """Durable frozen ActionClaimPort; no ontology or external-effect write grant."""
+from contextlib import nullcontext
 from datetime import UTC,datetime,timedelta
 from nexloop_eios.signing import SIGNED_COMMAND_TTL
 import hashlib
@@ -29,9 +30,15 @@ _ERRORS={
 }
 
 class PostgresActionClaimPort:
-    def __init__(self,pool,session,signer):
+    def __init__(self,pool,session,signer,*,write_connection=None):
         self.pool,self.session,self.signer=pool,session,signer
-        with pool.connection() as c:verify_application_role(c)
+        self._write_connection=write_connection
+        with self._checkout_for_write() as c:verify_application_role(c)
+
+    def _checkout_for_write(self):
+        # Resolve authority through the pool. Only the claim command uses the
+        # caller's transaction when it must commit together with dispatch.
+        return self.pool.connection() if self._write_connection is None else nullcontext(self._write_connection)
 
     def _execute(self,command,model,verb,result_model):
         try:
@@ -61,7 +68,7 @@ class PostgresActionClaimPort:
         text=canonical_payload(claims)
         signature=hmac.new(self.signer.material,('nexloop-action-command-v1:'+text).encode(),'sha256').hexdigest()
         try:
-            with self.pool.connection() as c,c.transaction():
+            with self._checkout_for_write() as c,c.transaction():
                 verify_application_role(c)
                 row=c.execute('select authz.nexloop_action_claim_command(%s,%s,%s,%s,%s)',
                    (self.session.token_digest,self.session.world,text,signature,payload)).fetchone()[0]

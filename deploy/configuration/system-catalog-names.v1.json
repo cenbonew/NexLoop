@@ -1031,6 +1031,16 @@
       "source": "deploy/configuration/business-actions.v1.json"
     },
     {
+      "stable_name": "nexloop.action_definition.retire",
+      "version": 1,
+      "source": "deploy/configuration/business-actions.v1.json"
+    },
+    {
+      "stable_name": "nexloop.action_definition.reactivate",
+      "version": 1,
+      "source": "deploy/configuration/business-actions.v1.json"
+    },
+    {
       "stable_name": "nexloop.machine_key.issue",
       "version": 1,
       "source": "deploy/configuration/business-actions.v1.json"
