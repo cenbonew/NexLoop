@@ -806,6 +806,13 @@ REGISTRY = [
     # L6 G1 on 0431: the shadow's tenant lookup catches only the identity refusal (42501); any other error is raised.
     Allowed('action_input_tenant_narrow', 'authz.nexloop_action_input_tenant', 'exception when insufficient_privilege instead of others; nothing else',
             ((re.escape('exception when insufficient_privilege then'), 'exception when others then'),)),
+    # Review 2026-12-04 on 0438: the browser fallback asks the live-session snapshot, never the bearer-digest locator alone.
+    Allowed('action_input_tenant_live_session', 'authz.nexloop_action_input_tenant',
+            'the browser fallback reads the tenant from authz.nexloop_browser_identity_snapshot (its 42501 is no tenant) instead of '
+            'authz.nexloop_browser_token_realms; nothing else',
+            ((re.escape("begin\n   v:=authz.nexloop_browser_identity_snapshot(p_digest,p_world)->'binding'->>'tenant_id';\n"
+                        "  exception when insufficient_privilege then v:=null;\n  end;"),
+              'select r.tenant_id into v from authz.nexloop_browser_token_realms r where r.token_digest=p_digest;'),)),
     # 0450 (recall of hidden properties, L6 2026-11-11): a property hidden in the version read yields no definition row.
     Allowed('recall_hidden_properties', 'ontology.nexloop_recall_definition_rows',
             "a property whose visibility is 'hidden' is skipped (and pg_temp last in search_path); nothing else",
