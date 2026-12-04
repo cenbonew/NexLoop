@@ -57,7 +57,9 @@ source releases.
 | pytest | 8.4.2 | MIT |
 | pytest-xdist | 3.8.0 | MIT |
 | pyyaml | 6.0.3 | MIT |
+| ruff | 0.16.10 | MIT |
 | sortedcontainers | 2.4.0 | Apache-2.0 |
+| ty | 1.1.0 | MIT |
 
 ## Node packages (pnpm-lock.yaml): runtime
 
