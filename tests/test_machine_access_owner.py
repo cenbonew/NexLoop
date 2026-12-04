@@ -29,6 +29,7 @@ BODIES = {
     'revoke_machine_key': {'key_id': KEY_ID, 'reason': 'Trial complete'},
     'register_machine_client': {'client_id': 'example-client', 'display_name': 'Example', 'purpose': 'Trial'},
     'activate_machine_client': {'client_id': 'example-client', 'reason': 'Resume trial'},
+    'deactivate_machine_client': {'client_id': 'example-client', 'reason': 'Trial complete'},
 }
 
 
@@ -232,18 +233,23 @@ def test_issue_write_failure_reports_key_id_without_secret(desk, invoke, tmp_pat
     assert_session(desk, 'issue_machine_key')
 
 
-@pytest.mark.parametrize('operation', ['grant_machine_capability', 'revoke_machine_grant', 'revoke_machine_key'])
-def test_action_intent_and_logout(desk, invoke, operation, capsys):
+@pytest.mark.parametrize('operation, extra', [
+    ('grant_machine_capability', ()),
+    ('revoke_machine_grant', ()),
+    ('revoke_machine_key', ()),
+    ('deactivate_machine_client', ('--allow-register',)),
+])
+def test_action_intent_and_logout(desk, invoke, operation, extra, capsys):
     body = BODIES[operation]
     desk.action_response = (200, {k: v for k, v in body.items() if k in ('client_id', 'key_id')})
-    assert invoke(operation, stdin='synthetic\n') == 0
+    assert invoke(operation, stdin='synthetic\n', extra=extra) == 0
     assert_session(desk, operation)
     desk.action_response = (200, {'replayed': True, 'operation': operation})
-    assert invoke(operation, body=dict(reversed(list(body.items()))), stdin='synthetic\n') == 0
+    assert invoke(operation, body=dict(reversed(list(body.items()))), stdin='synthetic\n', extra=extra) == 0
     assert_session(desk, operation)
     first, second = desk.requests[1], desk.requests[4]
     assert first[2] == second[2] == body
-    assert first[1]['Idempotency-Key'] == second[1]['Idempotency-Key']
+    assert first[1]['Idempotency-Key'] == second[1]['Idempotency-Key'] == cli.idempotency_key(operation, body)
     if 'reason' in body:
         assert first[1]['Idempotency-Key'] != cli.idempotency_key(operation, {**body, 'reason': 'Different reason'})
     assert capsys.readouterr().out.splitlines() == ['{"status": 200}'] * 2
@@ -325,9 +331,24 @@ def test_truncated_response_is_unknown_even_if_received_json_is_valid(desk, invo
     assert_session(desk, 'grant_machine_capability')
 
 
-@pytest.mark.parametrize('operation', ['register_machine_client', 'activate_machine_client'])
-def test_register_and_activate_require_explicit_flag(desk, invoke, operation):
+@pytest.mark.parametrize('operation', ['register_machine_client', 'activate_machine_client', 'deactivate_machine_client'])
+def test_machine_client_lifecycle_requires_explicit_flag(desk, invoke, operation, capsys):
     assert invoke(operation, stdin='synthetic\n') == 2
+    assert '--allow-register' in capsys.readouterr().err
     assert not desk.requests
     assert invoke(operation, stdin='synthetic\n', extra=('--allow-register',)) == 0
     assert_session(desk, operation)
+
+
+@pytest.mark.parametrize('body, error', [
+    ({'client_id': 'example-client'}, 'invalid Action fields'),
+    ({'client_id': 'example-client', 'purpose': 'Trial complete'}, 'invalid Action fields'),
+    ({**BODIES['deactivate_machine_client'], 'request_id': 'extra'}, 'invalid Action fields'),
+    ({**BODIES['deactivate_machine_client'], 'client_id': 'Example_Client'}, 'invalid Action body'),
+    ({**BODIES['deactivate_machine_client'], 'reason': '   '}, 'invalid Action body'),
+    ({**BODIES['deactivate_machine_client'], 'reason': 'x' * 501}, 'invalid Action body'),
+])
+def test_deactivate_refuses_invalid_body(desk, invoke, body, error, capsys):
+    assert invoke('deactivate_machine_client', body=body, stdin='synthetic\n', extra=('--allow-register',)) == 2
+    assert error in capsys.readouterr().err
+    assert not desk.requests

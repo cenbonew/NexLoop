@@ -161,4 +161,6 @@ security find-generic-password -s '<KEYCHAIN_SERVICE>' -a '<KEYCHAIN_ACCOUNT>' -
 
 已有机器主体可直接执行上述步骤。确需登记或重新启用时，分别使用 `register_machine_client`（`client_id`、`display_name`、`purpose`）或 `activate_machine_client`（`client_id`、`reason`），并显式加 `--allow-register`。
 
+试用窗口结束时，负责人可使用 `deactivate_machine_client`（`client_id`、`reason`）停用机器主体，并显式加 `--allow-register`。
+
 可选的顶层 `reason` 只参与生成幂等键。相同配置重跑时复用原意图，Action 请求体仍使用 `body` 中的字段。遇到 `unknown` 或签发重放冲突时，停止重试并先对账。签发成功但明文写入失败时，CLI 返回 `issued_secret_lost` 和 `key_id`，并以非零状态退出。遇到 `issued_secret_lost` 或带有 `key_id` 的 `issuance_unverified`，先用回执里的 `key_id` 吊销该密钥，再用不同的顶层 `reason` 发起新的签发意图。若 `issuance_unverified` 的 `key_id` 为 `null`，停止重试并先对账。
