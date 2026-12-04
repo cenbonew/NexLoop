@@ -1,4 +1,5 @@
 """Same-origin Human browser authentication; server-owned realm, private PG."""
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -71,6 +72,22 @@ def client_ip_resolver(config):
     return SocketPeer()
 
 
+BODY_SECONDS=5
+class _BodyTimeout(Exception):pass
+async def _bounded_body(request,limit):
+    """The request body, read before any session exists: at most `limit` bytes (ValueError beyond) and at most BODY_SECONDS for the
+    whole of it (_BodyTimeout), as web_chat_http and machine_http bound theirs. Without the time bound a client that sends its
+    headers and then no body, or one byte at a time, holds the request open for as long as it likes."""
+    data=b''
+    try:
+        async with asyncio.timeout(BODY_SECONDS):
+            async for part in request.stream():
+                data+=part
+                if len(data)>limit:raise ValueError()
+    except TimeoutError:raise _BodyTimeout() from None
+    return data
+
+
 def login_username_key(username):
     """The username dimension of the login rate limit (L6 C11): NFKC, trimmed, case-folded, so case and width variants of one
     account share one bucket. Only an HMAC digest of it is stored (browser_rate_limits.client_digest)."""
@@ -129,14 +146,12 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
         if not same_origin(request):return response('forbidden',403)
         try:
             if request.headers.get('content-type','').split(';')[0]!='application/json':return response('invalid_request',400)
-            data=b''
-            async for part in request.stream():
-                data+=part
-                if len(data)>8192:return response('invalid_request',400)
+            data=await _bounded_body(request,8192)
             import json
             body=json.loads(data)
             from starlette.concurrency import run_in_threadpool
             return await run_in_threadpool(login_work,request,body)
+        except _BodyTimeout:return response('request_timeout',408)
         except (ValueError,UnicodeError):return response('invalid_request',400)
         except Exception:return response('dependency_unavailable',503)
     def notices(store,session,days):
@@ -275,14 +290,12 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             if not same_origin(request):return response('forbidden',403)
             try:
                 if request.headers.get('content-type','').split(';')[0]!='application/json':return response('invitation_invalid',400)
-                data=b''
-                async for part in request.stream():
-                    data+=part
-                    if len(data)>4096:return response('invitation_invalid',400)
+                data=await _bounded_body(request,4096)
                 import json
                 body=json.loads(data)
                 from starlette.concurrency import run_in_threadpool
                 return await run_in_threadpool(accept_work,request,body)
+            except _BodyTimeout:return response('request_timeout',408)
             except (ValueError,UnicodeError):return response('invitation_invalid',400)
             except Exception:return response('dependency_unavailable',503)
         @routes.post('/password/reset')
@@ -290,14 +303,12 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             if not same_origin(request):return response('forbidden',403)
             try:
                 if request.headers.get('content-type','').split(';')[0]!='application/json':return response('reset_invalid',400)
-                data=b''
-                async for part in request.stream():
-                    data+=part
-                    if len(data)>4096:return response('reset_invalid',400)
+                data=await _bounded_body(request,4096)
                 import json
                 body=json.loads(data)
                 from starlette.concurrency import run_in_threadpool
                 return await run_in_threadpool(reset_work,request,body)
+            except _BodyTimeout:return response('request_timeout',408)
             except (ValueError,UnicodeError):return response('reset_invalid',400)
             except Exception:return response('dependency_unavailable',503)
     if member_resets:
@@ -507,10 +518,9 @@ def _oidc_routes(routes,config,*,cookie,services,resolver,response):
         if request.headers.get('host')!=urlsplit(config.origin).netloc:return response('forbidden',403)
         if request.headers.get('content-type','').split(';')[0].strip()!='application/x-www-form-urlencoded':
             return JSONResponse({'error':'invalid_request'},status_code=400,headers={'Cache-Control':'no-store'})
-        raw=b''
-        async for chunk in request.stream():
-            raw+=chunk
-            if len(raw)>16384:return JSONResponse({'error':'invalid_request'},status_code=400,headers={'Cache-Control':'no-store'})
+        try:raw=await _bounded_body(request,16384)
+        except _BodyTimeout:return JSONResponse({'error':'invalid_request'},status_code=408,headers={'Cache-Control':'no-store'})
+        except ValueError:return JSONResponse({'error':'invalid_request'},status_code=400,headers={'Cache-Control':'no-store'})
         from starlette.concurrency import run_in_threadpool
         try:return await run_in_threadpool(backchannel_work,request,provider_id,raw)
         except Exception as failure:

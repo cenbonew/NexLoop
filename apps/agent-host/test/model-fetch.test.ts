@@ -22,11 +22,15 @@ process.on('exit',()=>rmSync(directory,{recursive:true,force:true}));
 /** silent: how many first connections stay TCP-only (never answer TLS); onRequest: the HTTPS handler. */
 async function server(silent:number,onRequest:(request:import('node:http').IncomingMessage,response:import('node:http').ServerResponse)=>void){
   const secure=https.createServer({key,cert},onRequest);
-  const held:net.Socket[]=[];let connections=0;
-  const front=net.createServer(socket=>{connections++;if(connections<=silent){held.push(socket);socket.on('error',()=>{});return;}secure.emit('connection',socket);});
+  const held:net.Socket[]=[];let connections=0,open=0;
+  const front=net.createServer(socket=>{connections++;open++;socket.once('close',()=>{open--;});if(connections<=silent){held.push(socket);socket.on('error',()=>{});return;}secure.emit('connection',socket);});
   await new Promise<void>(resolve=>front.listen(0,'127.0.0.1',resolve));
   closers.push(()=>{for(const s of held)s.destroy();front.close();secure.close();});
-  return {url:`https://127.0.0.1:${(front.address() as net.AddressInfo).port}/v1/models`,connections:()=>connections};
+  return {url:`https://127.0.0.1:${(front.address() as net.AddressInfo).port}/v1/models`,connections:()=>connections,open:()=>open};
+}
+/** Polls until the condition holds or the time is up; the caller asserts the condition afterwards. */
+async function eventually(condition:()=>boolean,ms:number){
+  for(const end=Date.now()+ms;!condition()&&Date.now()<end;)await new Promise(resolve=>setTimeout(resolve,20));
 }
 
 describe('the model provider connection',()=>{
@@ -72,6 +76,26 @@ describe('the model provider connection',()=>{
     const seen:(ConnectFailure|null)[]=[];
     await expect(modelFetch({timeoutMs:2000,retries:2,ca:cert},failure=>seen.push(failure))(s.url,{signal:controller.signal})).rejects.toThrow();
     expect(s.connections()).toBe(1);
+  });
+
+  it('an answered call does not leave its connection open: the per-call Agent is closed once the body was read',async()=>{
+    // The provider offers a long keep-alive; before the fix every answered call kept one idle socket for that long.
+    const s=await server(0,(request,response)=>{request.resume();response.writeHead(200,{'content-type':'application/json','keep-alive':'timeout=120'});response.end('{"ok":true}');});
+    const fetch=modelFetch({timeoutMs:2000,retries:0,ca:cert});
+    for(let call=0;call<3;call++)expect(await (await fetch(s.url,{method:'POST',body:'{}',headers:{'content-type':'application/json'}})).json()).toEqual({ok:true});
+    expect(s.connections()).toBe(3);
+    await eventually(()=>s.open()===0,2000);
+    expect(s.open()).toBe(0);
+  });
+
+  it('closing the Agent does not cut a streamed answer short: the whole body arrives, then the connection closes',async()=>{
+    const s=await server(0,(request,response)=>{request.resume();response.writeHead(200,{'content-type':'text/event-stream','keep-alive':'timeout=120'});
+      response.write('data: one\n\n');setTimeout(()=>{response.write('data: two\n\n');setTimeout(()=>response.end('data: [DONE]\n\n'),200);},200);});
+    const response=await modelFetch({timeoutMs:2000,retries:0,ca:cert})(s.url,{method:'POST',body:'{}'});
+    expect(s.open()).toBe(1);
+    expect(await response.text()).toBe('data: one\n\ndata: two\n\ndata: [DONE]\n\n');
+    await eventually(()=>s.open()===0,2000);
+    expect(s.open()).toBe(0);
   });
 
   it('through the actual DeepSeek SDK path (trusted profile): a stalled handshake is retried and the provider answers once',async()=>{

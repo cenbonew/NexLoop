@@ -63,6 +63,9 @@ export function modelFetch(options:ModelConnectOptions,observe?:(failure:Connect
       try{
         const response=await undiciFetch(input as never,{...(init as object),dispatcher:agent} as never);
         observe?.(null);
+        // The Agent serves this one call only: close() waits for the answer's body to end (or be cancelled), then closes the
+        // socket, so an answered call does not keep an idle keep-alive connection for as long as the provider offers.
+        void agent.close().catch(()=>{});
         return response as unknown as Response;
       }catch(error){
         void agent.close().catch(()=>{});
