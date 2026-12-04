@@ -5428,6 +5428,18 @@
         "ref": "sha256:ad5af26b83ab7bf036e0f02fb697af6c18ccfe57fedbd292cdeafcfffca9f561",
         "summary": "0455 原 L6 独审通过，可组批送完整 CI。455 个迁移摘要核对通过，前 454 条与父提交一致。独审三组分别 133、6、4 项通过，无失败或跳过；涵盖跨世界拒绝无副作用、同世界换钥恢复、0454 升级及重复 bootstrap。完整 CI 与 stage test 机器生命周期待验。",
         "recorded_at": "2026-11-24T20:54:54+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "ddcce934",
+        "summary": "owner 工具 machine_access_owner.py 增加 deactivate_machine_client，与登记、启用同样须带 --allow-register；随批次 208 合入 main 6d780301（CI 通过，L6 PASS，无迁移）。执行人：Codex；审查：调度、L6。",
+        "recorded_at": "2026-12-04T17:55:00+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "stage C-3 认证检查（执行卡 r7，私有证据目录）",
+        "summary": "stage 真实环境，2026-12-04 07:49–08:38Z。机器客户端依次：登记 → 签发 test world 密钥（scope object.add_note）→ 无 grant 时 prepare 返回 403 not_permitted → 授权后对不可见对象返回 404 not_found → 撤权 → 吊销后返回 401 → 停用（inactive）。读回：主体与 grant 修订 1|2|0；生命周期审计 6 条，顺序正确，无 machine.intent.*；全库未过期的 active 机器密钥为 0。偏差 4 处已记录并经 L6 认可。执行人：负责人（owner 操作）、调度（读回与探测）；判定：L6 PASS。残留缺口原句：stage test world 的正向写入未做，不声称完成；C-1 加 (b) 留作后续任务。正向写入段改在隔离环境做（K1，待执行）。",
+        "recorded_at": "2026-12-04T17:55:00+08:00"
       }
     ]
   },
