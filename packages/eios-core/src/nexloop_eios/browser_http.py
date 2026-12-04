@@ -17,6 +17,22 @@ COOKIE='__Host-nexloop_session'
 # NX-028: the owner workbench is its own browser application with its own login realm and cookie (D1).
 WORKBENCH_COOKIE='__Host-nexloop_workbench'
 
+def _unavailable(response,what,failure):
+    """A request that ends as dependency_unavailable (503) says so in the log first: the exception's type, the type of the exception it
+    was raised from (the identity services raise IdentityUnavailable `from None`, which keeps the original as __context__) and the code
+    line that raised that original; never a message (a message may carry a value of the request or of the database). A programming error
+    is then told apart from a dependency that is down; the answer to the client is unchanged."""
+    import logging,traceback
+    root=failure
+    for _ in range(8):
+        earlier=root.__cause__ or root.__context__
+        if earlier is None:break
+        root=earlier
+    frames=traceback.extract_tb(root.__traceback__)
+    at=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else None
+    logging.getLogger('nexloop.workbench').warning('%s unavailable %s',what,{'reason':type(failure).__name__,'cause':type(root).__name__,'at':at})
+    return response('dependency_unavailable',503)
+
 @dataclass(frozen=True)
 class BrowserConfiguration:
     identity_database_url_file:Path
@@ -123,7 +139,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             return result
         except CredentialInvalid:return response('unauthenticated',401)
         except (ValueError,UnicodeError):return response('invalid_request',400)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'login',failure)
     @routes.post('/login')
     async def login(request:Request):
         if not same_origin(request):return response('forbidden',403)
@@ -138,7 +154,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             from starlette.concurrency import run_in_threadpool
             return await run_in_threadpool(login_work,request,body)
         except (ValueError,UnicodeError):return response('invalid_request',400)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'login',failure)
     def notices(store,session,days):
         from nexloop_eios.browser_identity import verify_identity_role
         with store.pool.connection() as c,c.transaction():
@@ -162,7 +178,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
                     logging.getLogger('nexloop.workbench').warning('reset notices unavailable %s',{'reason':type(failure).__name__})
             return JSONResponse({**view(current),**extra},headers={'Cache-Control':'no-store'})
         except CredentialInvalid:return response('unauthenticated',401)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'session',failure)
     if member_resets:
         @routes.get('/reset-history')
         def reset_history(request:Request):
@@ -172,7 +188,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
                 current=sessions.inspect(request.cookies.get(COOKIE,''))
                 return JSONResponse({'resets':notices(store,current,90)},headers={'Cache-Control':'no-store'})
             except CredentialInvalid:return response('unauthenticated',401)
-            except Exception:return response('dependency_unavailable',503)
+            except Exception as failure:return _unavailable(response,'reset history',failure)
         def reset_work(request,body):
             # NX-058 §2 (I3, R4): no session; the tenant is the server's (config.tenant_id), never the body's. The body is the code
             # and the new password only (no username: nothing to enumerate, no per-name bucket to exhaust). One answer for every
@@ -184,7 +200,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             from nexloop_eios.identity_password_reset import password_problem
             invalid=lambda:response('reset_invalid',400)  # noqa: E731
             try:key=W.load_key(config.identity_token_key_file)
-            except Exception:return response('dependency_unavailable',503)
+            except Exception as failure:return _unavailable(response,'reset key',failure)
             store,op,sessions=services(request)
             address=resolver.resolve(request)
             limiter=PostgresBrowserRateLimiter(store.pool,identity_operator=True)
@@ -228,7 +244,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             from nexloop_eios.identity_password_reset import password_problem
             invalid=lambda:response('invitation_invalid',400)  # noqa: E731
             try:key=W.load_key(config.identity_token_key_file)
-            except Exception:return response('dependency_unavailable',503)
+            except Exception as failure:return _unavailable(response,'invitation key',failure)
             store,op,sessions=services(request)
             address=resolver.resolve(request)
             limiter=PostgresBrowserRateLimiter(store.pool,identity_operator=True)
@@ -284,7 +300,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
                 from starlette.concurrency import run_in_threadpool
                 return await run_in_threadpool(accept_work,request,body)
             except (ValueError,UnicodeError):return response('invitation_invalid',400)
-            except Exception:return response('dependency_unavailable',503)
+            except Exception as failure:return _unavailable(response,'invitation accept',failure)
         @routes.post('/password/reset')
         async def password_reset(request:Request):
             if not same_origin(request):return response('forbidden',403)
@@ -299,7 +315,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
                 from starlette.concurrency import run_in_threadpool
                 return await run_in_threadpool(reset_work,request,body)
             except (ValueError,UnicodeError):return response('reset_invalid',400)
-            except Exception:return response('dependency_unavailable',503)
+            except Exception as failure:return _unavailable(response,'password reset',failure)
     if member_resets:
         _oidc_routes(routes,config,cookie=COOKIE,services=services,resolver=resolver,response=response)
     if entry_redemption:
@@ -315,7 +331,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             return JSONResponse({**view(issued.session),'csrf_token':issued.csrf_token.get_secret_value()},
                 headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
         except CredentialInvalid:return response('unauthenticated',401)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'csrf refresh',failure)
     @routes.post('/logout')
     def logout(request:Request):
         if not same_origin(request):return response('forbidden',403)
@@ -324,7 +340,7 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             sessions.revoke(request.cookies.get(COOKIE,''),request.headers.get('x-csrf-token',''))
             result=response('logged_out',200);result.delete_cookie(COOKIE,secure=True,httponly=True,samesite='strict',path='/');return result
         except CredentialInvalid:return response('unauthenticated',401)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'logout',failure)
     return routes
 
 
@@ -367,7 +383,7 @@ def _oidc_routes(routes,config,*,cookie,services,resolver,response):
         provider=None if client is None else client.providers.get(request.query_params.get('provider',''))
         if provider is None or set(request.query_params)!={'provider'}:return response('sso_unavailable',404)
         try:key=W.load_key(config.identity_token_key_file)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'sso key',failure)
         store,op,sessions=services(request)
         refused=limited(request,store,op,'ip:')
         if refused is not None:return refused
@@ -459,14 +475,14 @@ def _oidc_routes(routes,config,*,cookie,services,resolver,response):
         # The login page's SSO buttons (and the members page's link form): id and display name only; empty while SSO is off.
         if request.headers.get('host')!=urlsplit(config.origin).netloc:return response('forbidden',403)
         try:client=client_for(request)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'sso providers',failure)
         providers=[] if client is None else [{'provider_id':p.provider_id,'display_name':p.display_name or p.provider_id} for p in client.providers.values()]
         return JSONResponse({'providers':providers},headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
     @routes.get('/oidc/start')
     def oidc_start(request:Request):
         if request.headers.get('host')!=urlsplit(config.origin).netloc:return response('forbidden',403)
         try:return start_work(request)
-        except Exception:return response('dependency_unavailable',503)
+        except Exception as failure:return _unavailable(response,'sso start',failure)
     def backchannel_work(request,provider_id,raw):
         # NX-067 (design 3.3): an IdP's server posts a logout token. No cookie, CSRF or Origin: the token's signature is the only
         # authentication. Only a provider that enabled backchannel_logout has the endpoint. 200 for every valid token (linked or not);
