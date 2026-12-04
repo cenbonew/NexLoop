@@ -15,6 +15,7 @@ Tenant, world and actor come only from the key (SQL). Request headers naming an 
 concurrency limit keeps machine calls from taking the workbench's connections (T-8). Responses carry error codes only, never a value of
 the request, and Cache-Control: no-store.
 """
+
 import asyncio
 import json
 import threading
@@ -37,8 +38,11 @@ _UNKNOWN_DIGEST = '0' * 64  # an unknown prefix is still admitted (and counted) 
 
 
 def _error(code, status, headers=None):
-    return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status in (429, 503), 'details': {}},
-                        status_code=status, headers={'Cache-Control': 'no-store', **(headers or {})})
+    return JSONResponse(
+        {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status in (429, 503), 'details': {}},
+        status_code=status,
+        headers={'Cache-Control': 'no-store', **(headers or {})},
+    )
 
 
 def router(*, peppers_for, pool_for, signer_for=lambda request: None):
@@ -146,15 +150,18 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                 return refusal
             try:
                 with pool_for(request).connection() as db:
-                    value = db.execute('select authz.nexloop_machine_read(%s,%s,%s,%s::jsonb)',
-                                       (*credential, body['verb'], json.dumps(body['params']))).fetchone()[0]
+                    value = db.execute(
+                        'select authz.nexloop_machine_read(%s,%s,%s,%s::jsonb)', (*credential, body['verb'], json.dumps(body['params']))
+                    ).fetchone()[0]
             except psycopg.errors.NoDataFound:
                 return _error('not_found', 404)
             except psycopg.errors.InvalidParameterValue:
                 return _error('invalid_request', 422)
             except psycopg.errors.InsufficientPrivilege as refused:
-                return _error('not_permitted' if 'not_permitted' in (refused.diag.message_primary or '') else 'unauthenticated',
-                              403 if 'not_permitted' in (refused.diag.message_primary or '') else 401)
+                return _error(
+                    'not_permitted' if 'not_permitted' in (refused.diag.message_primary or '') else 'unauthenticated',
+                    403 if 'not_permitted' in (refused.diag.message_primary or '') else 401,
+                )
             except (psycopg.OperationalError, psycopg.InterfaceError, psycopg.errors.ObjectNotInPrerequisiteState):
                 return _error('unavailable', 503)
             return JSONResponse(value, headers={'Cache-Control': 'no-store'})
@@ -166,8 +173,15 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
 
     def _write_shape(body, commit):
         keys = WRITE_KEYS | ({'prepare_digest'} if commit else set())
-        return (type(body) is dict and set(body) == keys and type(body['capability']) is str and type(body['intent_id']) is str
-                and type(body['params']) is dict and (not commit or type(body['prepare_digest']) is str) and not _identity_named(body['params']))
+        return (
+            type(body) is dict
+            and set(body) == keys
+            and type(body['capability']) is str
+            and type(body['intent_id']) is str
+            and type(body['params']) is dict
+            and (not commit or type(body['prepare_digest']) is str)
+            and not _identity_named(body['params'])
+        )
 
     def _write_error(error):
         message = getattr(error.diag, 'message_primary', None) or ''
@@ -210,6 +224,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
     async def prepare(request: Request):
         """NX-062 M5c: {"capability", "intent_id", "params"} - the SQL entry decides (authz.nexloop_machine_prepare, via machine_writes)."""
         from nexloop_eios import machine_writes as MW
+
         if request.url.query:
             return _error('query_not_allowed', 400)
         try:
@@ -218,14 +233,23 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             return _error('invalid_request', 422)
         if not _write_shape(body, False):
             return _error('invalid_request', 422)
-        return await run_in_threadpool(lambda: _write(request, body, lambda pool, prefix, digest: (MW.prepare(
-            pool, prefix=prefix, digest=digest, capability=body['capability'], intent_id=body['intent_id'], params=body['params']), 200)))
+        return await run_in_threadpool(
+            lambda: _write(
+                request,
+                body,
+                lambda pool, prefix, digest: (
+                    MW.prepare(pool, prefix=prefix, digest=digest, capability=body['capability'], intent_id=body['intent_id'], params=body['params']),
+                    200,
+                ),
+            )
+        )
 
     @routes.post('/commit')
     async def commit(request: Request):
         """NX-062 M5c: the prepared write plus its prepare_digest; the API signs, the SQL entry re-runs every check
         (authz.nexloop_machine_commit, via machine_writes)."""
         from nexloop_eios import machine_writes as MW
+
         if request.url.query:
             return _error('query_not_allowed', 400)
         try:
@@ -239,15 +263,25 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             return _error('unavailable', 503)
 
         def run(pool, prefix, digest):
-            value = MW.commit(pool, signer, prefix=prefix, digest=digest, capability=body['capability'], intent_id=body['intent_id'],
-                              params=body['params'], prepare_digest=body['prepare_digest'])
+            value = MW.commit(
+                pool,
+                signer,
+                prefix=prefix,
+                digest=digest,
+                capability=body['capability'],
+                intent_id=body['intent_id'],
+                params=body['params'],
+                prepare_digest=body['prepare_digest'],
+            )
             return value, 202 if value.get('phase') == 'pending_approval' else 200
+
         return await run_in_threadpool(lambda: _write(request, body, run))
 
     @routes.get('/intents/{intent_id}')
     def intent(request: Request, intent_id: str):
         """NX-062 M5c: one intent's state (authz.nexloop_machine_intent, via machine_writes)."""
         from nexloop_eios import machine_writes as MW
+
         if not 8 <= len(intent_id) <= 128 or not all(c.isalnum() and c.isascii() or c in '._:-' for c in intent_id):
             return _error('invalid_request', 422)
         return _write(request, None, lambda pool, prefix, digest: (MW.intent(pool, prefix=prefix, digest=digest, intent_id=intent_id), 200))
