@@ -160,6 +160,9 @@ class RoleContextV6ArtifactProducer(RoleContextArtifactProducer):
         """Outreach slice 5: the operator persona (0227) and outreach sections for this Role Run, or None; SQL re-derives both at
         bind and refuses a pack that differs or omits one."""
         from nexloop_eios.assembly import verify_application_role
+        # The call goes into the statement text: the three role sections only, as v6_call names its bind functions.
+        if call not in ('authz.nexloop_context_operator_persona(%s,%s,%s)','authz.nexloop_context_outreach(%s,%s,%s,%s)',
+                        'authz.nexloop_context_human_answers(%s,%s,%s)'):raise ValueError('role section call')
         with self.pool.connection() as db,db.transaction():
             verify_application_role(db)
             return db.execute('select '+call,(self.session.token_digest,'real',*arguments)).fetchone()[0]
