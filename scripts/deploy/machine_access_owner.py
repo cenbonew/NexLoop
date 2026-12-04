@@ -21,7 +21,7 @@ OBJECT_TYPE = r'[A-Z][A-Za-z0-9_]{0,63}'
 KEY_ID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 KEY_PREFIX = r'[a-z2-7]{12}'
 ISSUE = 'issue_machine_key'
-REGISTER_OR_ACTIVATE = {'register_machine_client', 'activate_machine_client'}
+MACHINE_CLIENT_LIFECYCLE = {'register_machine_client', 'activate_machine_client', 'deactivate_machine_client'}
 AUTH = '/api/v1/workbench/auth'
 NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RecursionError)
 RESPONSE_LIMIT = 1048576
@@ -60,6 +60,7 @@ OPERATIONS = {
     'revoke_machine_key': {'key_id', 'reason'},
     'register_machine_client': {'client_id', 'display_name', 'purpose'},
     'activate_machine_client': {'client_id', 'reason'},
+    'deactivate_machine_client': {'client_id', 'reason'},
 }
 
 
@@ -90,7 +91,7 @@ def load_config(path, allow_register):
         raise Refused('top-level reason must be a string')
     if not isinstance(operation, str) or operation not in OPERATIONS:
         raise Refused('unknown operation')
-    if operation in REGISTER_OR_ACTIVATE and not allow_register:
+    if operation in MACHINE_CLIENT_LIFECYCLE and not allow_register:
         raise Refused('operation requires --allow-register')
     if not isinstance(body, dict) or set(body) != OPERATIONS[operation]:
         raise Refused('invalid Action fields')
