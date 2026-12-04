@@ -33,14 +33,27 @@
 
 引入时 `packages/` 内共 527 处（`nexloop_eios` 393，vendored `eios` 134）。其中一类把任何异常（包括程序错误）变成 `dependency_unavailable` 503 而不留日志。
 
-第一步只改 `browser_http.py`：13 处无日志的 503 改为经 `_unavailable()` 返回。它记录一条 `nexloop.workbench` 的 warning，内容为异常类型、最初异常的类型（身份服务用 `raise ... from None` 包装，原始异常仍在 `__context__` 上）和抛出它的代码行；不记录异常消息，因为消息可能带有请求或数据库中的值。对客户端的应答不变。`machine_http.py` 没有宽泛的 except，它已按 psycopg 的具体异常类型处理，无需修改。
+已完成的部分：
+
+- `nexloop_eios/unavailable_log.py` 的 `log_unavailable(logger, what, failure)` 记录一条 warning：异常类型、最初异常的类型（身份服务用 `raise ... from None` 包装，原始异常仍在 `__context__` 上）、抛出它的代码行，以及 SQLSTATE（如有）。不记录异常消息，因为消息可能带有请求或数据库中的值。对客户端的应答不变。
+- 已接入的无日志 503：`browser_http.py` 13 处；`web_chat_http.py` 3 处（含事件流的 `stream_unavailable`）；`workbench_http.py` 2 处；`workbench_actions_http.py` 5 处；`commercial_http.py`、`commercial_observe_http.py`、`context_audit_http.py`、`conversation_takeover_http.py`、`data_export_http.py`、`review_http.py`、`entry_tickets.py`（签发）各 1 处；`http_api.py` 启动时被 `pass` 吞掉的 3 处（machine key peppers、backend、browser identity 打不开时现在各留一条日志）。
+- 日志名：浏览器与工作台入口用 `nexloop.workbench`，WebChat 用 `nexloop.webchat`，商业事件入口用 `nexloop.commercial`，进程启动用 `nexloop.api`。
+- `machine_http.py` 没有宽泛的 except，它已按 psycopg 的具体异常类型处理，无需修改。`schema_publication_http.py` 在此之前已有自己的 503 日志。
+
+有意没有改的：
+
+- `http_api.py` 的 `/health/ready` 三处：探针被周期性轮询，依赖不可用时每次都记日志会刷屏；需要先做限频。
+- `http_api.py` 仅 test 模式挂载的 artifact 路由（任何异常答 401 或 404）。
+- `entry_tickets.py` 的兑换入口：失败一律是同一个重定向，其中包含客户端输入错误，需要先把输入校验与依赖失败分开。
+- `browser_sessions.py` 的 6 处：它们把异常包成 `IdentityUnavailable from None`，调用方的日志已经能从 `__context__` 取到原始类型。
 
 后续：
 
-1. 同样的做法依次用于 `web_chat_http.py`、`workbench_*_http.py`、`http_api.py`、`browser_sessions.py`；届时把 `_unavailable()` 提到共用模块。
-2. HTTP 入口全部完成后，对已完成的文件启用 ruff 的 `BLE001`（禁止新的无日志宽泛捕获），保留的捕获逐处写明理由。
-3. 待定（需负责人决定）：程序错误（`TypeError`、`KeyError`、`AttributeError` 等）是否改为 500 而不是可重试的 503。这会改变对外行为，本次未改。
-4. vendored `eios` 的 134 处不直接改；需要时按 AGENTS.md 以带出处记录的适配方式处理。
+1. 这些入口文件加入严格检查清单（格式化、pyflakes、类型检查）。除 `machine_http.py` 外它们目前都过不了 `ruff format --check`，类型检查另有 15 处。格式化提交会与正在进行的其他改动冲突，所以等相关 PR 合并后逐个文件做，每个文件一个只做格式化的提交。
+2. HTTP 入口进入清单后，对它们启用 ruff 的 `BLE001`（禁止新的无日志宽泛捕获），保留的捕获逐处写明理由。
+3. 待定（需负责人决定）：程序错误（`TypeError`、`KeyError`、`AttributeError` 等）是否改为 500 而不是可重试的 503。这会改变对外行为，未改。
+4. 非 HTTP 的后台进程（effect_*、runtime_*、background_services）里的宽泛捕获另行盘点。
+5. vendored `eios` 的 134 处不直接改；需要时按 AGENTS.md 以带出处记录的适配方式处理。
 
 ## 否决的做法
 

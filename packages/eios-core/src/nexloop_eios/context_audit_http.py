@@ -17,6 +17,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
+from nexloop_eios.unavailable_log import log_unavailable
 
 _RUN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _DENIED = ('ContextDenied', 'ActionAuthorizationDenied', 'AuthorizationUnavailable', 'AuthorizationFactDenied')
@@ -72,6 +73,7 @@ def router(config, *, ports_for_browser):
         except Exception as failure:
             if type(failure).__name__ in _DENIED:
                 return error('forbidden', 403)
+            log_unavailable('nexloop.workbench', 'context audit', failure)
             return error('dependency_unavailable', 503)
         if value is None:
             return error('not_found', 404)

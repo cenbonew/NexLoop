@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from eios.adapters.postgres.database import StorageUnavailable
 from nexloop_eios.backend import BackendClosed
 from nexloop_eios.commercial import ingest
+from nexloop_eios.unavailable_log import log_unavailable
 
 MAX_BODY=262144
 _STATUS={202:'accepted',200:'duplicate',400:'invalid_event',401:'unauthenticated',403:'connector_disabled',404:'not_found',409:'event_conflict',413:'too_large'}
@@ -58,7 +59,8 @@ def router(*,rate=20.0,burst=100):
         try:
             result=ingest(backend._pool,connector_id,request.headers.get('x-nexloop-timestamp'),request.headers.get('x-nexloop-signature'),body)
         except (StorageUnavailable,BackendClosed,psycopg.OperationalError,psycopg.InterfaceError):return reply(503,'dependency_unavailable')
-        except Exception:return reply(503,'dependency_unavailable')
+        except Exception as failure:
+            log_unavailable('nexloop.commercial','commercial ingest',failure);return reply(503,'dependency_unavailable')
         status=int(result.get('status',503))
         return reply(status,_STATUS.get(status,'dependency_unavailable'))
 

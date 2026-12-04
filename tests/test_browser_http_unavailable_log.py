@@ -29,7 +29,7 @@ def test_missing_store_is_503_and_logged_by_type(tmp_path, caplog):
     answer = client(tmp_path).get('/api/v1/auth/session')
     assert answer.status_code == 503 and answer.json() == {'code': 'dependency_unavailable'}
     ((message, args),) = logged(caplog)
-    assert message.startswith('session unavailable') and args[1] == {'reason': 'RuntimeError', 'cause': 'RuntimeError', 'at': args[1]['at']}
+    assert message.startswith('session unavailable') and args[1] == {'reason': 'RuntimeError', 'cause': 'RuntimeError', 'at': args[1]['at'], 'sqlstate': None}
     assert args[1]['at'].startswith('browser_http.py:')
 
 

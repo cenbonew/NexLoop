@@ -28,6 +28,7 @@ from eios.identity.sessions import BrowserSessionService
 from nexloop_eios import consumer_twins
 from nexloop_eios.browser_http import WORKBENCH_COOKIE
 from nexloop_eios.goal_controls import ACTION_DEFINITION_RESOURCE, CAPABILITIES
+from nexloop_eios.unavailable_log import log_unavailable
 
 _HEX=re.compile(r'[0-9a-f]{64}')
 _UUID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -464,7 +465,7 @@ def router(config,*,ports_for_browser):
                 from nexloop_eios import workbench_member_secrets as W
                 from nexloop_eios.browser_http import client_ip_resolver
                 try:secret_key=W.load_key(config.identity_token_key_file)
-                except Exception:return error('unavailable',503)
+                except Exception as failure:log_unavailable('nexloop.workbench','member secret key',failure);return error('unavailable',503)
                 code=W.new_token()
                 fields={**fields,'token_hmac':W.digest(secret_key,W.INVITE,config.tenant_id,code),
                         'issuer_source':W.source_digest(secret_key,config.tenant_id,client_ip_resolver(config).resolve(request))}
@@ -473,7 +474,7 @@ def router(config,*,ports_for_browser):
                 from nexloop_eios import workbench_member_secrets as W
                 from nexloop_eios.browser_http import client_ip_resolver
                 try:secret_key=W.load_key(config.identity_token_key_file)
-                except Exception:return error('unavailable',503)
+                except Exception as failure:log_unavailable('nexloop.workbench','member secret key',failure);return error('unavailable',503)
                 code=W.new_code()
                 fields={**fields,'code_hmac':W.digest(secret_key,W.RESET,config.tenant_id,code),
                         'issuer_source':W.source_digest(secret_key,config.tenant_id,client_ip_resolver(config).resolve(request))}
@@ -483,7 +484,7 @@ def router(config,*,ports_for_browser):
                 from nexloop_eios import workbench_member_secrets as W
                 from nexloop_eios.browser_http import client_ip_resolver
                 try:secret_key=W.load_key(config.identity_token_key_file)
-                except Exception:return error('unavailable',503)
+                except Exception as failure:log_unavailable('nexloop.workbench','member secret key',failure);return error('unavailable',503)
                 invite=operation=='invite_workbench_owner'
                 code=W.new_token() if invite else W.new_code()
                 fields={**fields,('token_hmac' if invite else 'code_hmac'):W.digest(secret_key,W.INVITE if invite else W.RESET,config.tenant_id,code),
@@ -504,7 +505,7 @@ def router(config,*,ports_for_browser):
                     client=getattr(request.app.state,'workbench_oidc',None)
                     if client is None and config.oidc_providers_file is not None:
                         client=OidcClient(load_providers(config.oidc_providers_file));request.app.state.workbench_oidc=client
-                except Exception:return error('unavailable',503)
+                except Exception as failure:log_unavailable('nexloop.workbench','sso providers',failure);return error('unavailable',503)
                 provider=None if client is None else client.providers.get(fields.get('provider_id',fields.get('sso_provider')))
                 if provider is None:return error('not_allowed_in_state',409,{'reason':'provider_unknown'})
                 if operation=='link_workbench_external':fields={**fields,'issuer':provider.issuer}
@@ -546,5 +547,6 @@ def router(config,*,ports_for_browser):
             # is no retryable outage.
             if type(failure).__name__=='ActionGovernanceError' and 'conflicts with immutable binding' in str(failure):return error('conflict',409)
             # AuthorizationUnavailable and dependencies: cannot be verified now (same label as NX-046), never a silent success.
+            log_unavailable('nexloop.workbench','workbench action',failure)
             return error('unavailable',503)
     return routes

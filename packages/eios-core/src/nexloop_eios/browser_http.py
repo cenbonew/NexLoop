@@ -18,19 +18,9 @@ COOKIE='__Host-nexloop_session'
 WORKBENCH_COOKIE='__Host-nexloop_workbench'
 
 def _unavailable(response,what,failure):
-    """A request that ends as dependency_unavailable (503) says so in the log first: the exception's type, the type of the exception it
-    was raised from (the identity services raise IdentityUnavailable `from None`, which keeps the original as __context__) and the code
-    line that raised that original; never a message (a message may carry a value of the request or of the database). A programming error
-    is then told apart from a dependency that is down; the answer to the client is unchanged."""
-    import logging,traceback
-    root=failure
-    for _ in range(8):
-        earlier=root.__cause__ or root.__context__
-        if earlier is None:break
-        root=earlier
-    frames=traceback.extract_tb(root.__traceback__)
-    at=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else None
-    logging.getLogger('nexloop.workbench').warning('%s unavailable %s',what,{'reason':type(failure).__name__,'cause':type(root).__name__,'at':at})
+    # A 503 says why in the log first (type, original type, raising line; never a message): nexloop_eios.unavailable_log.
+    from nexloop_eios.unavailable_log import log_unavailable
+    log_unavailable('nexloop.workbench',what,failure)
     return response('dependency_unavailable',503)
 
 @dataclass(frozen=True)
