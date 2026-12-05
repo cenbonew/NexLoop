@@ -166,11 +166,17 @@ class SchemaPublicationPort(ReviewQueueReader):
         basis = self.basis(proposal_id)
         if basis is None:
             return None
-        publication, _ = build(basis, 'publish')
+        return self.readiness_for_build(proposal_id, *build(basis, 'publish'))
+
+    def readiness_for_build(self, proposal_id, publication, report):
+        if not report['allowed'] or report['codes']:
+            return {'source': 'compatibility', 'verdict': 'refuse', 'acknowledge_required': False,
+                    'items': [{'code': f'compatibility:{code}', 'level': 'refuse',
+                               'remedy': '核对提案的变更与当前类型定义，修正冲突后重新提交提案'} for code in report['codes']]}
         value = self._call('nexloop_read_schema_publish_readiness', {'proposal_id': proposal_id, 'schema': publication['schema']})
         if value is None:
             return None
-        return {**value, 'items': [{**item, 'remedy': gate_remedy(item['code'])} for item in value['items']],
+        return {**value, 'source': 'publish_gate', 'items': [{**item, 'remedy': gate_remedy(item['code'])} for item in value['items']],
                 'acknowledge_required': value['verdict'] == 'warn'}
 
     def _publish(self, proposal_id, kind, rationale, idempotency_key, property_name=None, batch=False):

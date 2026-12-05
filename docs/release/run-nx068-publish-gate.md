@@ -45,8 +45,9 @@
    ```
 
    预期恰好 4 行，就是上面列的 4 条。
-5. readiness 只读核对：挑一个**测试提案**（没有冻结发布意图的、用于验证的 `Consumer` 提案），以负责人身份调用 `GET /api/v1/workbench/schema-proposals/{proposal_id}/check`，只看返回里的 `readiness`：
-   - `verdict` 为 `pass` 或 `warn`，没有 `level: refuse` 的项；
+5. readiness 只读核对：挑一个**测试提案**（没有冻结发布意图的、用于验证的 `Consumer` 提案），以负责人身份调用 `GET /api/v1/workbench/schema-proposals/{proposal_id}/check`，同时核对返回里的 `compatibility.allowed` 和 `readiness.verdict`：
+   - `compatibility.allowed` 必须为 true 且 `codes` 为空。若 `readiness.source` 为 `compatibility`，兼容性检查已拒绝，SQL 发布门禁未运行。按 `compatibility:<code>` 项排查后重新核对。
+   - `readiness.source` 为 `publish_gate` 表示 SQL 发布门禁已运行。预期 `readiness.verdict` 为 `pass` 或 `warn`，没有 `level: refuse` 的项；
    - 每一项都有 `remedy`；`warn` 时 `acknowledge_required` 为 true。
    - **不要点发布。** check 是只读的，不消耗 permit，不写任何东西。
    - 如果仍有 `*_holder_without_follow`，说明第 2–4 步没有生效，回到第 1 步排查。
