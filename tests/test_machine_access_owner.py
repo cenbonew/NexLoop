@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -31,6 +32,19 @@ BODIES = {
     'activate_machine_client': {'client_id': 'example-client', 'reason': 'Resume trial'},
     'deactivate_machine_client': {'client_id': 'example-client', 'reason': 'Trial complete'},
 }
+
+
+def test_help_in_isolated_mode(tmp_path):
+    script = Path(cli.__file__).resolve()
+    result = subprocess.run(
+        [sys.executable, '-I', str(script), '--help'],
+        cwd=tmp_path,
+        env={'PYTHONPATH': ''},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'usage:' in result.stdout
 
 
 @pytest.fixture

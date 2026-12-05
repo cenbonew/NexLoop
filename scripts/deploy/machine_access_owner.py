@@ -12,7 +12,8 @@ import stat
 import sys
 from urllib.parse import urlsplit
 
-from real_dispatch_switch import HttpsTransport, Refused, Workbench, read_private
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from real_dispatch_switch import HttpsTransport, Refused, Workbench, read_private  # noqa: E402
 
 
 CLIENT = r'[a-z][a-z0-9-]{2,62}'
