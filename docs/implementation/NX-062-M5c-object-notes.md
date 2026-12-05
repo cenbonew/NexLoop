@@ -151,3 +151,19 @@
 - `runtime.nexloop_object_note_member_erasure` 执行完后，恢复会话原来的租户设置。
 - 两个函数都是原地重定义，copy guard 登记了这两处改动。
 - 测试 `test_tenant_hygiene_of_the_intent_audit_and_the_member_erasure`：以 nexloop_owner 身份、在租户为空时调用审计函数可以写入，调用后租户设置不变；成员擦除之后，会话的租户还是原来的值。
+
+## 隔离环境机器链的两项记录（2026-12-05，负责人已定）
+
+- **过期的 prepare 不回写终态（口径，负责人选 A）**
+  - prepare 过期后，`runtime.nexloop_machine_intents` 里那一行保持 `phase=prepare`，不会被改写成 expired。
+  - 过期只由 commit 端判断：`expires_at` 已过时返回 410 `prepare_expired`（0455）。
+  - 读表时区分“待提交”和“已过期”，用 `phase='prepare' and expires_at <= now()`。不增加把过期行收敛成终态的后台写入。
+  - 读回口径相应写成：“过期的 prepare 行不变，commit 返回 410”。
+- **被拒绝的机器调用没有审计行（设计问题，暂不实现）**
+  - 现状：401、403、409、410 的调用只进按天计数（`runtime.nexloop_machine_call_counts`）；`denied` 只统计未通过认证的调用，认证后被拒的调用计在 `admitted` 里。成功路径的审计是完整的。
+  - 缺口：告警规则 `machine_key_denials` 的处置说明要求“在审计里找前缀”，但未通过认证的拒绝没有审计行，目前做不到。
+  - 实现前要先定三件事：
+    - 记哪几类（倾向：认证后的 403/409/410 记审计；401 只记密钥前缀，并限速，避免未认证请求灌满审计表）；
+    - 保留多久；
+    - 告警处置说明怎么改。
+  - 读回口径：`denied` 的计数只和未通过认证的拒绝次数对比。
