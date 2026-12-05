@@ -806,6 +806,24 @@ REGISTRY = [
     # L6 G1 on 0431: the shadow's tenant lookup catches only the identity refusal (42501); any other error is raised.
     Allowed('action_input_tenant_narrow', 'authz.nexloop_action_input_tenant', 'exception when insufficient_privilege instead of others; nothing else',
             ((re.escape('exception when insufficient_privilege then'), 'exception when others then'),)),
+    # Review 2026-12-04 on 0438: the browser fallback asks the live-session snapshot, never the bearer-digest locator alone.
+    Allowed('action_input_tenant_live_session', 'authz.nexloop_action_input_tenant',
+            'the browser fallback reads the tenant from authz.nexloop_browser_identity_snapshot (its 42501 is no tenant) instead of '
+            'authz.nexloop_browser_token_realms; nothing else',
+            ((re.escape("begin\n   v:=authz.nexloop_browser_identity_snapshot(p_digest,p_world)->'binding'->>'tenant_id';\n"
+                        "  exception when insufficient_privilege then v:=null;\n  end;"),
+              'select r.tenant_id into v from authz.nexloop_browser_token_realms r where r.token_digest=p_digest;'),)),
+    # Review 2026-12-04 on 0085: the Role Run lock is taken only for signed, unexpired claims (tests/test_effect_lock_after_signature_pg.py).
+    Allowed('effect_intent_lock_after_signature', 'authz.nexloop_effect_intent_command',
+            'before the Role Run advisory lock, the claims HMAC (active key, sha256-compared) and expiry are checked, else 42501 '
+            '(and pg_temp last in search_path); nothing else',
+            ((re.escape('policy jsonb;k bytea;'), 'policy jsonb;'),
+             (r"select sk\.key_material into k from authz\.nexloop_authority_signing_keys.*?errcode='42501';end if;", '')), PG_TEMP),
+    # Review 2026-12-04 on 0012: the backend signer HMAC is compared by sha256 of both sides (as 0118 does), not by plain equality.
+    Allowed('backend_signer_constant_time', 'authz.nexloop_verify_backend_signer',
+            'the presented and expected HMAC are compared as sha256 digests (and pg_temp last in search_path); nothing else',
+            ((r"return sha256\(convert_to\(p_signature,'UTF8'\)\)=sha256\(convert_to\((encode\(extensions\.hmac\(.*?,'hex'\)),'UTF8'\)\);",
+              r"return p_signature=\1;"),), PG_TEMP),
     # 0450 (recall of hidden properties, L6 2026-11-11): a property hidden in the version read yields no definition row.
     Allowed('recall_hidden_properties', 'ontology.nexloop_recall_definition_rows',
             "a property whose visibility is 'hidden' is skipped (and pg_temp last in search_path); nothing else",
