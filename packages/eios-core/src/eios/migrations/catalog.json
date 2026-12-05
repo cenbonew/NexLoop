@@ -2300,6 +2300,16 @@
       "version": "0460",
       "name": "0460_action_input_tenant_live_session.sql",
       "sha256": "ee006a4e46a6dedb4ef12221272790febf8bdc5facc6953d0bd1c0210a24762f"
+    },
+    {
+      "version": "0461",
+      "name": "0461_effect_intent_lock_after_signature.sql",
+      "sha256": "42f9c628bdffc222cf0f651cea487b2bff6d162227ffb8c63bf748a2bfa0fb79"
+    },
+    {
+      "version": "0462",
+      "name": "0462_backend_signer_constant_time.sql",
+      "sha256": "2b86d6d484935c02d71771a528f9169805007c089e454947d186da89cf5896af"
     }
   ]
 }

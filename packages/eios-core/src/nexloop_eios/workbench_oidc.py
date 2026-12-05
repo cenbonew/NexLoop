@@ -316,8 +316,9 @@ class OidcClient:
 
     def __init__(self, providers, *, transport=None, clock=time.time):
         self.providers, self.transport, self.clock = providers, transport, clock
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # guards _jwks and _fetching only; never held across network I/O
         self._jwks = {}  # provider_id -> (fetched_at, {kid or None: [(n, e)]})
+        self._fetching = {}  # provider_id -> Lock: one JWKS fetch per provider at a time; other providers and cache hits never wait on it
 
     def _http(self):
         import httpx
@@ -344,19 +345,32 @@ class OidcClient:
                 found.setdefault(jwk.get('kid') if type(jwk.get('kid')) is str else None, []).append(key)
         return found
 
+    def _cached(self, provider, kid):
+        """The cached keys of `provider` and whether `kid` needs a fetch (stale cache, or an unknown kid at most once per interval)."""
+        with self._lock:
+            fetched_at, found = self._jwks.get(provider.provider_id, (None, {}))
+        now = self.clock()
+        stale = fetched_at is None or now - fetched_at > JWKS_CACHE_SECONDS
+        unknown = (kid not in found if kid is not None else not found) and (fetched_at is None or now - fetched_at > JWKS_MIN_REFETCH_SECONDS)
+        return found, stale or unknown
+
     def keys(self, provider):
         def lookup(kid):
-            with self._lock:
-                fetched_at, found = self._jwks.get(provider.provider_id, (None, {}))
-                now = self.clock()
-                stale = fetched_at is None or now - fetched_at > JWKS_CACHE_SECONDS
-                unknown = (kid not in found if kid is not None else not found) and (fetched_at is None or now - fetched_at > JWKS_MIN_REFETCH_SECONDS)
-                if stale or unknown:
-                    try:
-                        found = self._fetch_jwks(provider)
-                    except Exception:
-                        raise OidcFailure('id_token_invalid') from None
-                    self._jwks[provider.provider_id] = (now, found)
+            found, refetch = self._cached(provider, kid)
+            if refetch:
+                with self._lock:
+                    fetching = self._fetching.setdefault(provider.provider_id, threading.Lock())
+                with fetching:
+                    # Another thread may have fetched while this one waited: decide again, so a slow IdP is asked once, not once per waiter.
+                    found, refetch = self._cached(provider, kid)
+                    if refetch:
+                        now = self.clock()
+                        try:
+                            found = self._fetch_jwks(provider)
+                        except Exception:
+                            raise OidcFailure('id_token_invalid') from None
+                        with self._lock:
+                            self._jwks[provider.provider_id] = (now, found)
             if kid is None:
                 return [k for ks in found.values() for k in ks]
             return found.get(kid, [])
