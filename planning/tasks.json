@@ -1780,7 +1780,7 @@
       {
         "type": "commit",
         "ref": "88927e01",
-        "summary": "缺陷修复：迁移 0463 让 claim_extraction 的 purpose 读取同时覆盖 leased job 的 context_message_ids（basis 查找与加锁复核两处）；此前只靠 purpose 规则的 worker 读上下文消息被拒，带上下文的抽取全部 failed/denied。新增 SQL 层与端到端 PG 测试（ca68a348，修复前同一测试为 denied）。编写：Codex；复跑与提交：调度；判定：L6 PASS。尚未部署。",
+        "summary": "缺陷修复：迁移 0463 让 claim_extraction 的 purpose 读取同时覆盖 leased job 的 context_message_ids（basis 查找与加锁复核两处）；此前只靠 purpose 规则的 worker 读上下文消息被拒，带上下文的抽取全部 failed/denied。新增 SQL 层与端到端 PG 测试（ca68a348，修复前同一测试为 denied）。编写：Codex；复跑与提交：调度；判定：L6 PASS。影响范围（stage 只读统计，2026-12-05）：带上下文的 80 个抽取 job 全部 denied（11-07 至 11-11），带上下文成功 0。尚未部署。",
         "recorded_at": "2026-12-05T17:25:18+08:00"
       }
     ]
@@ -4877,7 +4877,7 @@
       "M20"
     ],
     "deliverable": "引入 EIOS 通用审批（多人中至少 N 人批准、超时作废、禁止自批），新的高风险动作统一使用；现有外联审批与候选审批暂保留，之后评估并入",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -4953,9 +4953,15 @@
       },
       {
         "type": "note",
-        "ref": "sha256:083696f1",
+        "ref": "nx056-day2-20261204/d1-changed-by.out sha256:083696f181fc5a2a6e53da6b48abc9b4bd3afb8e840d69962f47f35542560129",
         "summary": "stage 第 2 天演练收口（2026-12-04/05）：阶段 0/A/B/C 完成，次日过期（approval.expired）、过期后拒绝执行、告警解除与开关关闭主体（合成 owner，非负责人）均已读回；开关变更不写 real_dispatch 审计行已用正向对照确认。真实环境证据（stage，合成账号）。执行：负责人+调度；判定：L6 PASS。任务整体状态与相关验收项待另行判定。",
         "recorded_at": "2026-12-05T17:25:18+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "NX-056 私有证据目录（nx056-day1-20261027、nx056-day2-20261203、nx056-day2-20261204）",
+        "summary": "收口。交付物覆盖：N 人批准与禁止自批（第 1 天 stage，合成 owner approver2/approver3，判定 L6 PASS，10-27）；超时作废、过期后拒绝执行、告警解除（第 2 天 stage，12-04/05，判定 L6 PASS）；代码与测试证据见批次 24、26–29、40。真实环境证据均为 stage + 合成账号，未在生产用户上验证。后续（不属于本任务）：外联审批与候选审批并入评估；0343 的 24 小时投票冷却对新建 owner 的影响写进运维说明。没有映射到本任务的验收项，未改任何验收状态。执行：负责人+调度；判定：L6。",
+        "recorded_at": "2026-12-05T18:52:18+08:00"
       }
     ]
   },

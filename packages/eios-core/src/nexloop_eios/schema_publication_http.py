@@ -71,9 +71,10 @@ class SchemaPublicationPorts:
                 return None
             publication, report = build(basis, 'publish')
             return {'proposal_id': proposal_id, 'operation': basis.get('operation'), 'type_name': basis.get('type_name'),
+                    'status': basis['status'], 'proposal_parent_version': basis['parent_schema_version'],
                     'parent_version': (basis.get('schema') or {}).get('version'), 'next_version': publication['schema'].get('version'),
                     'successor_actions': len(publication['actions']), 'compatibility': report, 'impact': impact(p.dependents(proposal_id)),
-                    'readiness': p.readiness(proposal_id)}
+                    'readiness': p.readiness_for_build(proposal_id, publication, report)}
         return self._run(work)
 
     def publish(self, proposal_id, *, rationale, idempotency_key, batch=False):

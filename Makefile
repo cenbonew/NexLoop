@@ -42,6 +42,7 @@ lint:
 	uv run --frozen pytest -q -p no:cacheprovider tests/test_publication.py tests/test_ci_queue.py
 	LC_ALL=C.UTF-8 uv run --frozen python scripts/check_definer_search_path.py
 	uv run --frozen python scripts/ci/test-prepush-scan.py
+	uv run --frozen python scripts/check_python_static.py
 
 # NX-034 §2, §6 (part 2). Run as the release account on a clean checkout of SHA; host facts come from the environment:
 # NEXLOOP_RELEASE_ROOT, NEXLOOP_RELEASE_SIGNING_KEY, NEXLOOP_RELEASE_ALLOWED_SIGNERS, NEXLOOP_CI_QUEUE (CI results).

@@ -1,0 +1,8 @@
+# Python files held to the strict static checks (scripts/check_python_static.py): all of pyflakes, `ruff format --check`
+# and ty. One path per line, relative to the repository root. Add a file in the same commit that makes it pass;
+# a listed file that no longer exists fails the check, so the list stays true.
+packages/eios-core/src/nexloop_eios/machine_http.py
+packages/eios-core/src/nexloop_eios/unavailable_log.py
+scripts/check_python_static.py
+tests/test_browser_http_unavailable_log.py
+tests/test_unavailable_log.py

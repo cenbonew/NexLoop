@@ -62,6 +62,7 @@ def test_the_owner_reads_checks_and_publishes_through_the_port_and_the_operator_
         # NX-068 Q8: the fixture's Consumer.create holders carry no follow marker (register writes it for FOLLOWABLE declarations only),
         # so the precheck refuses with a remedy for each; the publication would be refused alike (tests/test_nx068_publish_path_pg.py).
         readiness = check['readiness']
+        assert readiness['source'] == 'publish_gate'
         assert readiness['verdict'] == 'refuse' and all(i['remedy'] for i in readiness['items'])
         assert {i['code'].split(':')[0] for i in readiness['items'] if i['level'] == 'refuse'} == {'create_holder_without_follow'}
         assert counts(admin) == before  # reads write nothing
@@ -76,6 +77,12 @@ def test_the_owner_reads_checks_and_publishes_through_the_port_and_the_operator_
         out = post(client, f'{BASE}/{pid}/publish', {'rationale': '负责人发布（合成）'}, 'synthetic-schema-0001')
         assert out.status_code == 200 and out.json()['published'] is True, out.text
         assert out.json()['permit'].startswith('permit:')
+        published = client.get(f'{BASE}/{pid}/check').json()
+        assert published['status'] == 'published'
+        assert published['proposal_parent_version'] == check['parent_version']
+        assert published['parent_version'] == check['next_version']
+        assert published['readiness']['source'] == 'compatibility'
+        assert 'compatibility:property_exists' in [item['code'] for item in published['readiness']['items']]
     assert counts(admin)[0] == before[0] + 1 and counts(admin)[2] == before[2] + 1
     assert admin.execute('select status from ontology.nexloop_schema_proposals where proposal_id=%s', (pid,)).fetchone()[0] == 'published'
 
@@ -162,3 +169,39 @@ def test_check_lists_the_published_definitions_the_proposal_may_affect(workbench
         assert workbench_login(client, w['operator']).status_code == 200
         assert client.get(f'{BASE}/{level}/check').status_code == 403
     assert counts(admin) == before  # the check writes nothing
+
+
+def test_readiness_uses_compatibility_codes_before_calling_the_sql_gate(monkeypatch):
+    from nexloop_eios.schema_publication import SchemaPublicationPort
+
+    port = object.__new__(SchemaPublicationPort)
+
+    def unexpected_call(*args):
+        raise AssertionError('incompatible publication reached the SQL gate')
+
+    monkeypatch.setattr(port, '_call', unexpected_call)
+    for allowed, codes in [(False, []), (False, ['property_exists']), (True, ['first', 'second'])]:
+        result = port.readiness_for_build('proposal', {}, {'allowed': allowed, 'codes': codes})
+        assert result['verdict'] == 'refuse' and result['acknowledge_required'] is False
+        assert result['source'] == 'compatibility'
+        assert [item['code'] for item in result['items']] == [f'compatibility:{code}' for code in codes]
+        assert all(item['level'] == 'refuse' and item['remedy'] for item in result['items'])
+
+
+def test_allowed_readiness_preserves_the_publish_gate_result(monkeypatch):
+    from nexloop_eios.schema_publication import SchemaPublicationPort, gate_remedy
+
+    port = object.__new__(SchemaPublicationPort)
+    schema = {'version': 2}
+    for verdict, codes in [('pass', []), ('warn', ['successor_coexists']), ('refuse', ['create_successor_missing'])]:
+        items = [{'code': code, 'level': verdict} for code in codes]
+
+        def gate(function, payload):
+            assert function == 'nexloop_read_schema_publish_readiness'
+            assert payload == {'proposal_id': 'proposal', 'schema': schema}
+            return {'verdict': verdict, 'items': items}
+
+        monkeypatch.setattr(port, '_call', gate)
+        result = port.readiness_for_build('proposal', {'schema': schema}, {'allowed': True, 'codes': []})
+        assert result == {'source': 'publish_gate', 'verdict': verdict, 'acknowledge_required': verdict == 'warn',
+                          'items': [dict(item, remedy=gate_remedy(item['code'])) for item in items]}
