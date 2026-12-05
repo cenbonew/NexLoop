@@ -34,6 +34,9 @@ BODY_LIMIT = 4096
 WRITE_BODY_LIMIT = 16384  # a note of 2000 characters is up to 8000 bytes of UTF-8 plus its envelope
 # ADR-041 §2.5 / T-5: identity is derived from the key only; a body naming one is refused (422), never read.
 IDENTITY_FIELDS = frozenset({'tenant_id', 'world', 'world_id', 'actor', 'actor_id', 'principal_id', 'subject_id', 'on_behalf_of', 'client_id'})
+# Bodies are refused (422) past this nesting depth, before anything walks or re-serialises them: a few KB of brackets is otherwise
+# enough to exhaust the interpreter's recursion limit and answer 500 to a caller that has not been admitted yet.
+MAX_DEPTH = 32
 _UNKNOWN_DIGEST = '0' * 64  # an unknown prefix is still admitted (and counted) as denied, with a digest no row holds
 
 
@@ -72,13 +75,19 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                 if version is not None and version in peppers.versions:
                     digest = K.digest(key, peppers, version).hex()
                 result = db.execute('select authz.nexloop_machine_admit(%s,%s)', (key.prefix_id, digest)).fetchone()[0]
-        except (psycopg.OperationalError, psycopg.InterfaceError):
-            return None, _error('unavailable', 503)
+        except psycopg.Error:
+            return None, _error('unavailable', 503)  # any database failure: never admitted, never a 500
+        if not isinstance(result, dict):
+            return None, _error('unavailable', 503)  # admission gave no verdict: fail closed
         status = result.get('status')
         if status == 'ok':
             return (key.prefix_id, digest), None
         if status == 'rate_limited':
-            return None, _error('rate_limited', 429, {'Retry-After': str(int(result['retry_after']))})
+            try:
+                retry_after = max(1, int(result.get('retry_after')))
+            except (TypeError, ValueError, OverflowError):
+                retry_after = 60
+            return None, _error('rate_limited', 429, {'Retry-After': str(retry_after)})
         if status == 'rate_policy_missing':
             return None, _error('rate_policy_missing', 503)
         return None, _error('unauthenticated', 401)
@@ -96,18 +105,32 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                     listed = db.execute('select authz.nexloop_machine_capability_list(%s,%s)', credential).fetchone()[0]
             except psycopg.errors.InsufficientPrivilege:
                 return _error('unauthenticated', 401)  # revoked or expired between the two statements
-            except (psycopg.OperationalError, psycopg.InterfaceError):
+            except psycopg.Error:
                 return _error('unavailable', 503)
             return JSONResponse({'capabilities': listed}, headers={'Cache-Control': 'no-store'})
         finally:
             gate.release()
 
-    def _identity_named(value):
-        if isinstance(value, dict):
-            return any(k in IDENTITY_FIELDS or _identity_named(v) for k, v in value.items())
-        if isinstance(value, list):
-            return any(_identity_named(v) for v in value)
+    def _refused(value):
+        """True when a body names an identity field at any level or nests deeper than MAX_DEPTH. Iterative: no recursion to exhaust."""
+        pending = [(value, 1)]
+        while pending:
+            item, depth = pending.pop()
+            if isinstance(item, dict):
+                if depth > MAX_DEPTH or not IDENTITY_FIELDS.isdisjoint(item):
+                    return True
+                pending.extend((v, depth + 1) for v in item.values())
+            elif isinstance(item, list):
+                if depth > MAX_DEPTH:
+                    return True
+                pending.extend((v, depth + 1) for v in item)
         return False
+
+    def _json(data):
+        try:
+            return json.loads(data)
+        except RecursionError:
+            raise ValueError() from None
 
     async def _body(request, limit):
         if request.url.query:
@@ -118,7 +141,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                 data += part
                 if len(data) > limit:
                     raise ValueError()
-        return json.loads(data)
+        return _json(data)
 
     @routes.post('/read')
     async def read(request: Request):
@@ -132,12 +155,12 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                     data += part
                     if len(data) > BODY_LIMIT:
                         raise ValueError()
-            body = json.loads(data)
+            body = _json(data)
             if type(body) is not dict or set(body) != {'verb', 'params'} or type(body['verb']) is not str or type(body['params']) is not dict:
                 raise ValueError()
         except (ValueError, TimeoutError, UnicodeError):
             return _error('invalid_request', 422)
-        if _identity_named(body):
+        if _refused(body):
             return _error('invalid_request', 422)
         return await run_in_threadpool(lambda: _read(request, body))
 
@@ -162,7 +185,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                     'not_permitted' if 'not_permitted' in (refused.diag.message_primary or '') else 'unauthenticated',
                     403 if 'not_permitted' in (refused.diag.message_primary or '') else 401,
                 )
-            except (psycopg.OperationalError, psycopg.InterfaceError, psycopg.errors.ObjectNotInPrerequisiteState):
+            except psycopg.Error:
                 return _error('unavailable', 503)
             return JSONResponse(value, headers={'Cache-Control': 'no-store'})
         finally:
@@ -180,7 +203,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             and type(body['intent_id']) is str
             and type(body['params']) is dict
             and (not commit or type(body['prepare_digest']) is str)
-            and not _identity_named(body['params'])
+            and not _refused(body['params'])
         )
 
     def _write_error(error):

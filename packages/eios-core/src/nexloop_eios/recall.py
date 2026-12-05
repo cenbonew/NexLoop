@@ -154,6 +154,8 @@ class _Database:
     def __init__(self,pool,session):self.pool,self.session=pool,session
 
     def call(self,function,*args):
+        # The name goes into the statement text: only this module's own recall functions (every caller passes a literal).
+        if type(function) is not str or not re.fullmatch(r'nexloop_recall_[a-z_]{1,48}',function):raise ValueError('recall function')
         with self.pool.connection() as connection,connection.transaction():
             verify_application_role(connection)
             placeholders=','.join(['%s']*(len(args)+2))
