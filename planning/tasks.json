@@ -1776,6 +1776,12 @@
         "ref": "docs/implementation/NX-019-extraction.md",
         "summary": "Done after NX-018 closure (ADR-022): topic split, raw span/hash, nine epistemic kinds, explicit vs implicit (implicit = hypothesis), conditional negation and time semantics, background extraction queue, Claim contract. AT-016/017/018/019 passed (synthetic). Not in scope: AT-014 message order needs provider sequence / reply-to on Message (owned by the message ingestion path, not extraction); AT-064 formal-zone half belongs to NX-023. Re-verified on main 325d2b0: 126 passed.",
         "recorded_at": "2026-10-09T23:05:00+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "88927e01",
+        "summary": "缺陷修复：迁移 0463 让 claim_extraction 的 purpose 读取同时覆盖 leased job 的 context_message_ids（basis 查找与加锁复核两处）；此前只靠 purpose 规则的 worker 读上下文消息被拒，带上下文的抽取全部 failed/denied。新增 SQL 层与端到端 PG 测试（ca68a348，修复前同一测试为 denied）。编写：Codex；复跑与提交：调度；判定：L6 PASS。尚未部署。",
+        "recorded_at": "2026-12-05T17:25:18+08:00"
       }
     ]
   },
@@ -4944,6 +4950,12 @@
         "ref": "pytest -q -n 3 tests/test_stage_approval_drill.py tests/test_stage_approval_drill_evidence.py tests/test_stage_approval_drill_plan.py",
         "summary": "第 2 天负责人执行面：approval_drill 增加 Keychain 管道读口令（5 秒超时）、--config（拒绝任意层级口令类键）、plan --phase 0|A|B|C 判停与重跑拒绝。Codex 09/09b 编写，调度沙箱外复跑 36/36 通过。stage 演练与验收仍待负责人执行、L6 判定。",
         "recorded_at": "2026-12-03T22:22:55+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "sha256:083696f1",
+        "summary": "stage 第 2 天演练收口（2026-12-04/05）：阶段 0/A/B/C 完成，次日过期（approval.expired）、过期后拒绝执行、告警解除与开关关闭主体（合成 owner，非负责人）均已读回；开关变更不写 real_dispatch 审计行已用正向对照确认。真实环境证据（stage，合成账号）。执行：负责人+调度；判定：L6 PASS。任务整体状态与相关验收项待另行判定。",
+        "recorded_at": "2026-12-05T17:25:18+08:00"
       }
     ]
   },
@@ -5440,6 +5452,18 @@
         "ref": "stage C-3 认证检查（执行卡 r7，私有证据目录）",
         "summary": "stage 真实环境，2026-12-04 07:49–08:38Z。机器客户端依次：登记 → 签发 test world 密钥（scope object.add_note）→ 无 grant 时 prepare 返回 403 not_permitted → 授权后对不可见对象返回 404 not_found → 撤权 → 吊销后返回 401 → 停用（inactive）。读回：主体与 grant 修订 1|2|0；生命周期审计 6 条，顺序正确，无 machine.intent.*；全库未过期的 active 机器密钥为 0。偏差 4 处已记录并经 L6 认可。执行人：负责人（owner 操作）、调度（读回与探测）；判定：L6 PASS。残留缺口原句：stage test world 的正向写入未做，不声称完成；C-1 加 (b) 留作后续任务。正向写入段改在隔离环境做（K1，待执行）。",
         "recorded_at": "2026-12-04T17:55:00+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "sha256:882e05b1f21309dfe39c028f979575d6e0c2d854885e486edea0b4d2a4e0fbd8",
+        "summary": "K1 隔离环境（release 3461b1b3 镜像，合成数据，一次性环境，已销毁并读回为空）机器链 1–10 步与 R1–R9 读回通过，test 级：登记/授权/签发（world real，scope object.add_note）→ prepare/commit → 重放 replayed、改参 409 → 过期 410 prepare_expired → 撤权 403 → 吊销 401 → 停用。不覆盖预算批准路径和带上下文的抽取路径（后者为缺陷，修复见迁移 0463）。观察：过期 prepare 行不回写终态；被拒调用无审计行（已记入 NX-062-M5c 文档）。stage/真实证据仍待。执行：调度（负责人签字并补签）；判定：L6 PASS。",
+        "recorded_at": "2026-12-05T17:25:18+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "c1b309c1",
+        "summary": "machine_access_owner.py 可在 python -I 下运行（导入前加入脚本自身目录）+ 子进程回归测试；37 项通过。编写：Codex；复跑与提交：调度；判定：L6 PASS。",
+        "recorded_at": "2026-12-05T17:25:18+08:00"
       }
     ]
   },
