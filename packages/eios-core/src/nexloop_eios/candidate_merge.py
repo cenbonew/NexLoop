@@ -407,6 +407,8 @@ class ReviewQueueReader:
         return text,hmac.new(self.signer.material,(protocol+':'+text).encode(),'sha256').hexdigest()
 
     def _call(self,function,payload,protocol=None):
+        # The name goes into the statement text: a plain nexloop_ function name only (this reader's and its subclasses' callers pass literals).
+        if type(function) is not str or not re.fullmatch(r'nexloop_[a-z_]{1,56}',function):raise ValueError('review function')
         body=canonical_payload(payload);text,signature=self._claims(body,protocol)
         with self.pool.connection() as db,db.transaction():
             verify_application_role(db)
