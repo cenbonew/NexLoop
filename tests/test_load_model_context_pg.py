@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from psycopg.types.json import Jsonb
 
 from nexloop_eios.bootstrap import bootstrap
@@ -83,13 +84,18 @@ def test_positive_control_another_consumer_is_a_violation(admin):
     assert model_context(admin, [own, None]) == {'checked': 2, 'ids_compared': 2, 'violations': 1}  # no consumer: fail closed
 
 
-def test_a_v6_message_run_through_the_actual_host_is_compared(v6, admin, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(('profile', 'submit_calls'), [
+    ({'deterministic_message_from_input': True, 'context_input_protocol': 'nexloop.context-pack.v6'}, 2),
+    ({'deterministic_protocols': True, 'plan_outcome_tool': True}, 1),  # the matrix stack's multi-protocol Host
+])
+def test_a_v6_message_run_through_the_actual_host_is_compared(v6, admin, tmp_path, monkeypatch, profile, submit_calls):  # noqa: F811
     """B1 end to end: a message Run issued by the relay with the deployed strategy (Context v6, as the load cells now do) runs
     on the actual Host; every model request is recorded and the check compares its cited IDs (none foreign). A source citing
     another consumer added to that same context then counts as a violation."""
     import secrets
     from psycopg.conninfo import make_conninfo
     from nexloop_eios.backend import open_backend
+    from nexloop_eios.host_control import read_host_metrics
     from nexloop_eios.runtime_dispatch import RuntimeDispatcher, HostControlConfiguration
     from test_agent_host import files
     from test_runtime_host_admission import guard_server, configuration
@@ -110,12 +116,16 @@ def test_a_v6_message_run_through_the_actual_host_is_compared(v6, admin, tmp_pat
         with guard_server(worker, home, guard_key) as port:
             cfg = configuration(home, port, guard_key)
             body = json.loads(cfg.read_text())
-            body.update(effect_tools=True, deterministic_message_from_input=True, context_input_protocol='nexloop.context-pack.v6')
+            body.update(effect_tools=True, **profile)
             cfg.write_text(json.dumps(body))
             with actual_host(runtime, key, cfg) as (_, client, headers):
-                result = RuntimeDispatcher(worker, HostControlConfiguration(str(client.base_url).rstrip('/'), key, home / 'host-cert.pem'), queue='operations',
+                control = HostControlConfiguration(str(client.base_url).rstrip('/'), key, home / 'host-cert.pem')
+                result = RuntimeDispatcher(worker, control, queue='operations',
                                            lease_seconds=60, total_timeout=45, request_timeout=10).run_once()
                 assert result['claimed'] is True and result['status'] == 'succeeded', result.get('result', {}).get('code')
+                metrics = read_host_metrics(control)
+                assert metrics['effect_submit_calls'] == submit_calls
+                assert sum(v for k, v in metrics.items() if k.startswith('effect_submit_h_')) == submit_calls + metrics['effect_submit_ambiguous']
     monkeypatch.setattr(collect, 'TENANT', o['tenant'])
     end = datetime.now(UTC) + timedelta(seconds=1)
     checked = collect.checks(admin, start, end, {'checked': 0, 'violations': 0})['model_context']

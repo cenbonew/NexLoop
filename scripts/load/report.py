@@ -21,6 +21,7 @@ CELLS = ('C1', 'C2', 'C4', 'C8', 'C4-low', 'C4-peak', 'C4-quiet', 'C4-ci')
 GATES = ('C4', 'C4-low')
 IDENTITY = ('run_binding', 'outbound_ownership', 'claim_ownership', 'model_context', 'cross_access_probe', 'duplicate_effects')
 DEFAULT_EXPECTED_REFUSALS = ('NXC05', 'NXC06')
+P99_SAMPLE_MATRIX = 'nx064-p99-sample-size.v1'
 GUARD_DEADLINE_MS = 2000
 THRESHOLDS = {  # §6.1 (D4); never relaxed by this tool (§7)
     'guard_timeout_rate_5m_max': 0.01, 'guard_p95_ms': 1500, 'dead_letters_delta': 0, 'ack_p95_ms': 500,
@@ -540,10 +541,12 @@ def _assert_no_free_text(value, path='report'):
 def build(run_dir, *, expected_refusals=DEFAULT_EXPECTED_REFUSALS, ci_baseline=None):
     run_dir = Path(run_dir)
     run = _json(run_dir / 'run.json')
+    version = run.get('matrix_version')
+    sample_variant = version == P99_SAMPLE_MATRIX
     identity = {'seed': _number(run.get('seed'), 'seed'), 'consumers': _number(run.get('consumers'), 'consumers'),
                 'manifest_digest': _code(run.get('manifest_digest'), 'manifest_digest'), 'commit': _code(run.get('commit'), 'commit'),
                 'catalog_digest': _code(run.get('catalog_digest'), 'catalog_digest'), 'catalog_head': _code(str(run.get('catalog_head')), 'catalog_head'),
-                'matrix_version': _number(run.get('matrix_version'), 'matrix_version'),
+                'matrix_version': version if sample_variant else _number(version, 'matrix_version'),
                 'template_key': _code((run.get('template') or {}).get('key'), 'template.key'),
                 'template_build_seconds': _number((run.get('template') or {}).get('build_seconds'), 'template.build_seconds', allow_none=True),
                 'started_at': _code(run.get('started_at'), 'started_at'), 'finished_at': _code(run.get('finished_at'), 'finished_at')}
@@ -557,7 +560,7 @@ def build(run_dir, *, expected_refusals=DEFAULT_EXPECTED_REFUSALS, ci_baseline=N
         raise ContractError('duplicate cell')
     cells.sort(key=lambda c: CELLS.index(c['cell']))
     for c in cells:
-        if c['role'] == 'gate':
+        if not sample_variant and c['role'] == 'gate':
             c['gate'] = gate_verdict(c)
     baseline = None
     if ci_baseline:
@@ -565,8 +568,9 @@ def build(run_dir, *, expected_refusals=DEFAULT_EXPECTED_REFUSALS, ci_baseline=N
         baseline = {'run_id': _code(b.get('run_id'), 'baseline.run_id'), 'wall_seconds': _number(b.get('wall_seconds'), 'baseline.wall_seconds'),
                     'deadline_gate_failures': _number(b.get('deadline_gate_failures', 0), 'baseline.deadline_gate_failures'),
                     'failed': _number(b.get('failed', 0), 'baseline.failed')}
+    verdict = {'result': 'not_applicable', 'reasons': ['nx064_sample_size_variant']} if sample_variant else at060(cells)
     report = {'report_version': 1, 'run': identity, 'thresholds': THRESHOLDS, 'expected_refusals': sorted(expected_refusals),
-              'cells': cells, 'ci_interference': ci_interference(cells, baseline), 'at060': at060(cells)}
+              'cells': cells, 'ci_interference': ci_interference(cells, baseline), 'at060': verdict}
     _assert_no_free_text(report)
     return report
 
@@ -581,12 +585,16 @@ def _fmt(value):
 
 def markdown(report):
     r, lines = report['run'], []
+    if r['matrix_version'] == P99_SAMPLE_MATRIX:
+        conclusion = 'NX-064 样本量变体，本次运行不作 AT-060 判定。'
+    else:
+        conclusion = f"**AT-060：{report['at060']['result']}**" + (f"（{'; '.join(report['at060']['reasons'])}）" if report['at060']['reasons'] else '')
     lines += ['# NX-031 矩阵汇总报告', '',
               f"- 提交 `{r['commit']}`，catalog `{r['catalog_head']}`（`{r['catalog_digest'][:16]}…`），矩阵版本 {r['matrix_version']}",
               f"- seed {r['seed']}，消费者 {r['consumers']}，清单 digest `{r['manifest_digest'][:16]}…`，模板 `{r['template_key'][:16]}…`",
               f"- 运行时间 {r['started_at']} → {r['finished_at']}",
               f"- 预期内派发拒绝：{', '.join(report['expected_refusals'])}",
-              f"- **AT-060：{report['at060']['result']}**" + (f"（{'; '.join(report['at060']['reasons'])}）" if report['at060']['reasons'] else ''), '',
+              f"- {conclusion}", '',
               '只含指标、门槛结论、seed、digest 和提交，不含原文与 ID（D8）。门槛只判 C4、C4-low（§6.1）；C8 超出部署前提，只观察。', '',
               '口径（负责人 2026-10-13，ROADMAP §7 的 4A、5A 与 v0.1 门槛方案 A）：**空闲派发**是来信受理到对应 Run 任务被 claim（设计稿 §4.6），'
               f"v0.1 门槛 {THRESHOLDS['idle_dispatch_p95_ms'] // 1000} s 只适用于它（C4-low），{V02_TARGETS['idle_dispatch_p95_ms'] // 1000} s 是 v0.2 目标（观察项 idle_dispatch_v02_target，不判定），分为 relay 段与排队段；"
@@ -605,9 +613,10 @@ def markdown(report):
             (c.get('decomposition') or {}).get('e2e_ms', {}).get('p95'), m.get('backlog_pending_max'),
             c['drain']['seconds'] if c['drain']['drained'] else '未排空', m.get('connections_peak'), m.get('critical_alerts'),
             m.get('unexpected_refusals'), m.get('identity_violations'), m.get('unresolved_work'))) + ' |')
-    lines += ['', '## 门槛判定（C4、C4-low）', '']
+    if r['matrix_version'] != P99_SAMPLE_MATRIX:
+        lines += ['', '## 门槛判定（C4、C4-low）', '']
     for c in report['cells']:
-        if c['role'] != 'gate':
+        if 'gate' not in c:
             continue
         lines += [f"### {c['cell']}：{c['gate']['result']}", '', '**门槛项**', '', '| 项 | 实测 | 门槛 | 结论 |', '|---|---|---|---|']
         for name, item in c['gate']['items'].items():
@@ -697,7 +706,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n')
     (out / 'report.md').write_text(markdown(report))
-    print(json.dumps({'written': True, 'at060': report['at060']['result'], 'gates': {c['cell']: c['gate']['result'] for c in report['cells'] if c['role'] == 'gate'}}))
+    print(json.dumps({'written': True, 'at060': report['at060']['result'], 'gates': {c['cell']: c['gate']['result'] for c in report['cells'] if 'gate' in c}}))
     return 0
 
 

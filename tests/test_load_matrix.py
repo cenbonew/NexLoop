@@ -216,3 +216,25 @@ def test_the_warm_up_login_peak_is_summarised_numbers_only():
     assert M.login_summary([]) == {'requests': 0, 'p50_ms': None, 'p95_ms': None, 'max_ms': None, 'statuses': {}}
     driver = (ROOT / 'scripts/load/driver.py').read_text()
     assert 'await customer.login(attempts=self.login_attempts)' in driver
+
+
+def test_nx064_sample_matrix_only_extends_steady_window(tmp_path):
+    from types import SimpleNamespace
+    base = json.loads((ROOT / 'deploy/load/matrix.v2.json').read_text())
+    variant = json.loads((ROOT / 'deploy/load/matrix.nx064-p99.v1.json').read_text())
+    M.validate_matrix(variant)
+    assert variant == {**base, 'version': 'nx064-p99-sample-size.v1', 'timing': {**base['timing'], 'steady_seconds': 3600}}
+    assert 'matrix="${LOAD_MATRIX:-deploy/load/matrix.v1.json}"' in (ROOT / 'scripts/load/run_on_lane.sh').read_text()
+
+    args = SimpleNamespace(template=tmp_path, out=tmp_path, lane_root=tmp_path / 'lane', timing_scale=1)
+    gate_cell = next(spec for spec in variant['cells'] if spec['role'] == 'gate')
+    cell = M.Cell(gate_cell, variant, args, {'seed': 31})
+    assert (cell.warmup, cell.steady, cell.drain_max, cell.interval) == (120, 3600, 600, 30)
+    (tmp_path / 'template.json').write_text(json.dumps({'seed': 31, 'manifest_totals': {'consumers': 200}, 'manifest_digest': 'abc', 'seconds': {}}))
+    original = M.run_json(args, tmp_path, base)
+    fresh = M.run_json(args, tmp_path, variant)
+    assert fresh['matrix_version'] == variant['version']
+    for previous, requested in ((original, fresh), (fresh, original)):
+        (tmp_path / 'run.json').write_text(json.dumps(previous))
+        with pytest.raises(SystemExit, match='matrix_version'):
+            M.resume_run(tmp_path, requested)

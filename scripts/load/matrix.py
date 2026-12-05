@@ -362,6 +362,8 @@ def resume_run(out, fresh):
     if not path.is_file():
         raise SystemExit('resume: no run.json in --out')
     run = json.loads(path.read_text())
+    if run.get('matrix_version') != fresh.get('matrix_version'):
+        raise SystemExit('resume: matrix_version differs from the interrupted run')
     if run['template']['key'] != fresh['template']['key'] or run['commit'] != fresh['commit'] or run['manifest_digest'] != fresh['manifest_digest']:
         raise SystemExit('resume: template, manifest or commit differs from the interrupted run')
     run.setdefault('resumed_at', []).append(now().isoformat())

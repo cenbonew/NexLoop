@@ -430,3 +430,21 @@ def test_api_requests_per_class_with_the_read_target_as_an_observation():
     for r in fast:
         r['sample'] = {k: v for k, v in r['sample'].items() if not k.startswith('h_')} | {'h_31': r['sample']['calls']}  # all ~19 ms
     assert report.api_requests(fast, start, start + timedelta(minutes=5))['read']['target']['result'] == 'within'
+
+
+@pytest.mark.parametrize('cells', [report.GATES, report.CELLS])
+def test_nx064_sample_variant_has_no_at060_verdict(run_dir, cells, capsys):
+    path = run_dir / 'run.json'
+    run = json.loads(path.read_text())
+    version = json.loads((ROOT / 'deploy/load/matrix.nx064-p99.v1.json').read_text())['version']
+    path.write_text(json.dumps({**run, 'matrix_version': version}))
+    for cell in cells:
+        make_cell(run_dir / 'cells', cell)
+    assert report.main([str(run_dir)]) == 0
+    assert json.loads(capsys.readouterr().out) == {'written': True, 'at060': 'not_applicable', 'gates': {}}
+    data = json.loads((run_dir / 'report.json').read_text())
+    assert data['run']['matrix_version'] == version
+    assert data['at060'] == {'result': 'not_applicable', 'reasons': ['nx064_sample_size_variant']}
+    assert all('gate' not in c for c in data['cells'])
+    md = (run_dir / 'report.md').read_text()
+    assert version in md and '本次运行不作 AT-060 判定' in md and '## 门槛判定' not in md
