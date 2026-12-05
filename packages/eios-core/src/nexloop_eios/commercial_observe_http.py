@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
 from pydantic import BaseModel, ConfigDict
+from nexloop_eios.unavailable_log import log_unavailable
 
 _HEX = re.compile(r'[0-9a-f]{64}')
 _RUN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -198,6 +199,7 @@ def router(config, *, ports_for_browser, inspect=_inspect):
         except Exception as failure:
             if type(failure).__name__ in _DENIED:
                 return error('forbidden', 403)
+            log_unavailable('nexloop.workbench', 'commercial observe', failure)
             return error('dependency_unavailable', 503)
         return JSONResponse(value, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 

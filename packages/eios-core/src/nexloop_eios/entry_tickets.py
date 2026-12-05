@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
+from nexloop_eios.unavailable_log import log_unavailable
 
 TARGETS = ('webchat', 'reference_staff')
 SWITCH = 'NEXLOOP_ENTRY_TICKETS'
@@ -147,7 +148,8 @@ def router(config):
             return error('unauthenticated', 401)
         except (PermissionError, psycopg.errors.InsufficientPrivilege):
             return error('forbidden', 403)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.workbench', 'entry ticket issue', failure)
             return error('dependency_unavailable', 503)
         if refused is not None:
             return error('not_owner' if refused == 'not_owner' else 'entry_target_refused', 403)

@@ -19,6 +19,7 @@ from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
 from nexloop_eios.conversation_messages import ConversationConflict
+from nexloop_eios.unavailable_log import log_unavailable
 
 
 STREAM_FAILURES = 3
@@ -80,7 +81,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
             return error('unauthenticated', 401)
         except PermissionError:
             return error('forbidden', 403)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.webchat', 'webchat request', failure, method=method)
             return error('dependency_unavailable', 503)
 
     async def body(request, fields):
@@ -199,7 +201,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
             return error('unauthenticated', 401)
         except PermissionError:
             return error('forbidden', 403)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.webchat', 'webchat events', failure)
             return error('dependency_unavailable', 503)
 
         async def committed():
@@ -245,7 +248,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
                         yield f'id: {sequence}\nevent: committed\ndata: {encoded}\n\n'
                         cursor = sequence
                     yield ': heartbeat\n\n'
-                except Exception:
+                except Exception as failure:
+                    log_unavailable('nexloop.webchat', 'webchat event stream', failure)
                     yield 'event: unavailable\ndata: {"code":"stream_unavailable"}\n\n'
                     return
                 await asyncio.sleep(1)

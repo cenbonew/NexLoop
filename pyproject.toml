@@ -19,8 +19,36 @@ dev = [
     "rfc3339-validator>=0.1,<1",
     "httpx>=0.28,<1",
     "pytest-xdist>=3.6,<4",
+    "ruff>=0.16,<0.17",
+    "ty>=1.1,<2",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["performance: upstream algorithmic complexity checks", "reply_fallback: the message relay identity also holds nexloop.reply.fallback (NX-025)", "real_browser: AT-015 real Chromium lane, opt-in with -m real_browser", "pg_empty: the test starts from an empty cluster (its own initdb), never the bootstrapped template (tests/conftest.py)", "nx037_test_stack: NX-037 local test stack: the synthetic tenant TENANT_A, and the local message assembly also publishes nexloop.enterprise.deliver:1 for its executor"]
+
+# Static checks of Python (scripts/check_python_static.py, CI stage `static`, `make lint`).
+# Every tracked Python file outside the excluded trees gets the basic rule set below: syntax errors, undefined names and
+# comparisons that are always wrong. The files listed in scripts/ci/python-strict-files.txt additionally get the whole of
+# pyflakes (F), `ruff format --check` and the ty type checker; the list grows file by file (docs/implementation/python-static-checks.md).
+[tool.ruff]
+line-length = 160
+target-version = "py312"
+extend-exclude = [
+    "packages/eios-core/src/eios",  # vendored NEX-EIOS core: upstream bytes, PROVENANCE.json
+    "tests/upstream",
+    "vendor",
+    "docs/handoff",  # frozen handoff package
+    # ruff 0.16 reads `a=b;match=c` as a match statement and reports a syntax error; CPython compiles the file.
+    "tests/verification_real_matching.py",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ty.environment]
+python-version = "3.12"
+extra-paths = ["packages/eios-core/src", "tests"]

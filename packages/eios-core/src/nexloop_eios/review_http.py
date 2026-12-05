@@ -20,6 +20,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
+from nexloop_eios.unavailable_log import log_unavailable
 
 DECISIONS = {'enabled': False, 'reason': 'awaiting_nx044_review_actions', 'actions': ['approve', 'merge_into', 'reject']}
 ENABLED = {'enabled': True, 'reason': 'governed_human_review_action', 'actions': ['approve', 'merge_into', 'reject']}
@@ -79,7 +80,8 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
             return error('not_found', 404)
         except (ValueError, psycopg.errors.InvalidParameterValue):
             return error('invalid_request', 422)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.workbench', 'review', failure)
             return error('dependency_unavailable', 503)
 
     @routes.get('/queue')

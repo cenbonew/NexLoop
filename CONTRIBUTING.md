@@ -6,6 +6,7 @@
 
 - Python 用 `uv`（`uv sync --frozen`），Node 24 与 `pnpm`（`pnpm install --frozen-lockfile`）。
 - `scripts/ci/check` 是权威 CI，在本地运行；GitHub 只是代码同步与社区入口，不是必需的 CI。
+- Python 静态检查：`uv run --frozen python scripts/check_python_static.py`（ruff 与 ty，也在 CI 的 `static` 阶段和 `make lint` 中运行）。范围与推广办法见 `docs/implementation/python-static-checks.md`。
 - 只用合成数据。真实客户数据、日志、备份、私钥、模型或渠道密钥，以及私网地址、主机名、本机路径都不得出现在代码、fixture、文档或提交中。`scripts/check_publication.py` 和 `scripts/ci/prepush-scan.sh` 会拒绝这类内容。
 
 ## 提交要求

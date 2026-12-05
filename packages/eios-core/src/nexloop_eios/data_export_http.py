@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
+from nexloop_eios.unavailable_log import log_unavailable
 
 _EXPORT = re.compile(r'[A-Za-z0-9._:-]{1,190}')
 
@@ -66,7 +67,8 @@ def router(config, *, ports_for_browser, inspect=_inspect):
             return error('unauthenticated', 401)
         except (ExportUnavailable, PermissionError):
             return error('not_found', 404)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.workbench', 'data export', failure)
             return error('dependency_unavailable', 503)
         return Response(json.dumps(value, ensure_ascii=False, separators=(',', ':')), media_type='application/json',
             headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',

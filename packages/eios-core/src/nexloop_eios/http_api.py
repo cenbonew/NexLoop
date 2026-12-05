@@ -17,6 +17,7 @@ from nexloop_eios.backend import open_backend
 from nexloop_eios.private_configuration import read_private_text
 from nexloop_eios.postgres_artifacts import AuthoritySigner
 from nexloop_eios.host_control import HostControlConfiguration, probe_host
+from nexloop_eios.unavailable_log import log_unavailable
 
 
 # The API's deployment modes (--mode); deploy/authorization/api-routes.v1.json lists routes per mode (NX-062 C8).
@@ -87,13 +88,13 @@ def create_app(config:ApiConfiguration):
                 try:
                     from nexloop_eios.machine_keys import load_peppers
                     app.state.machine_peppers=load_peppers(config.machine_key_peppers_file)
-                except Exception:pass
+                except Exception as failure:log_unavailable('nexloop.api','machine key peppers at start',failure)
             try:
                 dsn=read_private_text(config.database_url_file,maximum=16384)
                 app.state.backend=stack.enter_context(open_backend(database_url=dsn,
                     artifact_root=config.artifact_root,signing_key_file=config.signing_key_file,
                     signing_key_id=config.signing_key_id))
-            except Exception:pass
+            except Exception as failure:log_unavailable('nexloop.api','backend at start',failure)
             if config.browser is not None:
                 try:
                     from nexloop_eios.browser_identity import open_browser_identity
@@ -105,7 +106,7 @@ def create_app(config:ApiConfiguration):
                     app.state.browser_store=PostgresBrowserSessionUnitOfWork(pool,tenant_id=config.browser.tenant_id,application_id=config.browser.application_id)
                     if config.workbench is not None:
                         app.state.workbench_store=PostgresBrowserSessionUnitOfWork(pool,tenant_id=config.workbench.tenant_id,application_id=config.workbench.application_id)
-                except Exception:pass
+                except Exception as failure:log_unavailable('nexloop.api','browser identity at start',failure)
             # E4: one 'api' process sample per request class a minute (best effort, never breaks a request); per-route detail on
             # an optional loopback port.
             stop=threading.Event();stack.callback(stop.set)

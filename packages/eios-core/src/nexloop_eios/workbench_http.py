@@ -18,6 +18,7 @@ from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 
 from nexloop_eios.browser_http import WORKBENCH_COOKIE
+from nexloop_eios.unavailable_log import log_unavailable
 
 _ID = re.compile(r'[a-f0-9]{64}')
 _CURSOR = re.compile(r'[0-9][0-9T:. +\-]{9,39}\|[a-f0-9]{64}')
@@ -74,7 +75,8 @@ def router(config, *, ports_for_workbench):
             return error('forbidden', 403)
         except (ValueError, psycopg.errors.InvalidParameterValue):
             return error('invalid_request', 422)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.workbench', 'workbench read', failure)
             return error('dependency_unavailable', 503)
 
     def limit_of(raw):
@@ -285,7 +287,8 @@ def router(config, *, ports_for_workbench):
             return error('unauthenticated', 401)
         except (PermissionError, psycopg.errors.InsufficientPrivilege):
             return error('forbidden', 403)
-        except Exception:
+        except Exception as failure:
+            log_unavailable('nexloop.workbench', 'workbench session', failure)
             return error('dependency_unavailable', 503)
         # S81 / ADR-043: the targets this deployment offers an entry ticket for (the issue itself checks the owner role in SQL).
         offered = [t for t, ready in (('webchat', bool(config.entry_test_webchat_principal)),

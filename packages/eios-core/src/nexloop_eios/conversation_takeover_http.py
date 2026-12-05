@@ -15,6 +15,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
+from nexloop_eios.unavailable_log import log_unavailable
 
 
 def router(config,*,backend_for):
@@ -48,5 +49,6 @@ def router(config,*,backend_for):
             return JSONResponse(value,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
         except CredentialInvalid:return error('unauthenticated',401)
         except (PermissionError,psycopg.errors.InsufficientPrivilege):return error('forbidden',403)
-        except Exception:return error('dependency_unavailable',503)
+        except Exception as failure:
+            log_unavailable('nexloop.workbench','conversation takeover state',failure);return error('dependency_unavailable',503)
     return routes
