@@ -581,3 +581,25 @@ def test_doctor_relay_source_requires_the_fixed_source_principal_and_its_credent
                   "values(%s,%s,%s,%s,%s,%s,'active',clock_timestamp()+interval '1 hour')",
                   (hashlib.sha256(b'synthetic-relay-source-token').hexdigest(), tenant, 'synthetic-relay-source-key', Jsonb(binding), ['real'], 'nexloop-core'))
     assert all(relay_source(dsn)['checks'].values())
+
+
+def test_route_grant_revoked_between_messages(multi):
+    from authority_fixture import replace_fact
+
+    m = multi
+    m['enroll']('A')
+    messages = m['consumers']['A']['messages']
+    with RunCredentialVault(m['vault_dir']) as vault:
+        relay = m['relay'](vault)
+        assert relay.run_once() == 'queued'
+        replace_fact(m['admin'], m['tenant'], 'grants',
+                     [m['route_principal'], 'eios:action:nexloop.conversation.route:1'], F.GrantFacts, grants=[])
+        with pytest.raises(MessageRelayUnavailable):
+            relay.run_once()
+        # A fresh login also sees the withdrawn permission, independent of stale-session rejection.
+        with pytest.raises(MessageRelayUnavailable):
+            m['relay'](vault).run_once()
+    assert claims(m) == [('A', messages[0])]
+    assert m['admin'].execute('select status from runtime.nexloop_message_outbox where message_id=%s',
+                              (messages[1],)).fetchone() == ('pending',)
+    assert m['admin'].execute('select count(*) from runtime.jobs').fetchone() == (1,)
