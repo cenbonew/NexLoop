@@ -7,7 +7,7 @@
 -- with the inner command's own refusal (42501) before any lock. Signed claims lock exactly as before: same key, same place, before
 -- any inner claim or advisory lock.
 create or replace function authz.nexloop_effect_intent_command(p_digest text,p_world text,p_text text,p_signature text,p_payload text) returns jsonb
-language plpgsql security definer set search_path=pg_catalog set row_security=on as $$
+language plpgsql security definer set search_path=pg_catalog,pg_temp set row_security=on as $$
 declare result jsonb;c jsonb:=p_text::jsonb;p jsonb:=p_payload::jsonb;policy jsonb;k bytea;
 begin
  -- Role Run submissions serialize on their own Run before any inner claim/advisory lock,

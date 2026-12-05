@@ -2304,12 +2304,12 @@
     {
       "version": "0461",
       "name": "0461_effect_intent_lock_after_signature.sql",
-      "sha256": "13ccd5ebd32c8b1564f87c795e4d006ea98fcfe8436528b20291e3ab8f3db828"
+      "sha256": "42f9c628bdffc222cf0f651cea487b2bff6d162227ffb8c63bf748a2bfa0fb79"
     },
     {
       "version": "0462",
       "name": "0462_backend_signer_constant_time.sql",
-      "sha256": "1273c5ce136a85621c62306d10f3453e8b554582353fdec167c4d5d6025226b1"
+      "sha256": "2b86d6d484935c02d71771a528f9169805007c089e454947d186da89cf5896af"
     }
   ]
 }
