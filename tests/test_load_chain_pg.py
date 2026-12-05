@@ -45,7 +45,46 @@ def test_manifest_consumers_enroll_and_the_relay_routes_each_with_its_own_profil
             assert props['consumer_id']==consumer and props['control_id']==people[consumer]['control']
 
 
-def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy(assembled_message,admin,tmp_path):
+def profile_message(relay,monkeypatch):
+    """Count client SQL executions (excluding implicit transaction control and nested SQL) during one queued message."""
+    from threading import Lock
+    from time import perf_counter
+    import psycopg
+
+    steps = {}
+    sql_count = previous_count = 0
+    lock = Lock()
+    original_execute = psycopg.Cursor.execute
+    original_mark = relay._mark
+
+    def execute(cursor, *args, **kwargs):
+        nonlocal sql_count
+        with lock:
+            sql_count += 1
+        return original_execute(cursor, *args, **kwargs)
+
+    def mark(step):
+        nonlocal last, previous_count
+        now = perf_counter()
+        with lock:
+            current = sql_count
+        steps[step] = {'ms': round((now - last) * 1000, 3), 'sql': current - previous_count}
+        previous_count, last = current, now
+        original_mark(step)
+
+    with monkeypatch.context() as profile:
+        profile.setattr(psycopg.Cursor, 'execute', execute)
+        profile.setattr(relay, '_mark', mark)
+        started = last = perf_counter()
+        assert relay.run_once() == 'queued'
+        elapsed = perf_counter() - started
+    assert steps['context_prepare']['sql'] > 0
+    assert list(steps)[-4:] == ['route_authorize', 'runtime_accept', 'ack', 'release']
+    print(json.dumps({'total_ms': round(elapsed * 1000, 3), 'client_sql': sql_count,
+                      'steps_by_time': dict(sorted(steps.items(), key=lambda item: -item[1]['ms']))}))
+
+
+def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy(assembled_message,admin,tmp_path,monkeypatch):
     """AT-060 B1: the load cells start the relay in run profile mode with the deployed built-in strategy (scripts/load/matrix.py
     MESSAGE_CONTEXT_STRATEGY); with the load chain's own Source (enrollment-derived READ, 0142) each message Run binds a v6 pack."""
     from test_context_v6_pg import STRATEGY,seed_strategy
@@ -60,8 +99,8 @@ def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strate
             relay=MessageRelay(route=api.authenticate(chain.route_token,world='real'),source=api.authenticate(chain.source_token,world='real'),
                                planner=api.authenticate(chain.planner_token,world='real'),executor_token=chain.executor_token,vault=vault,run_profile=chain.run_profile,
                                context_strategy='recent_plus_required')
-            statuses=[relay.run_once() for _ in range(2)]
-        assert statuses==['queued']*2,statuses
+            profile_message(relay,monkeypatch)
+            assert relay.run_once()=='queued'
     versions=[r[0] for r in admin.execute("select pack_text::jsonb->>'schema_version' from runtime.nexloop_context_artifact_bindings where tenant_id=%s",(f['original']['tenant'],)).fetchall()]
     assert versions==['nexloop.context-pack.v6']*2,versions
 
