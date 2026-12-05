@@ -15,12 +15,12 @@ spec = importlib.util.spec_from_file_location('nx064_p99_gate', ROOT / 'scripts/
 G = importlib.util.module_from_spec(spec);spec.loader.exec_module(G)
 
 
-def samples_file(tmp_path, *minutes, service='effect_submit', kind='host_op'):
+def samples_file(tmp_path, *minutes, service='effect_submit', kind='host_op', hour=10):
     """Per-minute deltas as process_samples.jsonl rows: each minute a {bucket: count} dict."""
     path = tmp_path / 'process_samples.jsonl'
-    rows = [{'kind': kind, 'service': service, 'window_start': f'2026-11-07T10:{n:02d}:00+00:00',
+    rows = [{'kind': kind, 'service': service, 'window_start': f'2026-11-07T{hour:02d}:{n:02d}:00+00:00',
              'sample': {'calls': sum(m.values()), **{f'h_{i}': c for i, c in m.items()}}} for n, m in enumerate(minutes)]
-    rows.append({'kind': 'host', 'service': 'host', 'window_start': '2026-11-07T10:00:00+00:00', 'sample': {'effect_calls': 5, 'h_3': 99}})
+    rows.append({'kind': 'host', 'service': 'host', 'window_start': f'2026-11-07T{hour:02d}:00:00+00:00', 'sample': {'effect_calls': 5, 'h_3': 99}})
     path.write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
     return path
 
@@ -172,3 +172,22 @@ def test_window_includes_since_excludes_until_and_normalizes_timezones(tmp_path)
         assert code == 0 and out['gate'] == 'pass' and out['samples'] == 1000
         results.append(out)
     assert results[0] == results[1]
+
+
+@pytest.mark.parametrize(('submits_per_run', 'expected', 'gate', 'status'), [(1, 540, 'insufficient', 2), (2, 1080, 'pass', 0)])
+def test_combined_sample_variant_gate_cells(tmp_path, submits_per_run, expected, gate, status):
+    matrix = json.loads((ROOT / 'deploy/load/matrix.nx064-p99.v1.json').read_text())
+    parts = []
+    for cell in matrix['cells']:
+        if cell['role'] == 'gate':
+            directory = tmp_path / cell['cell']
+            directory.mkdir()
+            minutes = matrix['timing']['steady_seconds'] // 60
+            runs_per_minute = int(cell['rate_per_s'] * 60)
+            delta = {histogram_bucket(300): submits_per_run * runs_per_minute}
+            path = samples_file(directory, *([delta] * minutes), hour=10 + 2 * len(parts))
+            parts.append(path.read_bytes())
+    combined = tmp_path / 'both.jsonl'
+    combined.write_bytes(b''.join(parts))
+    code, result = run('--samples', combined, '--limit-ms', 2000)
+    assert (code, result['samples'], result['gate']) == (status, expected, gate)

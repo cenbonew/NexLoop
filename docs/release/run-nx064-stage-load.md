@@ -50,6 +50,20 @@
 - **预算**：
   - 方案 A 和 B 的模型费用是 0。开跑前只读确认 Host 配置里 `runtime_profile` 是 `deterministic-test`，而且没有 `model_configuration_file`。
 
+### 3.1 方案 A 的 3600 秒样本量变体
+
+在已获准的独占窗口内，沿用车道的模板参数，显式选择 v2 的样本量变体，跑三格（与 §3“最多 3 格”及 2026-12-05 那次合并的三格相同）：
+
+```bash
+LOAD_MATRIX=deploy/load/matrix.nx064-p99.v1.json \
+LOAD_RUNNER_CMD=scripts/load/matrix_cells.py \
+NEXLOOP_LOAD_CELLS=C4,C4-low,C4-peak scripts/load/run_on_lane.sh
+```
+
+三格串行，每格预热 120 秒、稳态 3600 秒，三格合计 186 分钟。另计模板、登录、启动和收尾；每格预热后的残留等待最多 300 秒，排空预算 600 秒。三格完成后按 §3 合并各自的 `cells/<格>/process_samples.jsonl`，只跑一次门禁，以 §5 的门禁输出为准。报告记录版本 `nx064-p99-sample-size.v1`，AT-060 显示 `not_applicable`。所有验收门槛沿用原值，NX-064 仍要求至少 1000 个样本，按 p99 桶上界 × 1.5 对照 2000 ms。
+
+**样本估算（按实测，不按脚本推算）。** 当前车道的 relay 使用 v6，Host 开启 `deterministic_protocols`，普通无 plan 的 v6 消息走单次回复分支，每个消息 Run 只提交一次（两次提交是 `scripted.message` 的行为，车道不走）。2026-12-05 的车道在稳态 600 秒下实收 C4 64、C4-low 21、C4-peak 227，共 312 个 `effect_submit` 样本。按同样速率，3600 秒约为 C4 384、C4-low 126、C4-peak 1362，共约 **1870**；只跑 C4 和 C4-low 约 510，不够 1000。Poisson 到达、突发与重放、其他 Run 及请求重试都会影响实收数，以实际为准；不够 1000 就如实报告 `insufficient`，不补跑。
+
 ## 4. 停止条件与回退
 
 满足下面任何一条，就立即停止注入负载（方案 A 是停掉 matrix 进程；方案 B 是停掉驱动），然后按 §5 做跑后核对：
