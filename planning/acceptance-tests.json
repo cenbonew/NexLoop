@@ -1267,7 +1267,7 @@
     "name": "负载与隔离",
     "given": "1000消费者、并发1/2/4/8",
     "expected": "测平台/模型/工具分解延迟，无身份串用",
-    "status": "passed",
+    "status": "failed",
     "evidence": [
       {
         "type": "note",
@@ -1286,6 +1286,12 @@
         "ref": "load run 20261013T114458Z-fa9a71c (CI host lane, commit fa9a71c = main ec5ffc4 tree, catalog 0190, matrix v2, 200 customers, seed 31, relay processes 2)",
         "summary": "AT-060 passed. Gate C4 (0.1/s): guard p95 (all calls) 911 ms, ACK p95 389 ms, idle dispatch not gated in C4, drain 15 s, connections 53, identity violations 0, unresolved 0, model context sample compared. Gate C4-low (0.05/s): idle dispatch p95 4176 ms (v0.1 gate 5000 ms, owner A 2026-10-13), guard p95 753 ms, ACK 323 ms, drain 25 s. All eight cells completed with identity violations 0; observe cells at 1/s and 3/s do not drain (capacity per D-a is 200 customers at <=0.1 msg/s). Scope per owner decisions: 200 customers (D-a), matrix v2, calibers 4A/5A, idle dispatch 5 s for v0.1.",
         "recorded_at": "2026-10-13T16:20:00Z"
+      },
+      {
+        "type": "test_report",
+        "ref": "nx064-option-a-runsheet/run-20261205b/RESULT.md sha256:18b3001baf88d635c8885916dd6427e5a299eac852d071a2278c898c744784b7",
+        "summary": "AT-060 由 passed 改为 failed：12-05 车道（matrix v2、现行口径，测试环境独占车道，3461b1b3，合成 200 消费者）C4 gate passed，C4-low 空闲派发 p95 7596.9 ms 未达到 5000 ms 门槛（relay 段 p95 7080，n=24）；10-13 的结果为旧矩阵，不再作为现状依据（证据保留）。执行：调度；判定：L6。",
+        "recorded_at": "2026-12-05T16:48:17Z"
       }
     ]
   },

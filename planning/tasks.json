@@ -5589,6 +5589,12 @@
         "ref": "2c825069478a6826259412772b7b95c6d7b5b6d5",
         "summary": "p99 离线判读，独审回归 44 项通过。",
         "recorded_at": "2026-11-15T23:48:36+00:00"
+      },
+      {
+        "type": "note",
+        "ref": "nx064-option-a-runsheet/run-20261205b/RESULT.md sha256:18b3001baf88d635c8885916dd6427e5a299eac852d071a2278c898c744784b7",
+        "summary": "独占 CI 车道（测试环境，3461b1b3，合成 200 消费者，D5 确定性模型时延）8/8 格完成：7 格在提前场（--outside-window，负载 2–10），C4-ci 在 12-05 夜窗续跑。NX-064 p99 门禁（执行单 RUNSHEET-A §3 第 5 步，--limit-ms 2000，只跑一次）：insufficient，effect_submit 样本 312（<1000；C4+C4-low+C4-peak 三格合并，上限已用尽，按执行单不补跑）；参考值 p50 1334、p99 1953.1、p99 上界 2048.4 ms（不作判定，上界已高于 2000，说明即使样本够了也未必能过）；effect_find、incentive 无样本（empty_histogram）。矩阵 C4 gate passed；C4-low gate failed（idle_dispatch p95 7596.9 > 5000，relay 段 p95 7080，n=24），AT-060 failed；缺陷待登记（relay 段空闲派发；effect_submit 耗时另列性能跟进）；C4-ci 只作观察（CI 侧失败 17，另开分诊）。执行：调度；判定：L6。",
+        "recorded_at": "2026-12-05T16:48:17Z"
       }
     ]
   },
