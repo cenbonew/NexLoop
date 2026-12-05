@@ -176,3 +176,86 @@ def test_the_deploy_example_is_a_valid_provider_file_once_filled():
     assert '<' not in text
     providers = O.parse_providers(json.loads(text))
     assert list(providers) == ['synthetic-idp'] and providers['synthetic-idp'].client_secret_file == '/run/secrets/api_oidc_client_secret'
+
+
+def _jwks_client(fetch):
+    """An OidcClient over two providers whose JWKS fetch is `fetch(provider)` (no network)."""
+    def provider(pid):
+        return O.Provider(provider_id=pid, issuer=f'https://{pid}.example.test/r', client_id='c',
+                          authorization_endpoint=f'https://{pid}.example.test/a', token_endpoint=f'https://{pid}.example.test/t',
+                          jwks_uri=f'https://{pid}.example.test/j', client_secret_env='UNUSED')
+    providers = {pid: provider(pid) for pid in ('slow', 'fast')}
+
+    class Client(O.OidcClient):
+        def _fetch_jwks(self, p):
+            return fetch(p)
+    return Client(providers), providers
+
+
+def test_a_slow_jwks_fetch_blocks_neither_other_providers_nor_cached_keys():
+    """Review 2026-12-04: the JWKS fetch ran under the client's one lock, so a slow IdP (up to the 10 s timeout) stalled every SSO
+    login of every provider. The fetch now runs outside that lock."""
+    import threading
+    release, entered, calls = threading.Event(), threading.Event(), []
+
+    def fetch(p):
+        calls.append((p.provider_id, len(calls)))
+        if p.provider_id == 'slow' and len(calls) > 2:
+            entered.set()
+            assert release.wait(10)
+        return {'k1': [('n', 'e')]}
+    client, providers = _jwks_client(fetch)
+    assert client.keys(providers['slow'])('k1') == [('n', 'e')]  # cache filled
+    blocked = threading.Thread(target=lambda: client.keys(providers['slow'])('unknown-kid'))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(O, 'JWKS_MIN_REFETCH_SECONDS', -1)  # the unknown kid refetches now
+        assert client.keys(providers['fast'])('k1') == [('n', 'e')]
+        blocked.start()
+        assert entered.wait(5)
+        done = []
+        other = threading.Thread(target=lambda: done.append((client.keys(providers['fast'])('k1'), client.keys(providers['slow'])('k1'))))
+        other.start()
+        other.join(2)
+        assert done == [([('n', 'e')], [('n', 'e')])], 'a lookup waited on the slow fetch of another provider or of an unknown kid'
+        release.set()
+        blocked.join(5)
+    assert not blocked.is_alive()
+
+
+def test_concurrent_lookups_of_a_stale_provider_fetch_its_jwks_once():
+    import threading
+    gate, calls = threading.Event(), []
+
+    def fetch(p):
+        calls.append(p.provider_id)
+        assert gate.wait(10)
+        return {'k1': [('n', 'e')]}
+    client, providers = _jwks_client(fetch)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(client.keys(providers['slow'])('k1'))) for _ in range(5)]
+    for t in threads:
+        t.start()
+    time.sleep(0.2)
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert results == [[('n', 'e')]] * 5 and calls == ['slow']
+
+
+def test_a_failed_jwks_fetch_keeps_the_cache_and_fails_closed():
+    state = {'fail': False}
+
+    def fetch(p):
+        if state['fail']:
+            raise ValueError('down')
+        return {'k1': [('n', 'e')]}
+    client, providers = _jwks_client(fetch)
+    lookup = client.keys(providers['slow'])
+    assert lookup('k1') == [('n', 'e')]
+    state['fail'] = True
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(O, 'JWKS_MIN_REFETCH_SECONDS', -1)
+        with pytest.raises(O.OidcFailure) as refused:
+            lookup('k2')
+        assert refused.value.reason == 'id_token_invalid'
+    assert lookup('k1') == [('n', 'e')]
