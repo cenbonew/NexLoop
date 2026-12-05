@@ -824,6 +824,12 @@ REGISTRY = [
             'the presented and expected HMAC are compared as sha256 digests (and pg_temp last in search_path); nothing else',
             ((r"return sha256\(convert_to\(p_signature,'UTF8'\)\)=sha256\(convert_to\((encode\(extensions\.hmac\(.*?,'hex'\)),'UTF8'\)\);",
               r"return p_signature=\1;"),), PG_TEMP),
+    Allowed('claim_extraction_context_purpose', 'authz.nexloop_message_purpose_basis_for',
+            'a leased extraction job also covers its context messages at basis lookup',
+            ((re.escape(" or x.normalized_input->'context_message_ids' ? p_id"), ""),)),
+    Allowed('claim_extraction_context_purpose', 'authz.nexloop_assert_purpose_message_read',
+            'the locked lease check also accepts a context message',
+            ((re.escape(" and not coalesce(j.normalized_input->'context_message_ids' ? v_id,false)"), ""),)),
     # 0450 (recall of hidden properties, L6 2026-11-11): a property hidden in the version read yields no definition row.
     Allowed('recall_hidden_properties', 'ontology.nexloop_recall_definition_rows',
             "a property whose visibility is 'hidden' is skipped (and pg_temp last in search_path); nothing else",

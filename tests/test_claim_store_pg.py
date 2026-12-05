@@ -340,7 +340,8 @@ def test_claims_are_not_wired_into_context_or_formal_projection():
         # recorder with the auto-write whitelist added (its Claim lines unchanged); no Claim value becomes formal without the whitelist.
         # Claim → Consumer phase three: 0417 workbench_property_sources - 工作台画像页按属性 READ 只给出来源 Claim 的 id 和时间，不给原文，也不进
         # Context (it reads claim_id, conversation_id, source_message_id and valid_time's anchor of the latest applied proposal's Claim).
-        '_claim_rematch','_claim_auto_write','_workbench_property_sources')) for name in migrations)
+        '_claim_rematch','_claim_auto_write','_workbench_property_sources',
+        '_claim_extraction_context_purpose.sql')) for name in migrations)
 
 
 def correction_window(conversations):
