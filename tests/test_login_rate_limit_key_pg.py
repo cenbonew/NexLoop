@@ -83,6 +83,27 @@ def test_one_source_cannot_lock_an_account_out_for_other_sources(apps):
     assert login(a['proxied'], account, password, headers={HEADER: '198.51.100.51'}) == 200
 
 
+def test_sixth_same_source_login_is_rate_limited_before_account_lockout(apps, admin):
+    account, password = apps['identity'][3:]
+    headers = {HEADER: '198.51.100.53'}
+    admin.execute("update control.nexloop_browser_rate_policies set maximum_attempts=10 where tenant_id=%s and action='local_login'",
+                  (TENANT_A,))
+
+    def lock_state():
+        return admin.execute(
+            "select (payload->>'failed_attempts')::int, (payload->>'lockout_level')::int, (payload->>'locked_until')::timestamptz "
+            "from control.nexloop_browser_accounts where tenant_id=%s and local_account_id=%s",
+            (TENANT_A, account.local_account_id),
+        ).fetchone()
+
+    for _ in range(5):
+        assert login(apps['proxied'], account.username, 'wrong', headers=headers) == 401
+    before = lock_state()
+    assert before[:2] == (0, 1) and before[2] is not None  # The fifth failure resets the count and starts the first lockout.
+    assert login(apps['proxied'], account.username, password, headers=headers) == 429
+    assert lock_state() == before
+
+
 def test_a_successful_login_clears_the_name_buckets_but_not_the_source(apps):
     a = apps
     account, password = a['identity'][3].username, a['identity'][-1]

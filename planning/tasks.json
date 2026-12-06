@@ -5482,6 +5482,12 @@
         "ref": "c1b309c1",
         "summary": "machine_access_owner.py 可在 python -I 下运行（导入前加入脚本自身目录）+ 子进程回归测试；37 项通过。编写：Codex；复跑与提交：调度；判定：L6 PASS。",
         "recorded_at": "2026-12-05T17:25:18+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "c40bbc0d1e5a7da9ce6580d1151dbcfcc5dd12e0",
+        "summary": "origin/main after batch 218 (local CI check seq 757 passed 10085/0, merge seq 758): machine_access.denied_24h per tenant (migration 0464, PR 24); deployment-wide unknown-prefix refusal count and alert rules v42 (migration 0466); login rate limit by account name + source address with a looser name-only ceiling, cleared on success (migration 0465, PR 25). Not yet deployed to stage.",
+        "recorded_at": "2026-12-06T11:40:06Z"
       }
     ]
   },
