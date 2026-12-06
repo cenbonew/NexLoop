@@ -192,3 +192,25 @@ def test_expiry_reads_every_nested_expiry_and_keeps_nothing_without_one():
     assert scope.get('b', lambda: {'rebuilt': True}) is proof
     scope.clock = lambda: now + P.timedelta(seconds=2)  # 4 s left on the nested proof: rebuilt
     assert scope.get('b', lambda: {'rebuilt': True}) == {'rebuilt': True}
+
+
+def test_one_post_write_recheck_for_a_queued_v6_message(v6, monkeypatch):
+    events = []
+    bind = ContextV6ArtifactProducer._v6_call
+    finalize = ContextArtifactProducer._finalize
+
+    def record_bind(self, db, payload, proofs):
+        result = bind(self, db, payload, proofs)
+        events.append((payload['verb'], db))
+        return result
+
+    def record_write(self, db, registrar, request, reservation, ref):
+        assert reservation.claim is not None
+        finalize(self, db, registrar, request, reservation, ref)
+        events.append(('finalize', db))
+
+    monkeypatch.setattr(ContextV6ArtifactProducer, '_v6_call', record_bind)
+    monkeypatch.setattr(ContextArtifactProducer, '_finalize', record_write)
+    assert v6['v6_relay']().run_once() == 'queued'
+    assert [verb for verb, _ in events] == ['bind', 'finalize', 'bind']
+    assert all(db is events[0][1] for _, db in events)

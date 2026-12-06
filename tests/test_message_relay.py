@@ -396,3 +396,39 @@ def test_real_47_and_49_concurrent_route_claims_have_one_live_owner(relay_plan,a
     lease=admin.execute('select fence,lease_until>clock_timestamp() from runtime.nexloop_message_routes').fetchone()
     assert lease[0]==1 and lease[1] is True
     assert admin.execute('select count(*) from runtime.jobs').fetchone()==(0,)
+
+
+def test_route_port_reads_one_contract_per_attempt_and_signs_each_verb(monkeypatch):
+    from threading import RLock
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from nexloop_eios import message_relay as relay
+
+    backend = MagicMock()
+    backend._lock = RLock()
+    backend._signer.material = b'synthetic-test-material'
+    backend._signer.key_id = 'synthetic'
+    session = SimpleNamespace(world='real', run_context=None, token_digest='synthetic')
+    port = relay.MessageRelayPort(SimpleNamespace(_backend=backend, _session=session))
+    reader = MagicMock()
+    definition, capability = MagicMock(), MagicMock()
+    definition.preconditions = definition.governance.policy_refs = []
+    definition.governance.approval_mode.value = 'none'
+    definition.model_dump.return_value = {'version': 1}
+    capability.model_dump.return_value = {'version': 1}
+    reader.get.return_value = definition, capability
+    monkeypatch.setattr(relay, 'PostgresActionDefinitionReader', lambda *args: reader)
+    proof = MagicMock(return_value={'world': 'real'})
+    monkeypatch.setattr(relay.RuntimeActivationPort, '_proof', proof)
+    monkeypatch.setattr(relay, 'verify_application_role', lambda db: 'nexloop_api')
+    db = backend._pool.connection.return_value.__enter__.return_value
+    for attempt in range(2):
+        call = port._message_call()
+        for verb in ('claim', 'lookup', 'issue', 'own_route', 'release'):
+            call(verb)
+        assert reader.get.call_count == attempt + 1
+        assert proof.call_count == db.execute.call_count == 5 * (attempt + 1)
+    signatures = [args[1][3] for args, _ in db.execute.call_args_list[:5]]
+    assert len(set(signatures)) == 5
+    port.call('yield')
+    assert reader.get.call_count == 3 and proof.call_count == 11

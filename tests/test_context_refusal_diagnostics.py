@@ -80,6 +80,9 @@ class _GovernancePort:
     def __init__(self):
         self.calls = []
 
+    def _message_call(self):
+        return self.call
+
     def call(self, verb, **parameters):
         self.calls.append(verb)
         return {'message_id': 'b' * 64, 'fence': 1, 'consumer_id': 'c'} if verb == 'claim' else None
