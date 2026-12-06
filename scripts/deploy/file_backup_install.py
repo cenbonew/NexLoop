@@ -99,6 +99,11 @@ SERVICE, TIMER = 'nexloop-file-backup.service', 'nexloop-file-backup.timer'
 MAINT_SERVICE, MAINT_TIMER = 'nexloop-file-backup-maint.service', 'nexloop-file-backup-maint.timer'  # repo2's daily maintenance
 RECORDER = 'nexloop_backup_recorder'
 DATA_ROOTS = ('/srv/nexloop/data/artifacts', '/srv/nexloop/data/artifacts-synthetic', '/srv/nexloop/data/runtime', '/srv/nexloop/data/runtime-synthetic')
+SANDBOX_LISTING = {
+    '/srv/nexloop': ['data', 'secrets'],
+    '/srv/nexloop/secrets': ['backup'],
+    '/srv/nexloop/data': sorted(Path(path).name for path in DATA_ROOTS),
+}
 # secrets/backup holds these and nothing else (D3: the sandbox shows the whole directory); install_repo2_secrets.sh writes the repo2
 # three and keeps <file>.pre-repo2 copies for its rollback.
 OWN = {'recorder.dsn': 'user', 'pg-ca.crt': 'root', 'restic-files-repo1.repository': 'user', 'restic-files-repo1.pass': 'user',
@@ -600,8 +605,7 @@ def hidden_paths(root, properties):
     for key, value in properties:
         if key == 'InaccessiblePaths':
             paths += [p.lstrip('-') for p in value.split()]
-    for directory, given in (('/srv/nexloop', {'data', 'secrets'}), ('/srv/nexloop/secrets', {'backup'}),
-                             ('/srv/nexloop/data', {'artifacts', 'runtime'})):
+    for directory, given in SANDBOX_LISTING.items():
         if under(root, directory).is_dir():
             paths += [f'{directory}/{n}' for n in sorted(os.listdir(under(root, directory))) if n not in given]
     return [p for p in dict.fromkeys(paths) if os.path.lexists(under(root, p))]
@@ -622,9 +626,8 @@ def check_sandbox(root, config, service, restic_version, runner, out):
         raise Failed('repo2 files missing (' + ', '.join(missing) + '): run install_repo2_secrets.sh files, then rerun this installer')
     hidden = hidden_paths(root, properties)
     reads = [*DATA_ROOTS, *(f'{SECRETS}/{n}' for n in [*OWN, *REPO2])]
-    lists = ['/srv/nexloop', '/srv/nexloop/secrets', '/srv/nexloop/data']
     command = [config['python'], '-I', '-B', f'{BASE}/current/scripts/deploy/file_backup_sandbox_check.py', '--restic', restic_path(restic_version),
-               *[a for p in lists for a in ('--list', p)], *[a for p in reads for a in ('--read', p)], *[a for p in hidden for a in ('--hidden', p)],
+               *[a for p in SANDBOX_LISTING for a in ('--list', p)], *[a for p in reads for a in ('--read', p)], *[a for p in hidden for a in ('--hidden', p)],
                '--repo', f'repo1,{SECRETS}/restic-files-repo1.repository,{SECRETS}/restic-files-repo1.pass,,,{SECRETS}/{REST_CA}',
                # repo1 must take a new snapshot and refuse to forget it (the rest-server's --append-only).
                '--append-only-probe', 'repo1', '--probe-dir', STAGING,
@@ -638,8 +641,7 @@ def check_sandbox(root, config, service, restic_version, runner, out):
     except (ValueError, IndexError, AssertionError):
         raise Failed('sandbox check gave no answer (the interpreter, the release or a sandbox setting): timer not enabled') from None
     problems = []
-    expected = {'/srv/nexloop': ['data', 'secrets'], '/srv/nexloop/secrets': ['backup'], '/srv/nexloop/data': ['artifacts', 'runtime']}
-    problems += [f'{d} shows {doc.get("listing", {}).get(d)}' for d, names in expected.items() if doc.get('listing', {}).get(d) != names]
+    problems += [f'{d} shows {doc.get("listing", {}).get(d)}' for d, names in SANDBOX_LISTING.items() if doc.get('listing', {}).get(d) != names]
     problems += [f'{p} unreadable' for p in reads if doc.get('read', {}).get(p) is not True]
     problems += [f'{p} visible' for p in hidden if doc.get('hidden', {}).get(p) is not True]
     # L6 F1: the handle calls filtered (EPERM), or the capability opens any inode past the mounts above.

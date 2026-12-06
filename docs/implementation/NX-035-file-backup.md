@@ -93,7 +93,7 @@ nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root 
 |---|---|
 | D1 | 现在启用（不再是部署日 M12 的“不启用”） |
 | D2 | DATA_HOST 的 pg_hba 加一条 `hostssl`：只允许来自 APP_HOST 的 `nexloop_backup_recorder`，`scram-sha-256`；客户端 `verify-full` |
-| D3 | 方案②：unit 只有 `CAP_DAC_READ_SEARCH`（越过 API 与 Agent Host 的 0700/0600 只读，不能写；不改它们的属主、组或 ACL）；沙箱用 `TemporaryFileSystem=/srv/nexloop:ro` 盖住整个 `/srv/nexloop`，只读绑定两个数据目录和 `secrets/backup` |
+| D3 | 方案②：unit 只有 `CAP_DAC_READ_SEARCH`（越过 API 与 Agent Host 的 0700/0600 只读，不能写；不改它们的属主、组或 ACL）；沙箱用 `TemporaryFileSystem=/srv/nexloop:ro` 盖住整个 `/srv/nexloop`，只读绑定四个数据目录和 `secrets/backup` |
 | D4 | **负责人 2026-10-27 改为独立仓库**：文件备份在 DATA_HOST 上用自己的 restic 仓库（独立口令，Keychain `nexloop/backup/restic-files-repo1`），经 rest-server `--append-only` 写入，不再与恢复日志共用，也不再用 sftp。原因（L6 复审 F1）：能写入共用仓库的一方可以伪造一个未来时间的快照（例如 `--time 2030 --tag journal`），restic 的 `--keep-within` 以组内最新快照为基准，下一次 forget --prune 就会把真实的恢复日志快照全部删掉。原决定（2026-10-26）是"repo1 经受限 sftp 写到 DATA_HOST，与恢复日志共用"，从未在 stage 上安装 |
 | D5 | restic 用 `versions.lock.json` 里的官方二进制，安装时在主机上核对归档的 sha256 |
 | D6 | 先启用；“有可备份对象却从未有过 verified 文件备份”的告警另开一项，放进下一个规则版本 |
@@ -135,7 +135,7 @@ nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root 
 | 2 | 用户（以前 sftp 版本可能留下的 `~/.ssh` 文件会被删除）；发布目录 `/opt/nexloop/file-backup/<sha>/`：执行者的四个模块、unit 入口 `file_backup_run.py`、沙箱自检 `file_backup_sandbox_check.py`、两个 unit 模板，只读；`current` 指向 `<sha>`。restic 从配置给出的归档解压到 `/opt/nexloop/file-backup/restic-<版本>/restic`（root，0555）；归档的 sha256 必须等于发布提交里 `versions.lock.json` 的 `deployment_tools.restic.archive_sha256`，否则拒绝，什么都不写 |
 | 3 | `secrets/backup`：`recorder.dsn`（hostssl，`verify-full`，CA 复制为同目录的 `pg-ca.crt`）、repo1 的仓库文件（`rest:https://…`，见 §6.5）和口令文件，都是 0600、属于服务用户；`pg-ca.crt` 和 `rest-ca.crt`（stage CA bundle）0600、属 root。目录 root 0700（§6.7）。这个目录里如果有清单之外的任何文件，就拒绝（D3：沙箱能看到整个目录） |
 | 4 | `/etc/nexloop/file-backup.env`（0600 root）。保留 `install_repo2_secrets.sh` 写的 `FILE_BACKUP_REPO2_OPTIONS`。从发布中安装 unit 和 timer，填入 `@PYTHON@`、`@RESTIC@`、`@MDWE@`，然后 `daemon-reload` |
-| 5 | **D3 沙箱验证**：用 `systemd-run` 以 unit 自己 `[Service]` 的全部设置运行自检（同一用户、同一能力、同一挂载）。通过条件：两个数据目录和本 unit 自己的文件可读；`/srv/nexloop` 只显示 `data`、`secrets`；`secrets` 只显示 `backup`；`data` 只显示 `artifacts`、`runtime`；unit 的每个 `InaccessiblePaths=` 以及 `/srv/nexloop`、`secrets`、`data` 下的其余条目都看不到内容（不存在、被拒，或读出为空，即 `InaccessiblePaths` 挂上的空节点）；两个句柄系统调用 `open_by_handle_at`、`name_to_handle_at` 都被过滤（返回 EPERM；L6 F1：持有 `CAP_DAC_READ_SEARCH` 的进程可以借这两个调用，从任一可见 fd 打开同一文件系统上的任意 inode，绕过上面所有遮挡，即 shocker 类逃逸，所以 unit 用 `SystemCallFilter=~open_by_handle_at name_to_handle_at` 禁掉它们）；restic 是锁定的版本；两个仓库都能用口令打开（`cat config`）。`repo2_init` 为 true 时，仓库不存在才执行一次 `restic init`；repo1 从不初始化。然后真实运行一次 service，四条 ExecStart 都必须是 `verified`（这次运行的 invocation 和它的四行从日志里取，见 §6.8）。任何一项不通过，timer 都不启用 |
+| 5 | **D3 沙箱验证**：用 `systemd-run` 以 unit 自己 `[Service]` 的全部设置运行自检（同一用户、同一能力、同一挂载）。通过条件：四个数据目录和本 unit 自己的文件可读；`/srv/nexloop` 只显示 `data`、`secrets`；`secrets` 只显示 `backup`；`data` 只显示 `artifacts`、`artifacts-synthetic`、`runtime`、`runtime-synthetic`；unit 的每个 `InaccessiblePaths=` 以及 `/srv/nexloop`、`secrets`、`data` 下的其余条目都看不到内容（不存在、被拒，或读出为空，即 `InaccessiblePaths` 挂上的空节点）；两个句柄系统调用 `open_by_handle_at`、`name_to_handle_at` 都被过滤（返回 EPERM；L6 F1：持有 `CAP_DAC_READ_SEARCH` 的进程可以借这两个调用，从任一可见 fd 打开同一文件系统上的任意 inode，绕过上面所有遮挡，即 shocker 类逃逸，所以 unit 用 `SystemCallFilter=~open_by_handle_at name_to_handle_at` 禁掉它们）；restic 是锁定的版本；两个仓库都能用口令打开（`cat config`）。`repo2_init` 为 true 时，仓库不存在才执行一次 `restic init`；repo1 从不初始化。然后真实运行一次 service，四条 ExecStart 都必须是 `verified`（这次运行的 invocation 和它的四行从日志里取，见 §6.8）。任何一项不通过，timer 都不启用 |
 | 6 | 在两个 host-health 文件里加 `file-backup`；`nexloop-provider-drift.timer` 已安装时也加上 `provider-drift`（APP_HOST 的探针配置原来缺这一项）。然后 `systemctl enable --now nexloop-file-backup.timer` |
 
 **`InaccessiblePaths=` 是黑名单**（L6 S1）：第 5 步只能证明列出的路径被遮住，不能证明 APP_HOST 上没有遗漏。现有的密钥位置都已覆盖：`/srv/nexloop/secrets`（由 TemporaryFileSystem 遮住）、`/etc/nexloop`、`/var/lib/nexloop`、`/var/lib/nexloop-host-health`、`/etc/pgbackrest`；`/root` 和 `/home` 由 ProtectHome 遮住。**以后在 APP_HOST 的 `/srv/nexloop` 之外新增任何密钥位置，都要同时加进这个 unit 的 `InaccessiblePaths=`**，第 5 步随后也会检查它。
@@ -471,7 +471,7 @@ release 51（main 83c096e5）的部署门禁是 19/21，多出来的一项失败
 - 至于 CA 文件属谁，不影响安全边界：服务账户本来就持有 repo1 的 URL 文件和 DSN，能把备份指向别处。但 CA 文件属 root，可以让 root 一直只在自己的目录里写。
 
 **服务用户怎么读到 root 0700 目录里的东西**：
-- 文件备份 unit 本来就以 `AmbientCapabilities=CAP_DAC_READ_SEARCH` 运行（D3：它要越过文件权限读两个数据目录），这个能力同样可以进入 root 0700 的目录、读 root 0600 的 CA 文件。restic 的 `--cacert` 和 psycopg 的 `sslrootcert` 都在这个 unit 里执行。unit 把整个目录 bind 进沙箱，D3 的可见性不变：`/srv/nexloop` 只露出 data 和 secrets，secrets 下只有 backup。
+- 文件备份 unit 本来就以 `AmbientCapabilities=CAP_DAC_READ_SEARCH` 运行（D3：它要越过文件权限读四个数据目录），这个能力同样可以进入 root 0700 的目录、读 root 0600 的 CA 文件。restic 的 `--cacert` 和 psycopg 的 `sslrootcert` 都在这个 unit 里执行。unit 把整个目录 bind 进沙箱，D3 的可见性不变：`/srv/nexloop` 只露出 data 和 secrets，secrets 下只有 backup。
 - `nexloop-file-backup-maint` 没有任何能力。它把 repo2 的三个文件逐个 bind 进去，从不 bind 这个目录；bind 的源路径由 systemd 以 root 身份解析，沙箱里这几个文件的上级目录是 tmpfs 建的。所以它不受目录权限影响。
 - 第 5 步在 unit 自己的沙箱里逐个读一遍这个目录里的全部文件。如果哪天 unit 失去了这个能力，安装会在第 5 步失败，不会启用 timer。`test_the_unit_reads_a_root_0700_directory_only_through_its_capability_and_the_maintenance_binds_files_one_by_one` 守着这几条前提。
 - 附带的好处：在这个 unit 以外、以服务用户身份运行的进程（例如 `runuser`）读不到这些秘密。
