@@ -4,6 +4,7 @@ Only an actual, unrestricted Human browser session holding current EXECUTE on th
 SQL (0134) refuses services, Agents and Run credentials before any grant is evaluated. Everyone else gets 401/403 and
 no content. Read-only: GET only. Every answer names its world and each item its data_mode (D10:7).
 """
+
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -116,6 +117,7 @@ class CostEntries(_Shape):
 
 class KeyResultObservation(BaseModel):
     """0131 key result; further counters (corrections, exclusions, cohort) are additional properties."""
+
     model_config = ConfigDict(extra='allow')
     world: str
     goal_id: str
@@ -153,6 +155,7 @@ class ObservePorts:
     def observer(self):
         from nexloop_eios.browser_authorization import authenticate_browser_business
         from nexloop_eios.commercial import CommercialObserver
+
         pool, signer = self.backend._pool, self.backend._signer
         return CommercialObserver(pool, authenticate_browser_business(pool, self.inspected_session, world='real'), signer)
 
@@ -161,6 +164,7 @@ def _inspect(config, request):
     from eios.identity.ports import TrustedIdentityOperator
     from eios.identity.sessions import BrowserSessionService
     from nexloop_eios.browser_http import COOKIE
+
     store = getattr(request.app.state, 'browser_store', None)
     if store is None:
         raise RuntimeError()
@@ -176,8 +180,11 @@ def router(config, *, ports_for_browser, inspect=_inspect):
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()),
-            'retryable': status == 503, 'details': {}}, status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def observer(request):
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') not in (None, config.origin):
@@ -230,4 +237,5 @@ def router(config, *, ports_for_browser, inspect=_inspect):
         if not _SLUG.fullmatch(goal_id) or not re.fullmatch(r'[1-9][0-9]{0,8}', goal_version) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}', kr_key):
             return error('invalid_request', 422)
         return await answer(request, lambda o: o.metric(goal_id, int(goal_version), kr_key))
+
     return routes

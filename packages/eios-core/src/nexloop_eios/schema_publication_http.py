@@ -17,6 +17,7 @@ permit_mismatch otherwise), the F1 verdict, the successor Actions and the permis
     POST /api/v1/workbench/schema-proposals/{proposal_id}/hide       {rationale} (the rollback: the next version, the property hidden)
     POST /api/v1/workbench/schema-publications/{publication_id}/migrate-batch   the next 10 000 objects of a batched publication
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -49,12 +50,14 @@ class SchemaPublicationPorts:
     def _port(self):
         from nexloop_eios.browser_authorization import authenticate_browser_business
         from nexloop_eios.schema_publication import SchemaPublicationPort
+
         self.backend.authenticate_browser_reviewer(self.inspected_session)  # backend open, current Human authentication
         human = authenticate_browser_business(self.backend._pool, self.inspected_session, world='real')
         return SchemaPublicationPort(self.backend._pool, human, self.backend._signer)
 
     def _run(self, work):
         from nexloop_eios.authorization import authority_request_scope
+
         with authority_request_scope():
             return work(self._port())
 
@@ -70,11 +73,20 @@ class SchemaPublicationPorts:
             if basis is None:
                 return None
             publication, report = build(basis, 'publish')
-            return {'proposal_id': proposal_id, 'operation': basis.get('operation'), 'type_name': basis.get('type_name'),
-                    'status': basis['status'], 'proposal_parent_version': basis['parent_schema_version'],
-                    'parent_version': (basis.get('schema') or {}).get('version'), 'next_version': publication['schema'].get('version'),
-                    'successor_actions': len(publication['actions']), 'compatibility': report, 'impact': impact(p.dependents(proposal_id)),
-                    'readiness': p.readiness_for_build(proposal_id, publication, report)}
+            return {
+                'proposal_id': proposal_id,
+                'operation': basis.get('operation'),
+                'type_name': basis.get('type_name'),
+                'status': basis['status'],
+                'proposal_parent_version': basis['parent_schema_version'],
+                'parent_version': (basis.get('schema') or {}).get('version'),
+                'next_version': publication['schema'].get('version'),
+                'successor_actions': len(publication['actions']),
+                'compatibility': report,
+                'impact': impact(p.dependents(proposal_id)),
+                'readiness': p.readiness_for_build(proposal_id, publication, report),
+            }
+
         return self._run(work)
 
     def publish(self, proposal_id, *, rationale, idempotency_key, batch=False):
@@ -95,8 +107,11 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
     origin = urlsplit(config.origin)
 
     def error(code, status, trace_id=None):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': trace_id or str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
-                            status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': trace_id or str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def ports(request, *, write):
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') not in ((config.origin,) if write else (None, config.origin)):
@@ -135,8 +150,10 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
             # The 503 leaves a trace (request id = the answer's trace_id, the route, the exception type and SQLSTATE), never a value: the
             # stage lock timeout of 2026-11-11 (55P03, the tenant row behind an alert evaluation) left none.
             trace_id = str(uuid.uuid4())
-            log.warning('schema publication unavailable %s', {'request_id': trace_id, 'method': method, 'exception': type(failure).__name__,
-                                                              'sqlstate': getattr(failure, 'sqlstate', None)})
+            log.warning(
+                'schema publication unavailable %s',
+                {'request_id': trace_id, 'method': method, 'exception': type(failure).__name__, 'sqlstate': getattr(failure, 'sqlstate', None)},
+            )
             return error('unavailable', 503, trace_id)
 
     async def body_of(request, allowed, required):
@@ -156,6 +173,7 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
                     raise ValueError()
                 out[k] = v
             return out
+
         body = json.loads(data, object_pairs_hook=pairs)
         if type(body) is not dict or not set(required) <= set(body) <= set(allowed):
             raise ValueError()
@@ -202,4 +220,5 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
         if not _UUID.fullmatch(publication_id):
             return error('invalid_request', 422)
         return await invoke(request, 'migrate_batch', write=True, publication_id=publication_id)
+
     return routes

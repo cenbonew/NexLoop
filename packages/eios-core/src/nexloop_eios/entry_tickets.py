@@ -9,6 +9,7 @@ records the ticket's sha256 and an audit event; a refusal is recorded too. The a
 to post it to (never in a URL): the WebChat's /api/v1/auth/entry, or the reference endpoint's /staff/entry for an HMAC ticket the
 endpoint checks with the shared entry ticket key. Off unless the process environment says NEXLOOP_ENTRY_TICKETS set to stage (404).
 """
+
 import base64
 import hashlib
 import hmac
@@ -51,6 +52,7 @@ def digest(ticket):
 
 def load_key(path):
     from nexloop_eios.private_configuration import read_private_text
+
     key = bytes.fromhex(read_private_text(path, maximum=128).strip())
     if len(key) != 32:
         raise ValueError('entry ticket key: 32 bytes')
@@ -64,8 +66,11 @@ def _b64(raw):
 def sign_staff_ticket(key, *, label, ttl, now=None):
     """The reference endpoint's ticket: base64url(payload) '.' base64url(HMAC-SHA256(key, context | payload))."""
     issued = int(now if now is not None else time.time())
-    payload = json.dumps({'v': 1, 'aud': 'reference_staff', 'sub': label, 'jti': secrets.token_hex(16), 'iat': issued, 'exp': issued + ttl},
-                         separators=(',', ':'), sort_keys=True).encode()
+    payload = json.dumps(
+        {'v': 1, 'aud': 'reference_staff', 'sub': label, 'jti': secrets.token_hex(16), 'iat': issued, 'exp': issued + ttl},
+        separators=(',', ':'),
+        sort_keys=True,
+    ).encode()
     return _b64(payload) + '.' + _b64(hmac.new(key, HMAC_CONTEXT + payload, 'sha256').digest())
 
 
@@ -73,8 +78,14 @@ def client_of(request, config):
     """The client digest kept with a ticket and its events: the login rate limit's keyed digest of the client address (never the address)."""
     from nexloop_eios.browser_http import client_ip_resolver
     from nexloop_eios.browser_rate_limits import client_digest
-    return client_digest(request.app.state.browser_rate_key, canonical_origin=config.origin,
-                         client_identifier='entry:' + client_ip_resolver(config).resolve(request)).get_secret_value().hex()
+
+    return (
+        client_digest(
+            request.app.state.browser_rate_key, canonical_origin=config.origin, client_identifier='entry:' + client_ip_resolver(config).resolve(request)
+        )
+        .get_secret_value()
+        .hex()
+    )
 
 
 def router(config):
@@ -84,17 +95,22 @@ def router(config):
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
-                            status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def issue(request, target):
         from nexloop_eios.browser_identity import verify_identity_role
+
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') != config.origin:
             raise PermissionError()
         store = getattr(request.app.state, 'workbench_store', None)
         if store is None:
             raise RuntimeError()
         from nexloop_eios.browser_http import WORKBENCH_COOKIE
+
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(WORKBENCH_COOKIE, ''))
@@ -113,9 +129,19 @@ def router(config):
         client = client_of(request, config)
         with store.pool.connection() as c, c.transaction():
             verify_identity_role(c)
-            result = c.execute('select control.nexloop_entry_ticket_issue(%s,%s,%s,%s,%s,%s,%s,%s)',
-                               (config.tenant_id, config.application_id, session.session_token_digest.get_secret_value(), target, pinned,
-                                digest(ticket), client, config.entry_ticket_ttl)).fetchone()[0]
+            result = c.execute(
+                'select control.nexloop_entry_ticket_issue(%s,%s,%s,%s,%s,%s,%s,%s)',
+                (
+                    config.tenant_id,
+                    config.application_id,
+                    session.session_token_digest.get_secret_value(),
+                    target,
+                    pinned,
+                    digest(ticket),
+                    client,
+                    config.entry_ticket_ttl,
+                ),
+            ).fetchone()[0]
         if not result['issued']:
             return None, result['code']
         return {'target': target, 'action': action, 'ticket': ticket, 'expires_at': result['expires_at']}, None
@@ -123,6 +149,7 @@ def router(config):
     @routes.post('')
     async def entry_ticket(request: Request):
         from nexloop_eios.browser_http import WORKBENCH_COOKIE
+
         if not request.cookies.get(WORKBENCH_COOKIE):
             return error('unauthenticated', 401)  # no credential, no answer about the switch (G5)
         if not config.entry_tickets:
@@ -139,8 +166,12 @@ def router(config):
             target = body['target']
         except (ValueError, UnicodeError):
             return error('invalid_request', 422)
-        if target == 'webchat' and not config.entry_test_webchat_principal or target == 'reference_staff' and not (
-                config.entry_ticket_key_file and config.reference_endpoint_staff_url):
+        if (
+            target == 'webchat'
+            and not config.entry_test_webchat_principal
+            or target == 'reference_staff'
+            and not (config.entry_ticket_key_file and config.reference_endpoint_staff_url)
+        ):
             return error('not_found', 404)
         try:
             value, refused = await run_in_threadpool(lambda: issue(request, target))
@@ -161,8 +192,10 @@ def router(config):
 # ---- C2: the WebChat redemption (consumer realm) ------------------------------------------------------------------------------------
 # One fixed page for every refusal (unknown, used, expired, wrong target, not synthetic, rate limited...): the reason goes to the
 # audit only (0392 events), never back to the browser.
-FAILED_PAGE = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>自动登录失败</title></head>'
-               '<body><p>自动登录失败，请手动登录。</p><p><a href="/">返回登录页</a></p></body></html>').encode()
+FAILED_PAGE = (
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>自动登录失败</title></head>'
+    '<body><p>自动登录失败，请手动登录。</p><p><a href="/">返回登录页</a></p></body></html>'
+).encode()
 _TICKET = re.compile(r'[A-Za-z0-9_-]{43}')
 
 
@@ -187,42 +220,74 @@ def redemption_routes(routes, config, *, cookie, services, resolver):
     from starlette.concurrency import run_in_threadpool as threadpool
 
     def failed():
-        return Response(FAILED_PAGE, status_code=401, media_type='text/html; charset=utf-8',
-                        headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
+        return Response(
+            FAILED_PAGE,
+            status_code=401,
+            media_type='text/html; charset=utf-8',
+            headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'},
+        )
 
     def work(request, ticket):
         from types import SimpleNamespace
         from eios.identity.models import TenantMembership
         from nexloop_eios.browser_identity import verify_identity_role
         from nexloop_eios.browser_rate_limits import PostgresBrowserRateLimiter
+
         store, op, sessions = services(request)
         client = client_of(request, config)
         from nexloop_eios.browser_rate_limits import client_digest
-        decision = PostgresBrowserRateLimiter(store.pool, identity_operator=True).consume(config.tenant_id, 'local_login', client_digest(
-            request.app.state.browser_rate_key, canonical_origin=config.origin, client_identifier='ip:' + resolver.resolve(request)), operator=op)
+
+        decision = PostgresBrowserRateLimiter(store.pool, identity_operator=True).consume(
+            config.tenant_id,
+            'local_login',
+            client_digest(request.app.state.browser_rate_key, canonical_origin=config.origin, client_identifier='ip:' + resolver.resolve(request)),
+            operator=op,
+        )
         if not decision.allowed:
             return None
         with store.pool.connection() as c, c.transaction():
             verify_identity_role(c)
-            taken = c.execute('select control.nexloop_entry_ticket_take(%s,%s,%s,%s)', (config.tenant_id, config.application_id, digest(ticket), client)).fetchone()[0]
+            taken = c.execute(
+                'select control.nexloop_entry_ticket_take(%s,%s,%s,%s)', (config.tenant_id, config.application_id, digest(ticket), client)
+            ).fetchone()[0]
         if not taken['taken']:
             return None
         facts = taken['facts']
         membership = TenantMembership.model_validate_json(json.dumps(facts['membership']))
-        binding = SimpleNamespace(application_revision=facts['application_revision'], subject_revision=facts['subject_revision'],
-                                  credential_kind='local_account', tenant_id=config.tenant_id, credential_id=facts['credential_id'],
-                                  credential_revision=facts['credential_revision'], credential_session_epoch=facts['credential_session_epoch'],
-                                  provider_id=None, provider_revision=None, provider_configuration_fingerprint=None, restricted=facts['restricted'])
-        issued = sessions._new_session(membership, application_id=config.application_id, authentication_methods=('entry_ticket',),
-                                       identity_binding=binding, now=store.current_time())
+        binding = SimpleNamespace(
+            application_revision=facts['application_revision'],
+            subject_revision=facts['subject_revision'],
+            credential_kind='local_account',
+            tenant_id=config.tenant_id,
+            credential_id=facts['credential_id'],
+            credential_revision=facts['credential_revision'],
+            credential_session_epoch=facts['credential_session_epoch'],
+            provider_id=None,
+            provider_revision=None,
+            provider_configuration_fingerprint=None,
+            restricted=facts['restricted'],
+        )
+        issued = sessions._new_session(
+            membership, application_id=config.application_id, authentication_methods=('entry_ticket',), identity_binding=binding, now=store.current_time()
+        )
         body = issued.session.model_dump(mode='json')
         from psycopg.types.json import Jsonb
+
         with store.pool.connection() as c, c.transaction():
             verify_identity_role(c)
-            created = c.execute('select control.nexloop_entry_ticket_session(%s,%s,%s,%s,%s,%s,%s,%s)',
-                                (config.tenant_id, config.application_id, digest(ticket), client, Jsonb(body),
-                                 issued.session.session_token_digest.get_secret_value(), issued.session.csrf_token_digest.get_secret_value(),
-                                 str(uuid.uuid4()))).fetchone()[0]
+            created = c.execute(
+                'select control.nexloop_entry_ticket_session(%s,%s,%s,%s,%s,%s,%s,%s)',
+                (
+                    config.tenant_id,
+                    config.application_id,
+                    digest(ticket),
+                    client,
+                    Jsonb(body),
+                    issued.session.session_token_digest.get_secret_value(),
+                    issued.session.csrf_token_digest.get_secret_value(),
+                    str(uuid.uuid4()),
+                ),
+            ).fetchone()[0]
         if created != body:
             return None
         return issued.session_token.get_secret_value()
@@ -240,6 +305,7 @@ def redemption_routes(routes, config, *, cookie, services, resolver):
             if len(raw) > 128:
                 return failed()
             from urllib.parse import parse_qs
+
             form = parse_qs(raw.decode('ascii'), strict_parsing=True, keep_blank_values=True)
             if set(form) != {'ticket'} or len(form['ticket']) != 1 or not _TICKET.fullmatch(form['ticket'][0]):
                 return failed()
@@ -248,6 +314,8 @@ def redemption_routes(routes, config, *, cookie, services, resolver):
             return failed()
         if token is None:
             return failed()
-        result = RedirectResponse('/', status_code=303, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})
+        result = RedirectResponse(
+            '/', status_code=303, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'}
+        )
         result.set_cookie(cookie, token, secure=True, httponly=True, samesite='strict', path='/')
         return result
