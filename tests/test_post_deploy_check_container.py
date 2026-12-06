@@ -3,6 +3,7 @@ container mode (never an ImportError), checks 6-7 can run in a one-off backend c
 APP_HOST_NAME for curl without printing the address."""
 import ipaddress
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -98,3 +99,40 @@ def test_a_dsn_path_with_a_colon_is_refused_in_the_container_mode(tmp_path, caps
     assert P.main([*base, '--database-url-file', str(colon), '--database-container-image', 'backend:x',
                    '--database-container-network', 'container:app-net']) == 2
     assert 'must not contain' in json.loads(capsys.readouterr().out)['detail']
+
+
+def test_fresh_host_interpreter_without_psycopg(tmp_path):
+    import subprocess
+    good = {'checks': {'database': {'pass': True}, 'clock_skew': {'pass': True}}}
+    base, dsn = _cli(tmp_path, {'database_container': good})
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(str(ROOT / path) for path in ('packages/eios-core/src', 'scripts/deploy'))}
+    script = """
+import sys
+class Block:
+    def find_spec(self, name, *args):
+        if name == 'psycopg':
+            raise ModuleNotFoundError(name, name=name)
+sys.meta_path.insert(0, Block())
+import post_deploy_check
+sys.exit(post_deploy_check.main(sys.argv[1:]))
+"""
+    for extra in ([], ['--database-url-file', str(dsn), '--database-container-image', 'backend:x',
+                       '--database-container-network', 'container:app-net']):
+        result = subprocess.run([sys.executable, '-c', script, *base, *extra],
+                                capture_output=True, text=True, env=env)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['pass']
+    result = subprocess.run([sys.executable, '-c', script, '--database-only',
+                             '--database-url-file', str(dsn), '--expected-revision', '0459'], capture_output=True, text=True, env=env)
+    assert result.returncode == 2
+    assert 'psycopg unavailable' in json.loads(result.stdout)['detail']
+
+
+def test_git_sha_is_rejected_before_reading_inputs(capsys):
+    import pytest
+    for flags in ([], ['--database-only']):
+        with pytest.raises(SystemExit) as refused:
+            P.main([*flags, '--expected-revision', 'aB' * 20])
+        assert refused.value.code == 2
+        message = capsys.readouterr().err
+        assert 'migration revision' in message and '40-hex Git SHA' in message
