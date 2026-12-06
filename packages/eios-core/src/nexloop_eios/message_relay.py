@@ -4,6 +4,7 @@ Requires append-only 0049 protected ports and published MessageAssignment.
 This module never supplies business SQL, fake facts, or runtime bearer access.
 """
 from datetime import UTC, datetime
+from functools import partial
 import hashlib
 import hmac
 import re
@@ -129,19 +130,31 @@ class MessageRelayPort:
         self.session=services._session
         if self.session.world!='real' or self.session.run_context is not None or getattr(self.session,'identity_kind',None)=='browser': raise MessageRelayUnavailable()
 
+    def _message_call(self):
+        # Private to one _run_once stack frame. Only published contract data goes in this dict.
+        return partial(self._call, {})
+
     def call(self, verb, **parameters):
+        return self._call({}, verb, **parameters)
+
+    def _call(self, contract, /, verb, **parameters):
         try:
             with self.backend._lock:
                 self.backend._assert_open()
-                reader=PostgresActionDefinitionReader(self.backend._pool,self.session,self.backend._signer)
-                definition,capability=reader.get('nexloop.conversation.route',1)
-                if definition.preconditions or definition.governance.policy_refs or definition.governance.approval_mode.value!='none': raise ValueError()
+                if not contract:
+                    reader=PostgresActionDefinitionReader(self.backend._pool,self.session,self.backend._signer)
+                    definition,capability=reader.get('nexloop.conversation.route',1)
+                    if definition.preconditions or definition.governance.policy_refs or definition.governance.approval_mode.value!='none': raise ValueError()
+                    contract.update(definition=definition.model_dump(mode='json'),capability=capability.model_dump(mode='json'))
+                # Every verb still resolves current authority and signs its own body. SQL checks
+                # both contract fields against the locked active definition. Changes to referenced
+                # schema versions advance the tenant epoch included in the session directory hash.
                 proof=RuntimeActivationPort(self.backend._pool,self.session,self.backend._signer)._proof(self.session,'eios:action:nexloop.conversation.route:1')
                 body=canonical_payload({'verb':verb,**parameters})
                 if len(body.encode())>262144: raise ValueError()
                 text=canonical_payload({'protocol':PROTOCOL,'key_id':self.backend._signer.key_id,**proof,
                     'parameters_digest':hashlib.sha256(body.encode()).hexdigest(),
-                    'definition':definition.model_dump(mode='json'),'capability':capability.model_dump(mode='json')})
+                    **contract})
                 signature=hmac.new(self.backend._signer.material,(PROTOCOL+':'+text).encode(),'sha256').hexdigest()
                 with self.backend._pool.connection() as db,db.transaction():
                     if verify_application_role(db)!='nexloop_api': raise ValueError()
@@ -256,13 +269,14 @@ class MessageRelay:
         # Run (the message stays unrouted and is claimed later), so a credential is never issued only to expire queued.
         if self.max_backlog is not None and self._backlog()>=self.max_backlog: return 'idle'
         self._mark('backlog')
+        call=self.port._message_call()
         try:
             if self.recipe is not None:
                 recipe=self.recipe
-                item=self.port.call('claim',consumer_id=recipe['consumer_id'],lease_seconds=30)
+                item=call('claim',consumer_id=recipe['consumer_id'],lease_seconds=30)
                 if item is None: return 'idle'
             else:
-                item=self.port.call('claim_next',lease_seconds=30)
+                item=call('claim_next',lease_seconds=30)
                 if item is None: return 'idle'
                 recipe=recipe_from_profile(self.run_profile,item.get('profile'))
                 if recipe['consumer_id']!=item['consumer_id']: raise MessageRelayUnavailable()
@@ -275,13 +289,13 @@ class MessageRelay:
             if item.get('route_fence') is not None:
                 recovered=bridge._call('ack',message_id=message_id,fence=item['route_fence'],allow_missing=True)
                 if recovered is not None:
-                    self.port.call('release',message_id=message_id,fence=fence)
+                    call('release',message_id=message_id,fence=fence)
                     self._mark('recover')
                     return 'queued'
                 self._mark('recover')
             if datetime.fromisoformat(recipe['valid_until'])<=datetime.now(UTC): return self._handoff(message_id,fence,'requires_governed_replan')
             # A Run issued by an earlier attempt pins its command; once its credential expired it can never run (no reuse of it).
-            pinned=self.port.call('lookup',message_id=message_id,fence=fence)
+            pinned=call('lookup',message_id=message_id,fence=fence)
             self._mark('lookup')
             if pinned is not None and pinned.get('state')=='requires_governed_replan': return self._handoff(message_id,fence,'credential_expired')
             principal=self.source._session.authentication.subject_principal_id
@@ -321,7 +335,7 @@ class MessageRelay:
             if record.state=='requires_governed_replan': return self._handoff(message_id,fence,'requires_governed_replan')
             source_digest,proofs,source_definition,source_capability=self.port.source_proofs(self.source,tuple(assignment['allowed_actions']))
             self._mark('source_proofs')
-            issued=self.port.call('issue',message_id=message_id,fence=fence,
+            issued=call('issue',message_id=message_id,fence=fence,
                 assignment_id=assignment_id,assignment_revision=1,assignment_digest=record.assignment_digest,assignment_text=canonical_payload(assignment),
                 run_id=record.run_id,request_id=record.request_id,issuance_nonce=record.issuance_nonce,
                 token_digest=record.token_digest,source_digest=source_digest,source_proofs=proofs,source_definition=source_definition,source_capability=source_capability,ttl_seconds=300)
@@ -376,7 +390,7 @@ class MessageRelay:
             command['context_manifest_ref']=context['artifact_ref']
             bridge.bind_message(message_id=message_id,run_token=record.token,command=command,input=context['input'],queue=queue)
             self._mark('message_bind')
-            owned=self.port.call('own_route',message_id=message_id,fence=fence)
+            owned=call('own_route',message_id=message_id,fence=fence)
             self._mark('own_route')
             run=self.route._backend.authenticate_run(record.token,world='real',run_id=record.run_id)._session
             bridge._call('authorize',message_id=message_id,fence=owned['route_fence'],run_proofs=bridge._authority._run_proofs(run))
@@ -387,7 +401,7 @@ class MessageRelay:
             self._mark('runtime_accept')
             bridge._call('ack',message_id=message_id,fence=owned['route_fence'],allow_missing=False)
             self._mark('ack')
-            self.port.call('release',message_id=message_id,fence=fence)
+            call('release',message_id=message_id,fence=fence)
             self._mark('release')
             return 'queued'
         except Exception as error:

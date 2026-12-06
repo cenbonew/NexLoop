@@ -6,8 +6,8 @@ with the unit's single capability (CAP_DAC_READ_SEARCH, which reads past every f
 timer run could read. It prints one JSON line and nothing else:
 
   listing  the entries of each --list directory (the installer expects /srv/nexloop to show data and secrets only, secrets only
-           backup, data only artifacts and runtime: no other service's secret is mounted at all)
-  read     for each --read path: true when its content can be read (the two data roots and this unit's own files)
+           backup, data only the configured backup roots: no other service's secret is mounted at all)
+  read     for each --read path: true when its content can be read (the configured data roots and this unit's own files)
   hidden   for each --hidden path: true when nothing of it can be seen - absent, refused, an empty directory or a file that reads
            empty (InaccessiblePaths= mounts an empty node over it; the capability opens that node, but there is nothing in it)
   handles  the errno of open_by_handle_at and name_to_handle_at (L6 F1): the unit filters both, so EPERM; anything else (EINVAL,

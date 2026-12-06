@@ -86,6 +86,16 @@ def _sigterm_raises():
         signal.signal(signal.SIGTERM, previous)
 
 
+def bootstrap_socket_dsn(bootstrap_dsn_file, *, refused):
+    from psycopg.conninfo import conninfo_to_dict
+    from nexloop_eios.trusted_configuration import read_private_text
+    bootstrap = read_private_text(bootstrap_dsn_file, maximum=16384).strip()
+    params = conninfo_to_dict(bootstrap)
+    if params.get('user') != 'nexloop_bootstrap' or not str(params.get('host', '')).startswith('/'):
+        raise refused('--bootstrap-dsn-file: the nexloop_bootstrap DSN over the local socket (host=<socket directory>)')
+    return bootstrap
+
+
 @contextlib.contextmanager
 def configurator_window(bootstrap_dsn_file, *, refused=ValueError):
     """Yields the path of a private configurator DSN file; `refused` is the exception raised for a DSN that is not the
@@ -98,12 +108,7 @@ def configurator_window(bootstrap_dsn_file, *, refused=ValueError):
     healing); one still valid is another window (or one left behind minutes ago) - refused, never taken over; so is one able to log
     in with no VALID UNTIL at all (no window ever opens one that way: someone opened it on purpose)."""
     import psycopg
-    from psycopg.conninfo import conninfo_to_dict
-    from nexloop_eios.trusted_configuration import read_private_text
-    bootstrap = read_private_text(bootstrap_dsn_file, maximum=16384).strip()
-    params = conninfo_to_dict(bootstrap)
-    if params.get('user') != 'nexloop_bootstrap' or not str(params.get('host', '')).startswith('/'):
-        raise refused('--bootstrap-dsn-file: the nexloop_bootstrap DSN over the local socket (host=<socket directory>)')
+    bootstrap = bootstrap_socket_dsn(bootstrap_dsn_file, refused=refused)
     password = secrets.token_hex(24)
     with _sigterm_raises(), psycopg.connect(bootstrap, autocommit=True, connect_timeout=5) as admin:
         if not admin.execute('select pg_try_advisory_lock(%s)', (WINDOW_LOCK,)).fetchone()[0]:

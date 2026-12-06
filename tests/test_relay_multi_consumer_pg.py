@@ -581,3 +581,111 @@ def test_doctor_relay_source_requires_the_fixed_source_principal_and_its_credent
                   "values(%s,%s,%s,%s,%s,%s,'active',clock_timestamp()+interval '1 hour')",
                   (hashlib.sha256(b'synthetic-relay-source-token').hexdigest(), tenant, 'synthetic-relay-source-key', Jsonb(binding), ['real'], 'nexloop-core'))
     assert all(relay_source(dsn)['checks'].values())
+
+
+def test_route_grant_revoked_between_messages(multi):
+    from authority_fixture import replace_fact
+
+    m = multi
+    m['enroll']('A')
+    messages = m['consumers']['A']['messages']
+    with RunCredentialVault(m['vault_dir']) as vault:
+        relay = m['relay'](vault)
+        assert relay.run_once() == 'queued'
+        replace_fact(m['admin'], m['tenant'], 'grants',
+                     [m['route_principal'], 'eios:action:nexloop.conversation.route:1'], F.GrantFacts, grants=[])
+        with pytest.raises(MessageRelayUnavailable):
+            relay.run_once()
+        # A fresh login also sees the withdrawn permission, independent of stale-session rejection.
+        with pytest.raises(MessageRelayUnavailable):
+            m['relay'](vault).run_once()
+    assert claims(m) == [('A', messages[0])]
+    assert m['admin'].execute('select status from runtime.nexloop_message_outbox where message_id=%s',
+                              (messages[1],)).fetchone() == ('pending',)
+    assert m['admin'].execute('select count(*) from runtime.jobs').fetchone() == (1,)
+
+
+def test_route_definition_retired_between_claim_and_issue(multi, monkeypatch, tmp_path):
+    from psycopg.conninfo import make_conninfo
+    from commercial_fixture import publish_registry_actions
+    from nexloop_eios.context_strategy_setup import owner_session
+    from nexloop_eios.goal_controls import GoalGovernedActions
+    from nexloop_eios.trusted_configuration import configurator_connection
+    from system_catalog_fixture import publish_system_catalog
+    from test_effect_scope_successor_proof_pg import follow_facts
+    import test_workbench_read_pg as wb
+
+    m = multi
+    admin, tenant, api = m['admin'], m['tenant'], m['api']
+    name = 'nexloop.conversation.route'
+    resource = f'eios:action:{name}:1'
+    message = m['consumers']['A']['messages'][0]
+
+    # The owner can retire v1 only after a successor exists, grants follow it and the release has no pin.
+    publish_system_catalog(admin, tenant, (), (name,), variants={name: lambda d: d.update(version=2)})
+    follow_facts(admin, tenant, resource, f'eios:action:{name}:2')
+    publish_registry_actions(admin, ('nexloop.action_definition.retire', 'nexloop.action_definition.reactivate'), tenant=tenant)
+    admin.execute('alter role nexloop_configurator login')
+    configurator = wb.private(tmp_path, 'configurator-dsn', make_conninfo(m['f']['pg'], user='nexloop_configurator'))
+    with configurator_connection(configurator) as db:
+        db.execute('select control.nexloop_record_action_pins(%s,%s,%s)', (tenant, 'synthetic-relay-release', []))
+
+    # Seed the usual workbench owner in the relay fixture's disposable tenant.
+    with monkeypatch.context() as setup:
+        setup.setattr(wb, 'TENANT', tenant)
+        admin.execute('insert into control.nexloop_browser_applications values(%s,%s,1,true)', (tenant, wb.WORKBENCH_APP))
+        admin.execute('insert into control.nexloop_browser_business_applications values(%s,%s,%s,%s,%s)',
+                      (tenant, wb.WORKBENCH_APP, wb.CALLER, '1', Jsonb(['action.execute'])))
+        admin.execute("insert into control.nexloop_browser_rate_policies values(%s,'local_login','nexloop_identity',50,60,true) on conflict do nothing", (tenant,))
+        owner = wb.add_human(admin, 'relay-lifecycle')
+        wb.configure({'configurator': configurator}, (owner, 'owner'))
+        wb.write_facts(admin, wb.compile_members(wb.ROLES, wb.members_file((owner, 'owner'))))
+
+    m['enroll']('A')
+    recipe = {'tenant_id': tenant, 'workbench_application_id': wb.WORKBENCH_APP}
+    with owner_session(m['f']['identity'][0], secrets.token_bytes(32), recipe, owner['username'], owner['password'], wb.ORIGIN) as browser, \
+            RunCredentialVault(m['vault_dir']) as vault:
+        def owner_actions():
+            session = authenticate_browser_business(api._pool, browser, world='real')
+            return GoalGovernedActions(api._pool, session, api._signer)
+
+        relay = m['relay'](vault)
+        original = relay.port._call
+        refused = []
+
+        def retire_before_issue(contract, verb, **params):
+            if verb != 'issue':
+                return original(contract, verb, **params)
+            cached_version = contract['definition']['version']
+            result = owner_actions().retire_action_definition(action_name='nexloop.action_definition.retire', action_version=1,
+                                                             request_id='retire-relay-route', resource_id=resource)
+            assert result['active'] is False
+            try:
+                return original(contract, verb, **params)
+            except MessageRelayUnavailable:
+                refused.append((params['message_id'], params['fence'], cached_version))
+                raise
+
+        monkeypatch.setattr(relay.port, '_call', retire_before_issue)
+        with pytest.raises(MessageRelayUnavailable):
+            relay.run_once()
+        assert claims(m) == [('A', message)]
+        fence = admin.execute('select fence from runtime.nexloop_relay_claims where message_id=%s', (message,)).fetchone()[0]
+        assert refused == [(message, fence, 1)]
+        assert admin.execute('select status from runtime.nexloop_message_outbox where message_id=%s', (message,)).fetchone() == ('pending',)
+        assert admin.execute('select 1 from authz.nexloop_message_run_issuances where message_id=%s', (message,)).fetchone() is None
+        assert admin.execute('select count(*) from runtime.jobs').fetchone() == (0,)
+
+        admin.execute('update runtime.nexloop_message_relay_leases set lease_until=clock_timestamp() where message_id=%s', (message,))
+        # A newly authenticated relay still requires active v1, even though v2 is published.
+        retired_relay = m['relay'](vault)
+        with pytest.raises(MessageRelayUnavailable):
+            retired_relay.run_once()
+        assert admin.execute('select fence from runtime.nexloop_relay_claims where message_id=%s', (message,)).fetchone() == (fence,)
+
+        restored = owner_actions().reactivate_action_definition(action_name='nexloop.action_definition.reactivate', action_version=1,
+                                                                request_id='restore-relay-route', resource_id=resource)
+        assert restored['active'] is True
+        assert m['relay'](vault).run_once() == 'queued'
+        assert admin.execute('select fence from runtime.nexloop_relay_claims where message_id=%s', (message,)).fetchone()[0] > fence
+        assert admin.execute('select status from runtime.nexloop_message_outbox where message_id=%s', (message,)).fetchone() == ('delivered',)
