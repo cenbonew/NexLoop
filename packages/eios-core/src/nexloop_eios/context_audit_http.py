@@ -6,6 +6,7 @@ any grant is evaluated. Everyone else gets 403 and no content. Read-only: GET on
 """
 
 from dataclasses import dataclass
+from typing import Any
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -28,8 +29,8 @@ _DENIED = ('ContextDenied', 'ActionAuthorizationDenied', 'AuthorizationUnavailab
 class ContextAuditPorts:
     """Wiring for http_api; the reader runs on the human's own authenticated session."""
 
-    backend: object
-    inspected_session: object
+    backend: Any
+    inspected_session: Any
 
     def manifest(self, *, run_id, call_sequence):
         from nexloop_eios.browser_authorization import authenticate_browser_business

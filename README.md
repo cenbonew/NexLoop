@@ -65,6 +65,12 @@ Start a disposable workbench smoke environment on your machine (development mach
 scripts/dev/workbench_smoke.sh
 ```
 
+Python static checks (ruff and the ty type checker, configured in `pyproject.toml`; the same step runs in the CI `static` stage). Basic rules apply to every Python file; the files listed in `scripts/ci/python-strict-files.txt` (currently the HTTP entry modules) must also pass all of pyflakes, `ruff format --check` and `ty check`:
+
+```bash
+uv run --frozen python scripts/check_python_static.py
+```
+
 Full local CI (takes tens of minutes). Local CI is the release authority; GitHub Actions is not required:
 
 ```bash

@@ -72,7 +72,7 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
             if value is None:
                 return error('not_found', 404)
             response = JSONResponse(value, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
-            response.decisions = decisions
+            response.decisions = decisions  # ty: ignore[missing-attribute]  # read back by the workbench mount below
             return response
         except CredentialInvalid:
             return error('unauthenticated', 401)

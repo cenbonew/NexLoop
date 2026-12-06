@@ -140,7 +140,7 @@ class Provider:
             from nexloop_eios.private_configuration import read_private_text
 
             return read_private_text(self.client_secret_file, maximum=4096)
-        value = os.environ.get(self.client_secret_env, '')
+        value = os.environ.get(self.client_secret_env, '')  # ty: ignore[no-matching-overload]  # __post_init__: a name when there is no file
         if not value or len(value) > 4096:
             raise OidcConfigurationError('client secret environment variable empty')
         return value

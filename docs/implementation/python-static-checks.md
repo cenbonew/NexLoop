@@ -9,6 +9,10 @@
 | 除排除目录外的全部 Python 文件 | `ruff check`，基础规则 `E9`、`F63`、`F7`、`F82`：语法错误、未定义的名字、恒真或恒假的比较 |
 | `scripts/ci/python-strict-files.txt` 列出的文件 | 另加整套 pyflakes（`F`）、`ruff format --check`、类型检查 `ty check` |
 
+清单目前包含 22 个文件：引入时的 `machine_http.py`、`unavailable_log.py`、`scripts/check_python_static.py` 与两个日志测试，以及 2026-12-06 加入的 17 个 HTTP 入口模块（`browser_http`、`browser_sessions`、`web_chat_http`、`http_api`、`entry_tickets`、`machine_keys`、`workbench_oidc`，以及 `commercial`、`commercial_observe`、`context_audit`、`conversation_takeover`、`data_export`、`deadline`、`review`、`schema_publication`、`workbench`、`workbench_actions` 各自的 `*_http.py`）。
+
+本地运行：`uv run --frozen python scripts/check_python_static.py`（`make lint` 也会运行它）。
+
 排除的目录：vendored 的 `packages/eios-core/src/eios`（上游字节，见 `PROVENANCE.json`）、`tests/upstream`、`vendor`、`docs/handoff`。`tests/verification_real_matching.py` 因 ruff 0.16 把 `a=b;match=c` 误判为语法错误而单独排除。
 
 ## 2. 为什么不一次全开
@@ -23,7 +27,7 @@
 
 ## 3. 推广顺序
 
-1. 入口文件：`browser_http.py`（先单独一个只做格式化的提交，再加入清单）、`web_chat_http.py`、`browser_sessions.py`、`workbench_oidc.py`、`machine_keys.py`、`http_api.py`。
+1. ~~入口文件~~：2026-12-06 完成，见 §5。
 2. `packages/` 内 73 处未使用的导入用 `ruff check --select F401 --fix` 一次清掉，然后把 `F401` 提升为 `packages/` 的全局规则。
 3. 其余 `nexloop_eios` 模块按子系统分批（effect_*、runtime_*、workbench_*、claim_*），每批一个格式化提交加一个修复提交。
 4. `scripts/`，最后是 `tests/`（先处理 `F811`，多为 fixture 重名导入）。
@@ -49,11 +53,28 @@
 
 后续：
 
-1. 这些入口文件加入严格检查清单（格式化、pyflakes、类型检查）。除 `machine_http.py` 外它们目前都过不了 `ruff format --check`，类型检查另有 15 处。格式化提交会与正在进行的其他改动冲突，所以等相关 PR 合并后逐个文件做，每个文件一个只做格式化的提交。
+1. ~~这些入口文件加入严格检查清单~~：2026-12-06 完成，见 §5。
 2. HTTP 入口进入清单后，对它们启用 ruff 的 `BLE001`（禁止新的无日志宽泛捕获），保留的捕获逐处写明理由。
 3. 待定（需负责人决定）：程序错误（`TypeError`、`KeyError`、`AttributeError` 等）是否改为 500 而不是可重试的 503。这会改变对外行为，未改。
 4. 非 HTTP 的后台进程（effect_*、runtime_*、background_services）里的宽泛捕获另行盘点。
 5. vendored `eios` 的 134 处不直接改；需要时按 AGENTS.md 以带出处记录的适配方式处理。
+
+## 5. HTTP 入口文件加入清单（2026-12-06）
+
+在相关修复（PR 17–25）全部合入 main 之后做，分两个提交：
+
+1. **只做格式化**：对 17 个入口模块运行 `ruff format`。逐文件比较格式化前后的 `ast.dump`，全部相同，所以行为不可能改变。
+2. **让剩下的检查通过并加入清单**，都不改变运行时行为：
+   - pyflakes：`browser_sessions.py` 中两个未使用的函数内导入（`datetime`、`SubjectKind`）删掉。
+   - ty 共 16 处，没有一处是真缺陷。13 处来自注解过窄：
+     - `ApiConfiguration` 的 `browser`、`workbench`、`cache_wakeup` 与 `ContextAuditPorts` 的两个字段原注解为 `object`，改为 `Any`（它们是鸭子类型的配置与端口对象）；
+     - `OPERATIONS` 注解为 `dict[str, Any]`；
+     - `serve_route_metrics` 内 `log_message` 的签名补上 `format` 参数，与 `BaseHTTPRequestHandler` 一致（调用方式不变）。
+   - 三处保留的写法用 `# ty: ignore[规则]` 并在同一行或上一行写明理由：`read_experiment_report` 有意用 `None` 查表让 `KeyError` 拒绝请求体；`review_http` 把 `decisions` 挂在应答对象上供工作台挂载读取；`workbench_oidc` 在 `__post_init__` 已保证没有文件时必有环境变量名。
+
+验证：清单全部通过 `scripts/check_python_static.py`；与这些文件相关的 24 个测试文件在 PostgreSQL 16 上 258 passed、1 failed。失败的是 `test_api_route_inventory.py::test_the_modes_are_one_list_in_the_api_the_schema_and_the_cli`：新版 Python 的 argparse 在报错里给选项加了引号，未改动的 main 上同样失败，与本改动无关。PostgreSQL 18 上尚未运行。
+
+下一步（未做）：对清单中的 HTTP 入口启用 `BLE001`（禁止新的无日志宽泛捕获），每个保留的捕获写明理由；之后按 §3 第 2 步清理 `packages/` 的未使用导入。
 
 ## 否决的做法
 
