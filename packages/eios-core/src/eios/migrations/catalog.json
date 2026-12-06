@@ -2315,6 +2315,11 @@
       "version": "0463",
       "name": "0463_claim_extraction_context_purpose.sql",
       "sha256": "32da095682ca603d0a038ddfec84447b3609ca968938cd839845d95c61206711"
+    },
+    {
+      "version": "0464",
+      "name": "0464_machine_denied_per_tenant.sql",
+      "sha256": "1146d0c24e2e35d8d3d19b0feaddd880b49dc4f0b497f80b74967f9a76719448"
     }
   ]
 }
