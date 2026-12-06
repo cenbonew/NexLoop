@@ -6,7 +6,8 @@ real HTTP application: the machine_key realm.
   is empty or its size is not machine routes x 4 + other routes.
 * Admission (C4): without a published rate policy every request is refused (503 rate_policy_missing) and counted, and the metrics block
   says so (the v35 rule fires); the policy is published by trusted configuration; per-key windows answer 429 with Retry-After; every
-  outcome is counted; an unknown, revoked or expired key or one of a deactivated client is 401 and counted as denied.
+  outcome is counted; an unknown, revoked or expired key or one of a deactivated client is 401 and counted as denied (for the
+  tenant of the presented prefix; an unknown prefix counts for no tenant, 0464).
 * A query string is refused (400) before anything is read: a key never travels in a URL; no response repeats a key.
 * Until M5 the capability list is empty, even for a key whose scope is allowlisted.
 Keys are generated at run time; no key literal appears here."""
@@ -197,7 +198,8 @@ def test_denials_query_strings_and_the_empty_list_until_m5(realm):
         csrf = owner(client, w)
         assert act(client, csrf, 'deactivate_machine_client', {'client_id': 'acme-agent', 'reason': 'test'}).status_code == 200
         assert client.get('/machine/v1/capabilities', headers=bearer(w['key'])).status_code == 401
-    assert counts(w) == {'denied': 3, 'admitted': 1} and metrics(w)['denied_24h'] == 3
+    # 0464: the forged and the deactivated key name this tenant's prefix and count for it; the unknown prefix counts for no tenant.
+    assert counts(w) == {'denied': 3, 'admitted': 1} and metrics(w)['denied_24h'] == 2
     # The allowlisted scope is not enough: no machine grant exists before M5, so the SQL list stays empty.
     assert w['admin'].execute("select count(*) from authz.nexloop_machine_keys where scope=array[%s]", (VERB,)).fetchone()[0] == 1
 

@@ -80,6 +80,9 @@ def test_a_lockout_stops_new_password_logins_only(actual_chat, admin):
     established session and a held claim are not. A password reset (session_epoch + 1) then ends them."""
     client, fixture, conversation, path, held, account, token = setup(actual_chat, admin)
     hashed = snapshot(fixture, token)['directory_hash']
+    # 0465: the name+source bucket is half the local_login maximum (the fixture's 10 gives 5). Raise it so that the sixth attempt
+    # below meets the account lockout, which is what this test is about, and not the rate limit.
+    admin.execute("update control.nexloop_browser_rate_policies set maximum_attempts=20 where action='local_login'")
     for _ in range(5):
         assert wrong_password(client, fixture) == 401
     assert admin.execute("select (payload->>'locked_until')::timestamptz>now() from control.nexloop_browser_accounts where local_account_id=%s",

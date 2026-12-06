@@ -224,13 +224,13 @@ def test_the_snapshot_wrapper_keeps_the_grantees_and_nothing_calls_past_it(env):
 
 
 def test_every_rules_version_keeps_the_rules_of_the_one_before():
-    """A new alert rules version drops or changes a rule only when it says so here (v18 moved one threshold)."""
+    """A new alert rules version drops or changes a rule only when it says so here (v18 moved one threshold, v42 clarified the tenant denial rule)."""
     import glob
     import re as _re
     from pathlib import Path
     root = Path(__file__).resolve().parents[1] / 'deploy/configuration'
     files = {int(_re.search(r'v(\d+)\.json$', p).group(1)): json.loads(Path(p).read_text()) for p in glob.glob(str(root / 'alert-rules.v*.json'))}
-    removed, changed = {}, {18: {'data_health_extraction_dead_letters'}}
+    removed, changed = {}, {18: {'data_health_extraction_dead_letters'}, 42: {'machine_key_denials'}}
     assert sorted(files) == list(range(1, max(files) + 1))
     for n in sorted(files)[1:]:
         before = {r['rule_id']: r for r in files[n - 1]['rules']}

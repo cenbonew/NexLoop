@@ -2315,6 +2315,21 @@
       "version": "0463",
       "name": "0463_claim_extraction_context_purpose.sql",
       "sha256": "32da095682ca603d0a038ddfec84447b3609ca968938cd839845d95c61206711"
+    },
+    {
+      "version": "0464",
+      "name": "0464_machine_denied_per_tenant.sql",
+      "sha256": "1146d0c24e2e35d8d3d19b0feaddd880b49dc4f0b497f80b74967f9a76719448"
+    },
+    {
+      "version": "0465",
+      "name": "0465_login_rate_name_source.sql",
+      "sha256": "5058005333bae00ceba890b7498a5d1165e7bded23c599a70b6101c6fbdc463b"
+    },
+    {
+      "version": "0466",
+      "name": "0466_machine_unknown_prefix_denials.sql",
+      "sha256": "1ed00327c46f5dbf3beb2a38206d5558d619670a33d744b0e4c3dd4ac9b0cea4"
     }
   ]
 }

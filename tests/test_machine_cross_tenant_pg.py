@@ -133,6 +133,35 @@ def test_a_key_authenticates_only_into_its_own_tenant(two):
     assert admitted == {a['tenant']: 1, b['tenant']: 1}
 
 
+
+def test_denied_24h_counts_only_the_tenants_own_keys(two):
+    """Review 2026-12-04 on 0437 (fixed by 0464): a refused key counts for the tenant of the presented prefix, and machine_access.denied_24h
+    of a tenant's metrics block sums only that tenant's denials. An unknown prefix counts for no tenant and appears only in the deployment-wide field."""
+    w, a, b = two, two['a'], two['b']
+
+    def counts(tenant):
+        block = w['admin'].execute("select runtime.nexloop_metrics_snapshot(%s,'real')->'machine_access'",
+                                   (tenant,)).fetchone()[0]
+        return block['denied_24h'], block['unknown_prefix_denied_24h']
+
+    def refuse(prefix, digest):
+        assert api(w, 'select authz.nexloop_machine_admit(%s,%s)', (prefix, digest)) == {'status': 'denied'}
+
+    assert counts(a['tenant']) == counts(b['tenant']) == (0, 0)
+    for _ in range(3):
+        refuse(a['prefix'], b['digest'])
+    refuse(b['prefix'], '0' * 64)
+    assert counts(a['tenant']) == (3, 0) and counts(b['tenant']) == (1, 0)
+    unknown = K.generate()
+    for prefix in (unknown.prefix_id, unknown.prefix_id, 'not-a-prefix'):
+        refuse(prefix, a['digest'])
+    assert counts(a['tenant']) == (3, 3) and counts(b['tenant']) == (1, 3)
+    denied = dict(w['admin'].execute("select tenant_id,sum(calls)::int from runtime.nexloop_machine_call_counts where outcome='denied' group by 1").fetchall())
+    assert denied == {a['tenant']: 3, b['tenant']: 1, None: 3}
+    # Every other outcome still needs a tenant.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        w['admin'].execute("insert into runtime.nexloop_machine_call_counts(day,tenant_id,outcome,calls) values(current_date,null,'admitted',1)")
+
 def test_reads_never_cross_the_tenant(two):
     w, a, b = two, two['a'], two['b']
     admin = w['admin']

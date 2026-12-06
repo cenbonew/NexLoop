@@ -23,7 +23,7 @@
    python -m nexloop_eios.machine_access publish-rate-policy --policy deploy/configuration/machine-rate-limits.v1.json --database-url-file <configurator DSN 文件>
    ```
 
-7. 告警规则 v35：按现有的 `apply_rules` 流程应用。v35 在 v34 的基础上只增加 `machine_rate_policy_missing` 和 `machine_key_denials` 两条规则。
+7. 迁移 0466 后按现有 `apply_rules` 流程应用 v42。`machine_key_denials` 只统计本租户已知前缀的拒绝，检查客户端的轮换、有效期和启停状态。`machine_unknown_prefix_denials` 统计全部署未匹配前缀的拒绝，排查前缀扫描或客户端误配置。两条规则均在超过 50 次时告警，24 小时口径取 UTC 当日与前一日的计数。部署计数在各租户的 real 快照中相同，跨租户查看时不要相加。
 8. Gateway：新的 `Caddyfile.template` 增加了 `/machine/*`，转发时删除身份类与转发类请求头。整个网关没有访问日志（C9），所以 URI 不会被记录。
 9. 重启 api-1、api-2 和 gateway。先跑 deploy gate，通过后再 promote，两步不要连在一起执行。
 10. 验收（test world 的合成主体）：负责人在工作台登记 `s6c-machine`，签发一把 world 为 test、scope 为允许表内能力的密钥。

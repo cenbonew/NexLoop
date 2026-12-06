@@ -348,3 +348,20 @@ def test_stalled_synthetic_job_fires_without_a_lease(observed, registered):
     assert evaluate() == [(True,)]
     admin.execute("update runtime.jobs set status='succeeded' where job_id=%s", (job,))
     assert evaluate() == [(False,)]
+
+
+def test_unknown_machine_prefix_warning_at_51(observed):
+    admin = observed['admin']
+    rules = load_rules(RULES.with_name('alert-rules.v42.json'))
+    assert apply_rules(rules, TENANT, database_url_file=observed['w']['configurator'])['configured']
+    # An expired UTC bucket must not tip fifty current refusals over the threshold.
+    admin.execute("""insert into runtime.nexloop_machine_call_counts(day,tenant_id,outcome,calls)
+                     values ((now() at time zone 'UTC')::date-2,null,'denied',1)""")
+    for expected, additional in (([], 50), ([('machine_unknown_prefix_denials', 51)], 1)):
+        for _ in range(additional):
+            assert admin.execute('select authz.nexloop_machine_admit(%s,%s)',
+                                 ('unknownkeyxx', '0' * 64)).fetchone()[0] == {'status': 'denied'}
+        assert observed['evaluate']()['rules_version'] == 42
+        assert admin.execute("""select rule_id,last_value from control.nexloop_alert_state
+            where tenant_id=%s and world='real' and firing and rule_id in (%s,%s)""",
+                             (TENANT, 'machine_key_denials', 'machine_unknown_prefix_denials')).fetchall() == expected

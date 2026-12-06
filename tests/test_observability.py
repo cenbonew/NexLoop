@@ -37,3 +37,17 @@ def test_v41_adds_the_synthetic_queue_age_rule():
     for queues in ({}, {'operations': {'oldest_pending_seconds': 900}}, {'synthetic': {'oldest_pending_seconds': None}}):
         assert covered({'rules': [rule]}, {'queues': queues}) == (0, 1)
     assert covered({'rules': [rule]}, {'queues': {'synthetic': {'oldest_pending_seconds': 601}}}) == (1, 1)
+
+
+def test_v42_splits_machine_denials_and_preserves_other_rules():
+    previous = load_rules(RULES.with_name('alert-rules.v41.json'))
+    current = load_rules(RULES.with_name('alert-rules.v42.json'))
+    assert current['version'] == 42
+    updated = next(rule for rule in current['rules'] if rule['rule_id'] == 'machine_key_denials')
+    assert current['rules'][:-1] == [
+        {**rule, 'purpose': updated['purpose']} if rule['rule_id'] == updated['rule_id'] else rule
+        for rule in previous['rules']
+    ]
+    new = current['rules'][-1]
+    assert new == {**updated, 'rule_id': 'machine_unknown_prefix_denials',
+                   'metric': 'machine_access.unknown_prefix_denied_24h', 'purpose': new['purpose']}

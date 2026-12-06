@@ -120,19 +120,26 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
         try:
             store,op,sessions=services(request)
             key=request.app.state.browser_rate_key
-            # L6 C11: two dimensions, each with its own bucket of the local_login policy (domain-separated digests): the client
-            # address (behind the gateway, its X-NexLoop-Client-IP from a trusted peer only; never a client-supplied header) and
-            # the account name. Every attempt counts in both (success does not reset either, as before); either one over the limit
-            # is 429. The address bucket is taken first, also for a malformed body; the name bucket once the body is valid.
+            # L6 C11 + review 2026-12-05 (0465): the client address (behind the gateway, its X-NexLoop-Client-IP from a trusted peer
+            # only; never a client-supplied header) has its own bucket of the local_login policy, taken first, also for a malformed
+            # body, and never cleared. Once the body is valid the account name is limited mainly together with that address
+            # (name_source, half the maximum), plus a looser name-only ceiling (name, five times the maximum) so that spraying one
+            # account from many sources stays bounded without letting one source lock the account out for everyone. A successful
+            # login clears both name buckets. Each bucket is a domain-separated HMAC digest; either one over its limit is 429.
             limiter=PostgresBrowserRateLimiter(store.pool,identity_operator=True)
-            def consume(identifier):
-                decision=limiter.consume(config.tenant_id,'local_login',client_digest(key,canonical_origin=config.origin,client_identifier=identifier),operator=op)
+            def refuse(decision):
                 if decision.allowed:return None
                 result=response('rate_limited',429);result.headers['Retry-After']=str(decision.retry_after_seconds);return result
-            refused=consume('ip:'+resolver.resolve(request))
+            def digest(identifier):return client_digest(key,canonical_origin=config.origin,client_identifier=identifier)
+            source='ip:'+resolver.resolve(request)
+            refused=refuse(limiter.consume(config.tenant_id,'local_login',digest(source),operator=op))
             if refused is not None:return refused
             if type(body) is not dict or set(body)!={'username','password'} or any(type(body[k]) is not str or not 0<len(body[k])<=1024 for k in body):return response('invalid_request',400)
-            refused=consume(login_username_key(body['username']))
+            name=login_username_key(body['username'])
+            name_source,name_only=digest('name-source:'+name+'\0'+source),digest('name:'+name)
+            refused=refuse(limiter.consume_login(config.tenant_id,'name_source',name_source,operator=op))
+            if refused is not None:return refused
+            refused=refuse(limiter.consume_login(config.tenant_id,'name',name_only,operator=op))
             if refused is not None:return refused
             passwords=LocalAccountService(store,AuthenticationEvidenceAuthority(store=store),subject_repository=store,
                 tenant_id=config.tenant_id,application_id=config.application_id,operator=op,failure_result_verifier=store.verify_failure_result)
@@ -143,6 +150,11 @@ def router(config,*,prefix='/api/v1/auth',cookie=COOKIE,store_attribute='browser
             issued=sessions.create(config.tenant_id,auth.subject_id,members[0].principal_id,auth.evidence,replaced_session_token=request.cookies.get(COOKIE))
             result=JSONResponse({**view(issued.session),'csrf_token':issued.csrf_token.get_secret_value()},headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
             result.set_cookie(COOKIE,issued.session_token.get_secret_value(),secure=True,httponly=True,samesite='strict',path='/')
+            # The session is issued: a failure to clear the name buckets must not fail the login (they expire with the window).
+            try:limiter.clear_login(config.tenant_id,name_source,name_only,operator=op)
+            except Exception as failure:
+                from nexloop_eios.unavailable_log import log_unavailable
+                log_unavailable('nexloop.workbench','login rate clear',failure)
             return result
         except CredentialInvalid:return response('unauthenticated',401)
         except (ValueError,UnicodeError):return response('invalid_request',400)
