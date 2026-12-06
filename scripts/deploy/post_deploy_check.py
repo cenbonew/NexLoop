@@ -40,7 +40,6 @@ arguments. Reuses running_snapshot (docker CLI, Compose labels), deploy (stage e
 Prints one JSON object. Exit 0 pass, 1 fail, 2 input error.
 """
 import argparse
-import importlib.util
 import ipaddress
 import json
 import re
@@ -210,15 +209,19 @@ def check_logs(run, rows, minutes):
 
 
 def psycopg_available():
-    return importlib.util.find_spec('psycopg') is not None
+    try:
+        import psycopg  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def check_database(database_url, expected_revision):
-    from nexloop_eios.bootstrap import verify
     try:
         import psycopg
-    except ImportError:
-        return {'pass': False, 'reason': 'psycopg_unavailable', 'expected_revision': expected_revision}
+        from nexloop_eios.bootstrap import verify
+    except ImportError as error:
+        return {'pass': False, 'reason': f'{error.name or "psycopg"}_unavailable', 'expected_revision': expected_revision}
     try:
         with psycopg.connect(database_url, connect_timeout=5) as db, db.transaction():
             db.execute('set transaction read only')
@@ -291,7 +294,10 @@ def sim_dsn_files(directory):
 def _sim_role(dsn):
     """(role row, None) or (None, reason): unreachable, authentication_failed, read_only_transaction_failed or role_query_failed -
     a class of failure, never the DSN or a server message."""
-    import psycopg
+    try:
+        import psycopg
+    except ImportError:
+        return None, 'psycopg_unavailable'
     try:
         db = psycopg.connect(dsn, connect_timeout=5, autocommit=True)  # the read-only transaction below is explicit
     except psycopg.OperationalError as error:
@@ -421,7 +427,7 @@ def database_only(args):
         if not args.database_url_file or not args.expected_revision:
             raise InputError('--database-only needs --database-url-file and --expected-revision')
         if not psycopg_available():
-            raise InputError('psycopg is not importable here')
+            raise InputError('psycopg unavailable here')
         database_url = read_private_text(args.database_url_file, maximum=4096).strip()
     except (InputError, OSError, ValueError) as error:
         print(json.dumps({'schema': 'nexloop-post-deploy-check/1', 'pass': False, 'error': type(error).__name__,
@@ -455,11 +461,17 @@ def main(argv=None):
     parser.add_argument('--database-container-network', help='docker --network for that container, e.g. container:<app-net container>')
     parser.add_argument('--capture')
     args = parser.parse_args(argv)
+    if re.fullmatch(r'[0-9a-fA-F]{40}', args.expected_revision or ''):
+        parser.error('--expected-revision needs a migration revision such as 0459; received a 40-hex Git SHA')
     if args.database_only:
         return database_only(args)
     try:
         if not args.stage_env:
             raise InputError('--stage-env is required')
+        try:
+            import yaml
+        except ImportError:
+            raise InputError('yaml unavailable: host checks require PyYAML') from None
         from deploy import _env
         env = _env(args.stage_env)
         host, https_port, http_port = env.get('APP_HOST_NAME'), env.get('GATEWAY_HTTPS_PORT'), env.get('GATEWAY_REDIRECT_PORT')
@@ -474,7 +486,6 @@ def main(argv=None):
             data_directories = data_dirs.bind_dirs(args.compose, env)
         except data_dirs.InputError as error:
             raise InputError(str(error)) from error
-        import yaml
         project = args.project or yaml.safe_load(Path(args.compose).read_text()).get('name')
         if not project:
             raise InputError('the Compose project name')
@@ -488,13 +499,15 @@ def main(argv=None):
         if args.database_container_network and not re.fullmatch(r'container:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', args.database_container_network):
             raise InputError('--database-container-network is container:<name>')
         if args.database_url_file:
-            from nexloop_eios.bootstrap import catalog
-            expected = args.expected_revision or catalog()[-1].version
+            expected = args.expected_revision
+            if expected is None:
+                catalog = ROOT / 'packages/eios-core/src/eios/migrations/catalog.json'
+                expected = json.loads(catalog.read_text())['migrations'][-1]['version']
             if args.database_container_image:
                 container = container_argv(args.database_container_image, args.database_container_network, args.database_url_file, expected,
                                            (args.clock_skew_warn, args.clock_skew_fail))
             elif not psycopg_available():
-                raise InputError('psycopg is not importable on this host: the database and clock_skew checks need it; run them in a '
+                raise InputError('psycopg unavailable on this host: the database and clock_skew checks need it; run them in a '
                                  'one-off backend container (--database-container-image, --database-container-network)')
             else:
                 from nexloop_eios.private_configuration import read_private_text

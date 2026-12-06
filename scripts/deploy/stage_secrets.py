@@ -38,7 +38,7 @@ import shutil
 import string
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 
@@ -1564,13 +1564,24 @@ def credential_main(args):
                                                signing_key_id=args.signing_key_id, request_id=args.request_id))
 
 
+def lane_mode(args):
+    from nexloop_eios.stage_render import load_env
+    from nexloop_eios.trusted_configuration import configurator_connection
+    mode = load_env(args.stage_env).get('NEXLOOP_LANE_QUEUE_ENFORCE', 'check')
+    window = configurator_window(args.bootstrap_dsn_file) if args.bootstrap_dsn_file else nullcontext(args.configurator_dsn_file)
+    with window as dsn, configurator_connection(dsn) as db:
+        return db.execute('select control.nexloop_lane_queue_mode_set(%s,%s,%s)', (args.tenant, 'real', mode)).fetchone()[0]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
     lane = sub.add_parser('lane-mode', help='apply the stage lane mode for one real tenant through the configurator')
     lane.add_argument('--stage-env', required=True)
     lane.add_argument('--tenant', required=True)
-    lane.add_argument('--configurator-dsn-file', required=True)
+    dsn = lane.add_mutually_exclusive_group(required=True)
+    dsn.add_argument('--configurator-dsn-file')
+    dsn.add_argument('--bootstrap-dsn-file')
     c = sub.add_parser('catalog')
     c.add_argument('--compose-app', type=Path, default=COMPOSE_APP)
     c.add_argument('--compose-data', type=Path, default=COMPOSE_DATA)
@@ -1688,12 +1699,7 @@ def main(argv=None):
             out = {'files': [{k: v for k, v in e.items() if k != 'secret'} for e in catalog(args.compose_app, args.compose_data)]}
             code = 0
         elif args.command == 'lane-mode':
-            from nexloop_eios.stage_render import load_env
-            from nexloop_eios.trusted_configuration import configurator_connection
-            mode = load_env(args.stage_env).get('NEXLOOP_LANE_QUEUE_ENFORCE', 'check')
-            with configurator_connection(args.configurator_dsn_file) as db:
-                result = db.execute('select control.nexloop_lane_queue_mode_set(%s,%s,%s)', (args.tenant, 'real', mode))
-                out, code = result.fetchone()[0], 0
+            out, code = lane_mode(args), 0
         elif args.command == 'register':
             if not args.dry_run and (not (args.signing_key_id and args.credential_expires_at)
                                      or bool(args.configurator_dsn_file) == bool(args.bootstrap_dsn_file)):
