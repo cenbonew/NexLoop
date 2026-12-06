@@ -797,6 +797,7 @@ uv run --frozen python scripts/community_test.py run --output .ci-results/my-com
 - **Relay 部署前提**：relay 的 Source 凭据必须使用固定主体 ID `nexloop-service-relay-source-principal`，`nexloop-doctor --relay-source` 核对规则与凭据（[stage README §6](../deploy/stage/README.md)）；单客户 recipe 模式仍保留，与多客户模式互斥。
 - **员工回复**只支持 WebChat 且必须绑定一条来信，不能主动发消息；外部渠道接入时改走“接管 Run”方式。
 - **租户外键（NX-052）**：已完成；配置发布期间同一租户的 ACK 会升高约 0.2 秒，负责人 2026-10-14 已接受（CHANGELOG 2026-10-14 已知限制）。
+- **签名比较（2026-12-04 审查）**：106 个签名命令函数用普通文本相等比较 HMAC，比较耗时理论上与前缀相同的字符数有关。要利用这一点，需要先以应用角色连上数据库，并在 plpgsql 与网络抖动之下分辨纳秒级差异，因此暂不改写。新代码统一用 `authz.nexloop_hmac_hex_equal`（0467，两边各算 sha256 后比较）；`tests/test_hmac_compare_guard.py` 列出这 106 个函数，清单只减不增，新增的内联比较会让测试失败。
 - **模拟世界隔离（AT-046）的未覆盖面**：simulation world 中仍能记录效应意图（安全依赖派发与执行时的拒绝和凭据不能跨 world）；只读查询 Action `nexloop.service.query` 不受 world 检查；配置者若在 simulation world 把某 Action 声明为非外部效应，开关不再判定它（只有 configurator 能写）；Agent Host 的模型凭据不区分 world；Twin 本身不存在，只覆盖了服务端入口的拒绝（[AT-046 说明](implementation/AT-046-simulation-credential-guard.md) §3）。
 - **其他**：消息读取投影中的 `accepted_at` 不是严格 RFC 3339；渠道签名顺序只用合成渠道验证；WebChat 界面暂无引用按钮（API 已支持）；Agent 外发首版不含“处理中”占位与撤回（ADR-021）。
 - **机器客户端 ID 是全部署共用的命名空间**：`machine_client.register` 在 client_id 已被**任何**租户使用时返回 `client_exists`（0435 `authz.nexloop_machine_clients` 按 client_id 全局唯一），所以一个租户的 owner 能用它探测某个名字是否已被其他租户占用。泄露的只有“名字已被占用”这一位，不含租户、显示名、用途或密钥；client_id 本身也不是凭据。负责人 2026-12-05 决定不改，作为已知限制记录。给 client_id 起名时不要放客户名称等敏感信息。
