@@ -81,12 +81,16 @@ def private(path, value, text=None, mode=0o600):
     return str(path)
 
 
-def good_check(command):
+def good_check(command, root):
     """The sandbox check's answer when everything is as the unit should see it, from the arguments it was given."""
     args = command[command.index('--restic'):]
     pick = lambda flag: [args[i + 1] for i, a in enumerate(args) if a == flag]  # noqa: E731
-    expected = {'/srv/nexloop': ['data', 'secrets'], '/srv/nexloop/secrets': ['backup'], '/srv/nexloop/data': ['artifacts', 'runtime']}
-    return {'listing': {d: expected[d] for d in pick('--list')}, 'read': {p: True for p in pick('--read')}, 'hidden': {p: True for p in pick('--hidden')},
+    # Expose the data entries created by the test, including any simulated mount leak.
+    data = '/srv/nexloop/data'
+    visible_data = sorted(path.name for path in (root / data.lstrip('/')).iterdir())
+    listing = {'/srv/nexloop': ['data', 'secrets'], '/srv/nexloop/secrets': ['backup'], data: visible_data}
+    visible_paths = {f'{data}/{name}' for name in visible_data}
+    return {'listing': {d: listing[d] for d in pick('--list')}, 'read': {p: True for p in pick('--read')}, 'hidden': {p: p not in visible_paths for p in pick('--hidden')},
             'restic': 'restic 0.18.0', 'handles': {'open_by_handle_at': 'EPERM', 'name_to_handle_at': 'EPERM'},
             'repos': {r.split(',')[0]: 0 for r in pick('--repo')}, 'init': {},
             'append_only': {r: {'backup': 0, 'forget': 0, 'refused': True, 'still_listed': True} for r in pick('--append-only-probe')}}
@@ -193,7 +197,7 @@ class Runner:
             doc = MAINT_OK if self.maint is None else self.maint(dict(MAINT_OK))
             return '' if doc is None else json.dumps(doc) + '\n'
         if command[0] == 'systemd-run':
-            doc = good_check(command)
+            doc = good_check(command, self.tmp_path / 'root')
             if self.check:
                 doc = self.check(doc)
             return '' if doc is None else json.dumps(doc) + '\n'
@@ -261,7 +265,7 @@ def setup(tmp_path, repo2=True, **over):
 
 
 def main(root, config, *args, runner=None, stdin=STDIN, asked=None, tmp_path=None):
-    out, runner = io.StringIO(), runner or Runner(tmp_path)
+    out, runner = io.StringIO(), runner or Runner(tmp_path or root.parent)
 
     def trust(path, *, what, **kw):
         if asked is not None:
@@ -279,6 +283,22 @@ slept = []
 def secret_free(text, runner):
     argv = '\n'.join(' '.join(c) for c in runner.calls)
     return all(s not in text and s not in argv for s in (RECORDER_PW, REPO1_PW, 'synthetic repo2 file', KEY_MARK))
+
+
+def test_install_accepts_all_four_data_roots(tmp_path):
+    root, config = setup(tmp_path)
+    code, text, _ = main(root, config)
+    assert code == 0, text
+    assert '"listing": "as expected"' in text
+
+
+def test_install_reports_unexpected_visible_data_directory(tmp_path):
+    root, config = setup(tmp_path)
+    (root / 'srv/nexloop/data/other').mkdir()
+    code, text, runner = main(root, config)
+    assert code == 1, text
+    assert '/srv/nexloop/data shows' in text and '/srv/nexloop/data/other visible' in text
+    assert not any(c[:2] == ['systemctl', 'enable'] for c in runner.calls)
 
 
 def test_installs_reruns_and_never_shows_a_secret(tmp_path):
@@ -703,6 +723,7 @@ def test_the_unit_and_the_installer_agree(tmp_path):
     """The secret file names, the staging directory and the data roots the installer writes are the ones the unit names."""
     service = (ROOT / 'deploy/stage/systemd/nexloop-file-backup.service.example').read_text()
     props = dict(I.sandbox(service.replace('@MDWE@', 'true')))
+    assert I.SANDBOX_LISTING['/srv/nexloop/data'] == sorted(Path(path).name for path in I.DATA_ROOTS)
     assert props['BindReadOnlyPaths'].split() == [*I.DATA_ROOTS, I.SECRETS] and props['ReadWritePaths'].split() == [I.STAGING, I.CACHE]
     assert service.count('--cache-dir ${FILE_BACKUP_CACHE}') == 4  # every run keeps restic's cache in the installer's private directory
     assert '${BACKUP_SECRETS}/recorder.dsn' in service and 'recorder.dsn' in I.OWN and service.count('/opt/nexloop/file-backup/current/') == 4

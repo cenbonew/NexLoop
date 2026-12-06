@@ -94,7 +94,7 @@ def test_schedules_match_the_backup_plan():
 
 def test_the_file_backup_unit_is_the_installers_and_sandboxed_as_d3():
     """Owner 2026-10-26 (D1-D6): enabled now through scripts/deploy/file_backup_install.py (no longer the M12 "not enabled" of the
-    deploy days); D3: one capability, read only, and of /srv/nexloop only the two data roots and its own secrets/backup."""
+    deploy days); D3: one capability, read only, and of /srv/nexloop only the four data roots and its own secrets/backup."""
     text = (UNITS / 'nexloop-file-backup.service.example').read_text()
     assert 'NOT ENABLED' not in text and 'file_backup_install' in text
     service = unit('nexloop-file-backup.service.example')['Service']
