@@ -5,6 +5,7 @@ the ports; tenant, world and principal come from that session, never from the re
 PostgreSQL, so a revoked grant or membership is a 403 on the very next request. Status codes are exact (AT-045):
 401 no/expired session, 403 no grant or not a member, 404 unknown object, 422 malformed request, 503 dependency unavailable.
 """
+
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -23,8 +24,19 @@ from nexloop_eios.unavailable_log import log_unavailable
 _ID = re.compile(r'[a-f0-9]{64}')
 _CURSOR = re.compile(r'[0-9][0-9T:. +\-]{9,39}\|[a-f0-9]{64}')
 _STATES = ('accepted', 'dispatching', 'unknown', 'fulfilled', 'failed', 'confirmed')
-_REMEDIATION_STATES = ('proposed', 'awaiting_approval', 'executing', 'succeeded', 'refused', 'failed', 'escalated', 'handled', 'declined', 'expired',
-                       'not_applicable')
+_REMEDIATION_STATES = (
+    'proposed',
+    'awaiting_approval',
+    'executing',
+    'succeeded',
+    'refused',
+    'failed',
+    'escalated',
+    'handled',
+    'declined',
+    'expired',
+    'not_applicable',
+)
 _TYPE = re.compile(r'[A-Z][A-Za-z0-9_]{0,63}')
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _OBJECT_SET = re.compile(r'[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){0,3}')  # ADR-036
@@ -44,8 +56,11 @@ def router(config, *, ports_for_workbench):
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()),
-            'retryable': status == 503, 'details': {}}, status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def ports(request):
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') not in (None, config.origin):
@@ -62,6 +77,7 @@ def router(config, *, ports_for_workbench):
     async def invoke(request, method, **arguments):
         from nexloop_eios.workbench_reads import WorkbenchForbidden
         from nexloop_eios.workbench_evidence import RealWorldOnly
+
         try:
             value = await run_in_threadpool(lambda: getattr(ports(request), method)(**arguments))
             if value is None:
@@ -88,6 +104,7 @@ def router(config, *, ports_for_workbench):
         if not _INSTANT.fullmatch(raw):
             raise ValueError()
         from datetime import datetime
+
         value = datetime.fromisoformat(raw.replace('Z', '+00:00'))
         if value.tzinfo is None:
             raise ValueError()
@@ -125,15 +142,28 @@ def router(config, *, ports_for_workbench):
         # F09: filters on the list's own counts, sort, total and an offset cursor; `after` (id cursor) stays for the plain list.
         try:
             q = query(request, ('after', 'limit', 'restricted', 'has_open_commitments', 'sort', 'order', 'cursor'))
-            if 'after' in q and not _ID.fullmatch(q['after']) or 'sort' in q and q['sort'] not in _CONSUMER_SORTS or 'order' in q and q['order'] not in ('asc', 'desc') \
-                    or 'cursor' in q and not _OFFSET.fullmatch(q['cursor']) or 'after' in q and len(set(q) & {'restricted', 'has_open_commitments', 'sort', 'cursor'}):
+            if (
+                'after' in q
+                and not _ID.fullmatch(q['after'])
+                or 'sort' in q
+                and q['sort'] not in _CONSUMER_SORTS
+                or 'order' in q
+                and q['order'] not in ('asc', 'desc')
+                or 'cursor' in q
+                and not _OFFSET.fullmatch(q['cursor'])
+                or 'after' in q
+                and len(set(q) & {'restricted', 'has_open_commitments', 'sort', 'cursor'})
+            ):
                 raise ValueError()
             limit = limit_of(q['limit']) if 'limit' in q else 50
             if limit > 100 and set(q) & {'restricted', 'has_open_commitments', 'sort', 'cursor'}:
                 raise ValueError()
-            arguments = {'after': q.get('after'), 'limit': limit,
-                         **{k: flag(q[k]) for k in ('restricted', 'has_open_commitments') if k in q},
-                         **{k: q[k] for k in ('sort', 'order', 'cursor') if k in q}}
+            arguments = {
+                'after': q.get('after'),
+                'limit': limit,
+                **{k: flag(q[k]) for k in ('restricted', 'has_open_commitments') if k in q},
+                **{k: q[k] for k in ('sort', 'order', 'cursor') if k in q},
+            }
         except ValueError:
             return error('invalid_request', 422)
         return await invoke(request, 'consumers', **arguments)
@@ -224,15 +254,30 @@ def router(config, *, ports_for_workbench):
         # F05/F09: status group (open / ended / all; `all=true` is the legacy group all), late flag, due window, sort, offset cursor.
         try:
             q = query(request, ('consumer_id', 'all', 'status_group', 'late', 'due_before', 'due_after', 'sort', 'order', 'cursor', 'limit'))
-            if 'consumer_id' in q and not _ID.fullmatch(q['consumer_id']) or 'status_group' in q and q['status_group'] not in ('open', 'ended', 'all') \
-                    or 'all' in q and 'status_group' in q or 'sort' in q and q['sort'] not in ('due_at', 'registered_at', 'status') \
-                    or 'order' in q and q['order'] not in ('asc', 'desc') or 'cursor' in q and not _OFFSET.fullmatch(q['cursor']):
+            if (
+                'consumer_id' in q
+                and not _ID.fullmatch(q['consumer_id'])
+                or 'status_group' in q
+                and q['status_group'] not in ('open', 'ended', 'all')
+                or 'all' in q
+                and 'status_group' in q
+                or 'sort' in q
+                and q['sort'] not in ('due_at', 'registered_at', 'status')
+                or 'order' in q
+                and q['order'] not in ('asc', 'desc')
+                or 'cursor' in q
+                and not _OFFSET.fullmatch(q['cursor'])
+            ):
                 raise ValueError()
             limit = limit_of(q['limit']) if 'limit' in q else 200
-            arguments = {'consumer_id': q.get('consumer_id'), 'include_closed': flag(q['all']) if 'all' in q else False,
-                         'limit': limit, **({'late': flag(q['late'])} if 'late' in q else {}),
-                         **{k: instant(q[k]) for k in ('due_before', 'due_after') if k in q},
-                         **{k: q[k] for k in ('status_group', 'sort', 'order', 'cursor') if k in q}}
+            arguments = {
+                'consumer_id': q.get('consumer_id'),
+                'include_closed': flag(q['all']) if 'all' in q else False,
+                'limit': limit,
+                **({'late': flag(q['late'])} if 'late' in q else {}),
+                **{k: instant(q[k]) for k in ('due_before', 'due_after') if k in q},
+                **{k: q[k] for k in ('status_group', 'sort', 'order', 'cursor') if k in q},
+            }
         except ValueError:
             return error('invalid_request', 422)
         return await invoke(request, 'commitments', **arguments)
@@ -291,8 +336,14 @@ def router(config, *, ports_for_workbench):
             log_unavailable('nexloop.workbench', 'workbench session', failure)
             return error('dependency_unavailable', 503)
         # S81 / ADR-043: the targets this deployment offers an entry ticket for (the issue itself checks the owner role in SQL).
-        offered = [t for t, ready in (('webchat', bool(config.entry_test_webchat_principal)),
-                   ('reference_staff', bool(config.entry_ticket_key_file and config.reference_endpoint_staff_url))) if config.entry_tickets and ready]
+        offered = [
+            t
+            for t, ready in (
+                ('webchat', bool(config.entry_test_webchat_principal)),
+                ('reference_staff', bool(config.entry_ticket_key_file and config.reference_endpoint_staff_url)),
+            )
+            if config.entry_tickets and ready
+        ]
         return JSONResponse({'reference_endpoint_staff_url': config.reference_endpoint_staff_url, 'entry_tickets': offered}, headers=HEADERS)
 
     @routes.get('/capabilities')
@@ -569,8 +620,12 @@ def router(config, *, ports_for_workbench):
         # K5 A: the consumer's claims, commitments, actions, outreach and candidates, filtered per node; 25 a group, ?kind=&after=.
         try:
             q = query(request, ('kind', 'after'))
-            if not _ID.fullmatch(consumer_id) or ('kind' in q) != ('after' in q) or 'kind' in q and (
-                    q['kind'] not in ('claim', 'commitment', 'action', 'outreach', 'candidate') or not re.fullmatch(r'[1-9][0-9]{0,5}', q['after'])):
+            if (
+                not _ID.fullmatch(consumer_id)
+                or ('kind' in q) != ('after' in q)
+                or 'kind' in q
+                and (q['kind'] not in ('claim', 'commitment', 'action', 'outreach', 'candidate') or not re.fullmatch(r'[1-9][0-9]{0,5}', q['after']))
+            ):
                 raise ValueError()
         except ValueError:
             return error('invalid_request', 422)

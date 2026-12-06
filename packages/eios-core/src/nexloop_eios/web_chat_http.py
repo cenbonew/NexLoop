@@ -4,6 +4,7 @@ The factory must authenticate the actual BrowserSession/current Consumer binding
 and return governed Conversation ports. It is never a service impersonation hook.
 No router registration or fallback provider is installed by this module.
 """
+
 import asyncio
 import json
 import logging
@@ -37,9 +38,11 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成',
-            'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
-            status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def authenticated(request, *, write=False):
         if request.headers.get('host') != origin.netloc:
@@ -51,10 +54,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
         store = getattr(request.app.state, 'browser_store', None)
         if store is None:
             raise RuntimeError()
-        op = TrustedIdentityOperator(operator_principal_id='nexloop_identity',
-            request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
-        sessions = BrowserSessionService(store, store,
-            application_id=config.application_id, operator=op)
+        op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
+        sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(COOKIE, ''))
         if write:
             sessions.verify_csrf(session, request.headers.get('x-csrf-token', ''))
@@ -64,17 +65,22 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
 
     async def invoke(request, method, *, write=False, **arguments):
         try:
+
             def work():
                 ports = authenticated(request, write=write)
                 return getattr(ports, method)(**arguments)
+
             value = await run_in_threadpool(work)
             if execution_profile is not None:
                 if method == 'create_conversation':
                     value = {**value, 'execution_profile': execution_profile}
                 elif method == 'list_conversations':
                     value = {**value, 'items': [{**item, 'execution_profile': execution_profile} for item in value['items']]}
-            return JSONResponse(value, status_code=202 if write and method in ('accept_message','accept_native_message') else 200,
-                headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+            return JSONResponse(
+                value,
+                status_code=202 if write and method in ('accept_message', 'accept_native_message') else 200,
+                headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+            )
         except ConversationConflict:
             return error('conversation_payload_conflict', 409)
         except CredentialInvalid:
@@ -94,6 +100,7 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
                 data += part
                 if len(data) > 32768:
                     raise ValueError()
+
         def pairs(items):
             result = {}
             for key, value in items:
@@ -101,6 +108,7 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
                     raise ValueError()
                 result[key] = value
             return result
+
         value = json.loads(data, object_pairs_hook=pairs)
         if type(value) is not dict or (set(value) != fields if isinstance(fields, (set, frozenset)) else set(value) not in fields):
             raise ValueError()
@@ -156,8 +164,7 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
             value = await body(request, {'body'})
             if type(value['body']) is not str or not 0 < len(value['body']) <= 8192 or not value['body'].strip():
                 raise ValueError()
-            return await invoke(request, 'accept_message', write=True,
-                conversation_id=conversation_id, body=value['body'], idempotency_key=key(request))
+            return await invoke(request, 'accept_message', write=True, conversation_id=conversation_id, body=value['body'], idempotency_key=key(request))
         except TimeoutError:
             return error('request_timeout', 408)
         except (ValueError, UnicodeError):
@@ -166,24 +173,37 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
     @routes.post('/conversations/{conversation_id}/native-messages')
     async def native_send(conversation_id: str, request: Request):
         try:
-            v1 = {'schema_version','provider_event_id','body'}
+            v1 = {'schema_version', 'provider_event_id', 'body'}
             # NX-051 v2: optional client-level order/time/reply evidence (never ordering, never a time anchor).
-            v2 = frozenset(v1 | {'client_sequence','client_sent_at','reply_to'})
+            v2 = frozenset(v1 | {'client_sequence', 'client_sent_at', 'reply_to'})
             value = await body(request, (frozenset(v1), v2))
             expected = 'nexloop.native-message.v2' if set(value) == v2 else 'nexloop.native-message.v1'
-            if value['schema_version'] != expected or type(value['provider_event_id']) is not str or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',value['provider_event_id']):
+            if (
+                value['schema_version'] != expected
+                or type(value['provider_event_id']) is not str
+                or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value['provider_event_id'])
+            ):
                 raise ValueError()
             if type(value['body']) is not str or not 0 < len(value['body']) <= 8192 or not value['body'].strip():
                 raise ValueError()
-            client = {name: value[name] for name in ('client_sequence','client_sent_at','reply_to')} if set(value) == v2 else {}
+            client = {name: value[name] for name in ('client_sequence', 'client_sent_at', 'reply_to')} if set(value) == v2 else {}
             from nexloop_eios.native_web_inbound import _client_fields
+
             _client_fields(client.get('client_sequence'), client.get('client_sent_at'), client.get('reply_to'))  # shape before any write
-            return await invoke(request, 'accept_native_message', write=True,conversation_id=conversation_id,
-                body=value['body'],provider_event_id=value['provider_event_id'],idempotency_key=key(request),**client)
+            return await invoke(
+                request,
+                'accept_native_message',
+                write=True,
+                conversation_id=conversation_id,
+                body=value['body'],
+                provider_event_id=value['provider_event_id'],
+                idempotency_key=key(request),
+                **client,
+            )
         except TimeoutError:
-            return error('request_timeout',408)
-        except (ValueError,UnicodeError):
-            return error('invalid_request',422)
+            return error('request_timeout', 408)
+        except (ValueError, UnicodeError):
+            return error('invalid_request', 422)
 
     @routes.get('/conversations/{conversation_id}/events')
     async def events(conversation_id: str, request: Request):
@@ -191,9 +211,10 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
         if not re.fullmatch(r'0|[1-9][0-9]{0,18}', raw):
             return error('invalid_request', 422)
         try:
+
             def initial_read():
-                return authenticated(request).read_events(
-                    conversation_id=conversation_id, after_sequence=int(raw))
+                return authenticated(request).read_events(conversation_id=conversation_id, after_sequence=int(raw))
+
             first = await run_in_threadpool(initial_read)
         except ConversationConflict:
             return error('conversation_payload_conflict', 409)
@@ -213,9 +234,10 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
                 if await request.is_disconnected():
                     return
                 try:
+
                     def read():
-                        return authenticated(request).read_events(
-                            conversation_id=conversation_id, after_sequence=cursor)
+                        return authenticated(request).read_events(conversation_id=conversation_id, after_sequence=cursor)
+
                     if first_page is not None:
                         result, first_page = first_page, None
                     else:
@@ -253,6 +275,7 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
                     yield 'event: unavailable\ndata: {"code":"stream_unavailable"}\n\n'
                     return
                 await asyncio.sleep(1)
-        return StreamingResponse(committed(), media_type='text/event-stream',
-            headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+        return StreamingResponse(committed(), media_type='text/event-stream', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
     return routes

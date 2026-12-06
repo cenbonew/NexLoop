@@ -5,6 +5,7 @@ Action (ontology.schema.review) sees the queue; anyone else gets 403 and no
 queue content. Decisions (NX-044) are enabled only when the wired ports provide
 the governed human review Action; otherwise they are reported as not enabled.
 """
+
 import asyncio
 import json
 import re
@@ -37,8 +38,11 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()),
-            'retryable': status == 503, 'details': {}}, status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     def ports(request, *, write=False):
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') not in ((config.origin,) if write else (None, config.origin)):
@@ -57,11 +61,13 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
 
     async def invoke(request, method, *, write=False, **arguments):
         try:
+
             def work():
                 bound = ports(request, write=write)
                 if not callable(getattr(bound, method, None)):
                     raise NotImplementedError()
                 return getattr(bound, method)(**arguments), ENABLED if callable(getattr(bound, 'decide', None)) else DECISIONS
+
             value, decisions = await run_in_threadpool(work)
             if value is None:
                 return error('not_found', 404)
@@ -91,10 +97,31 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
         response = await invoke(request, 'review_queue', limit=limit)
         if response.status_code == 200:
             import json
+
             items = json.loads(response.body)
-            return JSONResponse({'items': [{k: item[k] for k in ('candidate_id', 'kind', 'status', 'revision', 'candidate', 'merge_scores',
-                'config_version', 'created_at', 'dependent_claim_count')} for item in items], 'decisions': response.decisions},
-                headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+            return JSONResponse(
+                {
+                    'items': [
+                        {
+                            k: item[k]
+                            for k in (
+                                'candidate_id',
+                                'kind',
+                                'status',
+                                'revision',
+                                'candidate',
+                                'merge_scores',
+                                'config_version',
+                                'created_at',
+                                'dependent_claim_count',
+                            )
+                        }
+                        for item in items
+                    ],
+                    'decisions': response.decisions,
+                },
+                headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+            )
         return response
 
     @routes.get('/candidates/{candidate_id}')
@@ -104,8 +131,10 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
         response = await invoke(request, 'review_candidate', candidate_id=candidate_id)
         if response.status_code == 200:
             import json
-            return JSONResponse({**json.loads(response.body), 'decisions': response.decisions},
-                headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+            return JSONResponse(
+                {**json.loads(response.body), 'decisions': response.decisions}, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+            )
         return response
 
     @routes.get('/awaiting')
@@ -130,6 +159,7 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
                     data += part
                     if len(data) > 8192:
                         raise ValueError()
+
             def pairs(items):
                 result = {}
                 for name, value in items:
@@ -137,17 +167,32 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
                         raise ValueError()
                     result[name] = value
                 return result
+
             body = json.loads(data, object_pairs_hook=pairs)
             allowed = {'decision', 'expected_revision', 'rationale', 'merge_target_ref'}
-            if (type(body) is not dict or not {'decision', 'expected_revision', 'rationale'} <= set(body) <= allowed
-                    or body['decision'] not in ('approve', 'merge_into', 'reject') or type(body['expected_revision']) is not int
-                    or type(body['rationale']) is not str or ('merge_target_ref' in body and type(body['merge_target_ref']) is not str)):
+            if (
+                type(body) is not dict
+                or not {'decision', 'expected_revision', 'rationale'} <= set(body) <= allowed
+                or body['decision'] not in ('approve', 'merge_into', 'reject')
+                or type(body['expected_revision']) is not int
+                or type(body['rationale']) is not str
+                or ('merge_target_ref' in body and type(body['merge_target_ref']) is not str)
+            ):
                 raise ValueError()
         except TimeoutError:
             return error('request_timeout', 408)
         except (ValueError, UnicodeError):
             return error('invalid_request', 422)
-        return await invoke(request, 'decide', write=True, candidate_id=candidate_id, decision=body['decision'],
-            expected_revision=body['expected_revision'], rationale=body['rationale'], idempotency_key=key,
-            merge_target_ref=body.get('merge_target_ref'))
+        return await invoke(
+            request,
+            'decide',
+            write=True,
+            candidate_id=candidate_id,
+            decision=body['decision'],
+            expected_revision=body['expected_revision'],
+            rationale=body['rationale'],
+            idempotency_key=key,
+            merge_target_ref=body.get('merge_target_ref'),
+        )
+
     return routes

@@ -10,6 +10,7 @@ timeout there is a recognizable failure (DeadlineExceeded) that the caller may r
 effect (nexloop_eios.effect_provider, the ledgers) never use it: an unknown result there is queried and reconciled first, never
 killed and retried blindly.
 """
+
 import time
 from urllib.parse import urlsplit
 
@@ -47,9 +48,20 @@ def post(url, headers, body, *, deadline_seconds, ca, maximum=MAXIMUM_BODY):
     path = parts.path or '/'
     if parts.query:
         path += '?' + parts.query
-    outcome = request_until({'base_url': base, 'client_headers': {}, 'method': 'POST', 'path': path, 'headers': dict(headers),
-                             'content': body, 'maximum': maximum, 'remaining': float(deadline_seconds), 'ca': ca},
-                            deadline_monotonic=time.monotonic() + float(deadline_seconds))
+    outcome = request_until(
+        {
+            'base_url': base,
+            'client_headers': {},
+            'method': 'POST',
+            'path': path,
+            'headers': dict(headers),
+            'content': body,
+            'maximum': maximum,
+            'remaining': float(deadline_seconds),
+            'ca': ca,
+        },
+        deadline_monotonic=time.monotonic() + float(deadline_seconds),
+    )
     if outcome.kind == 'response':
         return outcome.status, outcome.body
     if outcome.kind == 'deadline':
