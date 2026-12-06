@@ -133,6 +133,24 @@ def test_a_key_authenticates_only_into_its_own_tenant(two):
     assert admitted == {a['tenant']: 1, b['tenant']: 1}
 
 
+
+def test_denied_24h_counts_only_the_tenants_own_keys(two):
+    """Review 2026-12-04 on 0437 (fixed by 0464): a refused key counts for the tenant of the presented prefix, and machine_access.denied_24h
+    of a tenant's metrics block sums only that tenant's denials. An unknown prefix counts for no tenant and is in no tenant's block."""
+    w, a, b = two, two['a'], two['b']
+    denied_24h = lambda tenant: w['admin'].execute("select runtime.nexloop_metrics_snapshot(%s,'real')->'machine_access'->'denied_24h'", (tenant,)).fetchone()[0]
+    assert denied_24h(a['tenant']) == denied_24h(b['tenant']) == 0
+    unknown = K.generate()
+    calls = [(a['prefix'], b['digest'])] * 3 + [(b['prefix'], '0' * 64)] + [(unknown.prefix_id, a['digest'])] * 2 + [('not-a-prefix', a['digest'])]
+    for prefix, digest in calls:
+        assert api(w, 'select authz.nexloop_machine_admit(%s,%s)', (prefix, digest)) == {'status': 'denied'}  # the same answer either way
+    denied = dict(w['admin'].execute("select tenant_id,sum(calls)::int from runtime.nexloop_machine_call_counts where outcome='denied' group by 1").fetchall())
+    assert denied == {a['tenant']: 3, b['tenant']: 1, None: 3}
+    assert denied_24h(a['tenant']) == 3 and denied_24h(b['tenant']) == 1
+    # Every other outcome still needs a tenant.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        w['admin'].execute("insert into runtime.nexloop_machine_call_counts(day,tenant_id,outcome,calls) values(current_date,null,'admitted',1)")
+
 def test_reads_never_cross_the_tenant(two):
     w, a, b = two, two['a'], two['b']
     admin = w['admin']
