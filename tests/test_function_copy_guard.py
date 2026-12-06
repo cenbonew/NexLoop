@@ -829,6 +829,11 @@ REGISTRY = [
             'a refused key is counted as denied for the tenant of the presented prefix (none for an unknown prefix); nothing else',
             ((re.escape("select mk.tenant_id into v_tenant from authz.nexloop_machine_keys mk where p_prefix~'^[a-z2-7]{12}$' and mk.prefix_id=p_prefix;\n"), ''),
              (re.escape("runtime.nexloop_machine_count(coalesce(v_tenant,''),'denied')"), "runtime.nexloop_machine_count('','denied')"))),
+    Allowed('machine_unknown_prefix_denials', 'runtime.nexloop_machine_access_snapshot',
+            'add only the deployment count of denials with an unattributed prefix',
+            ((re.escape("'unknown_prefix_denied_24h',coalesce((select sum(calls) from runtime.nexloop_machine_call_counts "
+                        "where outcome='denied' and tenant_id is null\n"
+                        "     and day>=((clock_timestamp()-interval '1 day') at time zone 'UTC')::date),0),"), ''),)),
     Allowed('machine_denied_per_tenant', 'runtime.nexloop_machine_access_snapshot',
             "denied_24h counts this tenant's denials, not every denial without a tenant; nothing else",
             ((re.escape("outcome='denied' and tenant_id=p_tenant"), "outcome='denied' and tenant_id is null"),)),

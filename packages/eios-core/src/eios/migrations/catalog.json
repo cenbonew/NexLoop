@@ -2325,6 +2325,11 @@
       "version": "0465",
       "name": "0465_login_rate_name_source.sql",
       "sha256": "5058005333bae00ceba890b7498a5d1165e7bded23c599a70b6101c6fbdc463b"
+    },
+    {
+      "version": "0466",
+      "name": "0466_machine_unknown_prefix_denials.sql",
+      "sha256": "1ed00327c46f5dbf3beb2a38206d5558d619670a33d744b0e4c3dd4ac9b0cea4"
     }
   ]
 }
