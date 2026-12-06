@@ -16,6 +16,7 @@ import asyncio
 from datetime import datetime, timedelta
 import json
 import re
+from typing import Any
 import uuid
 from urllib.parse import urlsplit
 
@@ -161,7 +162,7 @@ _REPORT_KINDS = {
     },
 }
 
-OPERATIONS = {
+OPERATIONS: dict[str, Any] = {
     # NX-038 G1: an owner budget of any kind (evolution included, D15); the currency, amount and period are checked again in SQL.
     'set_budget': {
         'budget_kind': lambda v: v if v in ('model', 'incentive', 'evolution') else (_ for _ in ()).throw(ValueError('budget kind')),
@@ -474,7 +475,8 @@ OPERATIONS = {
     'suspend_workbench_owner': {'target_principal': _id(re.compile(r'[A-Za-z0-9][A-Za-z0-9._:@-]{0,319}')), 'reason': _reason},
     'resume_workbench_owner': {'target_principal': _id(re.compile(r'[A-Za-z0-9][A-Za-z0-9._:@-]{0,319}')), 'reason': _reason},
     'revoke_workbench_owner': {'target_principal': _id(re.compile(r'[A-Za-z0-9][A-Za-z0-9._:@-]{0,319}')), 'reason': _reason},
-    'read_experiment_report': lambda body: _REPORT_KINDS[body.get('kind') if type(body.get('kind')) is str else None],
+    # A kind that is not a string looks up None, which is never a key: the KeyError refuses the body (LookupError, see validate).
+    'read_experiment_report': lambda body: _REPORT_KINDS[body.get('kind') if type(body.get('kind')) is str else None],  # ty: ignore[invalid-argument-type]
     'set_evolution_stop': {
         'dimension': lambda v: v if v in ('semantic_content', 'semantic_tool', 'ontology_schema') else (_ for _ in ()).throw(ValueError('dimension')),
         'stopped': _bool,

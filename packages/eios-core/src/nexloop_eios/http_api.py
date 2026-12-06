@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 import argparse
 import os
@@ -31,15 +32,15 @@ class ApiConfiguration:
     signing_key_file: Path
     artifact_root: Path
     signing_key_id: str
-    browser: object | None = None
+    browser: Any = None
     web_root: Path | None = None
     host_control: HostControlConfiguration | None = None
     execution_profile: str | None = None
     conversation_stream_seconds: int = 180
     identity_pool_max: int = 4
-    cache_wakeup: object | None = None
+    cache_wakeup: Any = None
     # NX-028: the owner workbench's own browser application (same identity store, realm and origin; own login and cookie).
-    workbench: object | None = None
+    workbench: Any = None
     # EIOS gap E4: a loopback port for this process's per-route request metrics (eios.api.metrics); None = no export (default).
     api_metrics_port: int | None = None
     # NX-062 M3: the private pepper file of machine keys (nexloop_eios.machine_keys), read once at start; None or unreadable = the
@@ -66,7 +67,7 @@ def serve_route_metrics(registry, port):
     revision = catalog()[-1].version  # the catalog this code expects (the database is verified separately at readiness)
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def do_GET(self):

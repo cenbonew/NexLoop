@@ -51,8 +51,7 @@ class PostgresBrowserSessionUnitOfWork(PostgresBrowserEvidenceStore):
             raise IdentityUnavailable('identity service is unavailable') from None
 
     def _read_session(self, session_id=None, token_digest=None):
-        from datetime import datetime
-        from eios.identity.models import SecretDigest32, SubjectKind
+        from eios.identity.models import SecretDigest32
 
         try:
             if session_id is not None and (type(session_id) is not str or not 0 < len(session_id) <= 320):

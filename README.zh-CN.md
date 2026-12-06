@@ -63,6 +63,12 @@ LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 PYTHONPATH=packages/eios-core/src:tests uv r
 scripts/dev/workbench_smoke.sh
 ```
 
+Python 静态检查（ruff 与类型检查器 ty，配置在 `pyproject.toml`；CI 的 `static` 阶段运行同一步骤）。基础规则覆盖全部 Python 文件；`scripts/ci/python-strict-files.txt` 列出的文件（目前是 HTTP 入口模块）还要通过整套 pyflakes、`ruff format --check` 与 `ty check`：
+
+```bash
+uv run --frozen python scripts/check_python_static.py
+```
+
 完整本地 CI（耗时数十分钟）。本地 CI 是发布依据，GitHub Actions 不是必需的：
 
 ```bash

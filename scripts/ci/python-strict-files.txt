@@ -1,8 +1,25 @@
 # Python files held to the strict static checks (scripts/check_python_static.py): all of pyflakes, `ruff format --check`
 # and ty. One path per line, relative to the repository root. Add a file in the same commit that makes it pass;
 # a listed file that no longer exists fails the check, so the list stays true.
+packages/eios-core/src/nexloop_eios/browser_http.py
+packages/eios-core/src/nexloop_eios/browser_sessions.py
+packages/eios-core/src/nexloop_eios/commercial_http.py
+packages/eios-core/src/nexloop_eios/commercial_observe_http.py
+packages/eios-core/src/nexloop_eios/context_audit_http.py
+packages/eios-core/src/nexloop_eios/conversation_takeover_http.py
+packages/eios-core/src/nexloop_eios/data_export_http.py
+packages/eios-core/src/nexloop_eios/deadline_http.py
+packages/eios-core/src/nexloop_eios/entry_tickets.py
+packages/eios-core/src/nexloop_eios/http_api.py
 packages/eios-core/src/nexloop_eios/machine_http.py
+packages/eios-core/src/nexloop_eios/machine_keys.py
+packages/eios-core/src/nexloop_eios/review_http.py
+packages/eios-core/src/nexloop_eios/schema_publication_http.py
 packages/eios-core/src/nexloop_eios/unavailable_log.py
+packages/eios-core/src/nexloop_eios/web_chat_http.py
+packages/eios-core/src/nexloop_eios/workbench_actions_http.py
+packages/eios-core/src/nexloop_eios/workbench_http.py
+packages/eios-core/src/nexloop_eios/workbench_oidc.py
 scripts/check_python_static.py
 tests/test_browser_http_unavailable_log.py
 tests/test_unavailable_log.py
