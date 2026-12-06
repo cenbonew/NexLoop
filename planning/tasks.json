@@ -3159,6 +3159,12 @@
         "ref": "local-only/evidence/deploy-20261015/release9-deploy-20261017.txt",
         "summary": "文件备份已在 stage 启用：DATA_HOST rest-server --append-only 已装，只追加验证 ok；APP_HOST 一次运行 4 份 verified，两个 timer 已启用；restic-maint 带文件块首跑 2026-10-28 03:34 成功；告警规则 v21 已应用。期间修复：门禁权限 3a529304、解析 87227dca、stage 修复 049a33cc。执行人：调度员；判定人：L6（代码审查）。",
         "recorded_at": "2026-10-28T09:00:00+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "496f4c469c9bfe1067125206f463f6e80ef3c027",
+        "summary": "批次 216 合入后的 origin/main（同上 CI 结果）。本批含文件备份安装器修复（ad06d0fb：sandbox 检查的期望由四个数据根派生）。修复后的安装器已于 2026-12-06 在 stage 的 APP_HOST 上重装文件备份单元：sandbox 检查通过，一次真实运行 verified，随后一轮定时运行成功；两个合成车道数据根已进入备份范围（目录目前为空，快照内含合成文件的读数待车道切 enforce 后补）。",
+        "recorded_at": "2026-12-06T12:02:31+08:00"
       }
     ]
   },
@@ -5607,6 +5613,12 @@
         "ref": "nx064-option-a-runsheet/run-20261205b/PERF-INVESTIGATION.md",
         "summary": "车道结果后登记的待办（均未开工，路线待负责人决定）：(1) 缺陷：低负载格空闲派发等待超阈值，只读排查指向 relay 单进程串行轮询下同一消费者连续消息的队头阻塞；(2) 缺陷：effect_submit 时延约 1.3 s，来自派发时的权限与触达复查，过 2000 ms 的 p99 门槛需约 2 倍提速，改法涉及授权推导缓存，须先有 ADR；(3) 排查项：车道内后台整轮 CI 两次均失败的 4 个用例与 3 个时限门用例，需判定是负载所致还是用例缺陷；(4) 样本数不足 1000 的补法是改矩阵（延长稳态或重复门禁格），属判定条件变更，须负责人签字；1000 样本与 2000 ms 两个门槛不下调。",
         "recorded_at": "2026-12-06T03:51:03+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "496f4c469c9bfe1067125206f463f6e80ef3c027",
+        "summary": "批次 216 合入后的 origin/main（CI check 一次通过，10077 项全过、无跳过）。本批含：p99 门的样本量矩阵变体（4be8abb4）、relay 每条消息只读一次路由契约（647a8fde、14d019ab）、stage 上发现的部署工具缺口修复（96a80976：lane-mode 可经 bootstrap 窗口执行，post_deploy_check 可在宿主侧运行并拒绝 40 位十六进制的 --expected-revision）。任务仍为 in_progress：矩阵变体的车道运行尚未执行，AT-060 仍为 failed。",
+        "recorded_at": "2026-12-06T12:02:31+08:00"
       }
     ]
   },
