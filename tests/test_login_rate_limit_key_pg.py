@@ -2,8 +2,9 @@
 
 Behind the gateway every browser login reached the API from loopback and the limit keyed on request.client.host only, so one source's
 attempts could lock the whole tenant out. Now: the client address from the gateway's X-NexLoop-Client-IP, trusted only from a
-configured proxy peer (eios.identity.client_ip, vendored), never a client-supplied header; and a second dimension per account name
-(NFKC, trimmed, case-folded). Either over the limit is 429. Real identity PostgreSQL, the actual application; synthetic accounts only
+configured proxy peer (eios.identity.client_ip, vendored), never a client-supplied header; and the account name (NFKC, trimmed,
+case-folded), since review 2026-12-05 (0465) limited mainly together with the source address plus a looser name-only ceiling, both
+cleared by a successful login, so another source cannot lock an account out. Any bucket over its limit is 429. Real identity PostgreSQL, the actual application; synthetic accounts only
 (addresses from the RFC 5737 documentation ranges).
 """
 import secrets
@@ -19,7 +20,7 @@ from test_browser_identity_reads import identity  # noqa: F401
 ORIGIN = 'https://synthetic.example'
 GATEWAY = ('127.0.0.1', 50000)
 HEADER = 'X-NexLoop-Client-IP'
-LIMIT = 3
+LIMIT = 4  # local_login maximum: name_source allows 2 (half, rounded up), the name-only ceiling 20 (five times), 0465
 
 
 @pytest.fixture
@@ -71,15 +72,52 @@ def test_client_supplied_addresses_are_never_trusted(apps):
     assert login(a['proxied'], 'nobody-s', 'wrong') == 503  # the gateway always sets it; without it nothing is keyed
 
 
-def test_one_account_name_is_limited_across_sources_and_others_are_not(apps):
+def test_one_source_cannot_lock_an_account_out_for_other_sources(apps):
     a = apps
     account, password = a['identity'][3].username, a['identity'][-1]
-    variants = [account.upper(), f'  {account} ', account]  # case and spaces fold into one account bucket
-    for n, name in enumerate(variants):
-        assert login(a['proxied'], name, 'wrong', headers={HEADER: f'198.51.100.{n + 50}'}) == 401
-    assert login(a['proxied'], account, password, headers={HEADER: '198.51.100.60'}) == 429  # a fresh source: the name is limited
-    # Another account from that same fresh source logs in (the address bucket holds 1 of 3).
-    assert login(a['proxied'], 'nobody-else', 'wrong', headers={HEADER: '198.51.100.60'}) == 401
+    # Case and spaces fold into one account name: the third try of that name from one source is refused (name_source holds 2).
+    assert login(a['proxied'], account.upper(), 'wrong', headers={HEADER: '198.51.100.50'}) == 401
+    assert login(a['proxied'], f'  {account} ', 'wrong', headers={HEADER: '198.51.100.50'}) == 401
+    assert login(a['proxied'], account, password, headers={HEADER: '198.51.100.50'}) == 429
+    # The owner of the account, from another source, still logs in: before 0465 the name bucket was shared by every source.
+    assert login(a['proxied'], account, password, headers={HEADER: '198.51.100.51'}) == 200
+
+
+def test_a_successful_login_clears_the_name_buckets_but_not_the_source(apps):
+    a = apps
+    account, password = a['identity'][3].username, a['identity'][-1]
+    peer = {HEADER: '198.51.100.52'}
+    assert login(a['proxied'], account, 'wrong', headers=peer) == 401
+    assert login(a['proxied'], account, password, headers=peer) == 200
+    # Without the clear the next one would be the name_source bucket's third: refused.
+    assert login(a['proxied'], account, 'wrong', headers=peer) == 401
+    assert login(a['proxied'], account, 'wrong', headers=peer) == 401
+    # The source bucket was not cleared by the success: four attempts used, the fifth is refused for any name.
+    assert login(a['proxied'], 'nobody-else', 'wrong', headers=peer) == 429
+
+
+def test_one_name_from_many_sources_meets_the_looser_ceiling(apps):
+    a = apps
+    ceiling = LIMIT * 5
+    for n in range(ceiling):
+        assert login(a['proxied'], 'Nobody-Target', 'wrong', headers={HEADER: f'198.51.100.{n + 100}'}) == 401
+    fresh = {HEADER: '198.51.100.200'}
+    assert login(a['proxied'], 'nobody-target', 'wrong', headers=fresh) == 429  # the name alone is over its ceiling
+    # That source and every other account are not affected.
+    assert login(a['proxied'], a['identity'][3].username, a['identity'][-1], headers=fresh) == 200
+
+
+def test_the_name_buckets_are_identity_only_and_never_clear_a_source(apps, admin):
+    import psycopg
+    rows = dict(admin.execute('select action, count(*) from control.nexloop_browser_rate_counters group by action').fetchall())
+    assert set(rows) <= {'local_login', 'local_login:name_source', 'local_login:name'}
+    digest = bytes(32)
+    args = (TENANT_A, digest, digest, 'nexloop_identity', 'synthetic-request', 'synthetic-trace')
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # only nexloop_identity may clear, and only the two name actions
+        admin.execute('select control.nexloop_clear_browser_login_rate(%s,%s,%s,%s,%s,%s)', args)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # the source dimension is never served by the name function
+        admin.execute('select * from control.nexloop_consume_browser_login_rate(%s,%s,%s,%s,%s,%s)',
+                      (TENANT_A, 'source', digest, 'nexloop_identity', 'synthetic-request', 'synthetic-trace'))
 
 
 def test_the_stage_gateway_writes_the_header_and_the_api_trusts_only_it():
