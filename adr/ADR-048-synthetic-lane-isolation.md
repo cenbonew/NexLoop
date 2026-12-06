@@ -44,7 +44,7 @@ AT-048 段 B 要在 real 世界里用合成顾客（persona `simulated_agent` / 
   - `check`：不一致只记事件；
   - `enforce`：按 SQL 判定入队，传入值不一致即拒绝。
 
-  run profile 的 `queue` 键保留，relay 加载 profile 时仍要求它（2026-12-07 修订）。它只在取不到车道提示时作回落值：
+  run profile 的 `queue` 键保留，relay 加载 profile 时仍要求它（2026-12-07 修订）。车道提示不是 `synthetic` 时沿用它，包括 `check` 模式（提示恒为 operations）、`enforce` 下的真实 Consumer、取不到提示这三种情况：
   调用方先按 `authz.nexloop_lane_queue_hint` 选队列，合成车道同时改用 `deterministic-test`（`lane_queue.lane_choice`）；
   登记时 SQL 按 Run 的绑定行重新判定车道，`enforce` 下队列与车道不一致即拒绝。
   原文是“`queue` 键在 `enforce` 下拒绝加载”，这一条没有实现，也不再要求实现。
