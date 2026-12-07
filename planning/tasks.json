@@ -3551,6 +3551,12 @@
         "ref": "sha256:650329bd6356a605c7c1fcad7d68ca57df76cac39413b8769141efbe2d8fd05d",
         "summary": "AT-024 有界前检核对了配置指定的模板与结果目录。仅有 schema_only 模板和 fixture-type 等历史材料，没有正常模板或完整同版 038-6 回执。未连接 stage，候选写入、冻结和无许可发布请求均为零。",
         "recorded_at": "2026-11-24T16:37:20+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "463a92749e454eba131821ea51f15456426ee93b",
+        "summary": "批 220 合入后的 main：ADR-048 §2.1 末句修订（负责人 2026-12-07：“ADR-048 按建议改文字，不补实现”）。run profile 的 queue 键保留，车道提示不是 synthetic 时沿用它；登记时 SQL 按车道核对，enforce 下不一致即拒绝。只改 ADR 文字，行为不变；L6 判定通过，CI check 763 通过（10086 项）。",
+        "recorded_at": "2026-12-07T08:16:24+08:00"
       }
     ]
   },
