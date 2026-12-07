@@ -121,8 +121,9 @@ def profile_message(relay,monkeypatch):
                       'total_ms': round(elapsed * 1000, 3), 'client_sql': sql_count,
                       'steps_by_time': dict(sorted(steps.items(), key=lambda item: -item[1]['ms']))}))
 
-    # Historical measured count 240, less one separate fact prefetch per catalog projection.
-    assert steps['context_prepare']['sql'] <= 238
+    # Task 19 measured 238. Two catalog projections remove 38 checkout probes, 38 role
+    # checks and 19 unit openings. This structural budget awaits a new PG profile.
+    assert steps['context_prepare']['sql'] <= 143
 
 
 def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy(assembled_message,admin,tmp_path,monkeypatch):

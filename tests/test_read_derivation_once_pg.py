@@ -8,6 +8,8 @@ Source reads the enrolled catalog objects through authz.nexloop_read_object (019
   object's derivation, and an offering outside every enrollment is refused.
 Equivalence with the previous body over the wider corpus is checked by support/read_object_compare.py. Synthetic data.
 """
+from datetime import UTC, datetime
+
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -34,7 +36,7 @@ def group_of(admin, tenant, type_name, field):
                              'order by version desc limit 1', (field, tenant, type_name)).fetchone()[0]
 
 
-def test_a_restricted_group_property_is_still_refused_in_the_call_where_the_object_is_allowed(source):
+def test_a_restricted_group_property_is_still_refused_in_the_call_where_the_object_is_allowed(source, monkeypatch):
     s = source
     offering = s['d']['offerings']['reply'][0]
     assert s['source']().read_object(type_name='ServiceOffering', object_id=offering, fields=OFFERING_FIELDS)['object_id'] == offering
@@ -55,6 +57,61 @@ def test_a_restricted_group_property_is_still_refused_in_the_call_where_the_obje
         s['source']().read_object(type_name='ServiceOffering', object_id=offering, fields=OFFERING_FIELDS)
     others = tuple(f for f in OFFERING_FIELDS if group_of(s['admin'], s['tenant'], 'ServiceOffering', f) != group)
     assert set(s['source']().read_object(type_name='ServiceOffering', object_id=offering, fields=others)['properties']) == set(others)
+
+    # Compare the complete claims at the same client signing instant. PostgreSQL still owns the unit clock.
+    from eios.authz.resources import ResourceType
+    from nexloop_eios import object_reads, property_access
+    instant = datetime.now(UTC)
+
+    class SigningClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(property_access, 'datetime', SigningClock)
+    monkeypatch.setattr(object_reads, 'datetime', SigningClock)
+    service = s['source']()
+    reader = object_reads.AuthorizedObjectReader(service._backend._pool, service._session, service._backend._signer)
+    ref = 'ServiceOffering/' + offering
+    fields = ('title', 'missing_field', *others)
+    targets = [(ResourceType.OBJECT, ref)] + [(ResourceType.PROPERTY, ref + '/' + field) for field in fields]
+    plain = reader._authority
+    expected = []
+    for kind, name in targets:
+        try:
+            expected.append(plain(kind, name))
+        except Exception as error:
+            expected.append((type(error), str(error)))
+
+    from eios.authz.errors import AuthorizationUnavailable
+    from eios.authz.facts import AuthorizationFactDenied
+    from nexloop_eios.postgres_action_claims import ActionAuthorizationDenied
+    denials = (AuthorizationUnavailable, AuthorizationFactDenied, ActionAuthorizationDenied)
+    assert all(issubclass(error_type, denials) for error_type, _ in expected[1:3])
+    assert all(claim['derivation'] == 'relay-source-v1' for claim in [expected[0], *expected[3:]])
+    outcomes, connections = [], []
+    catalog_claim = reader._catalog_claim
+
+    def observe(db, target, result):
+        connections.append(db)
+        try:
+            claim = catalog_claim(db, target, result)
+        except Exception:
+            outcomes.append(None)
+            raise
+        outcomes.append(claim)
+        return claim
+
+    monkeypatch.setattr(reader, '_catalog_claim', observe)
+    with pytest.raises(expected[1][0]) as denied:
+        reader.projection_authorities('ServiceOffering', offering, fields)
+    assert str(denied.value) == expected[1][1]
+    assert outcomes == [expected[0], None, None, *expected[3:]]
+    assert len(connections) == len(targets) and all(db is connections[0] for db in connections)
+    with pytest.raises(expected[2][0]) as missing:
+        reader.projection_authorities('ServiceOffering', offering, ('missing_field', *others))
+    assert str(missing.value) == expected[2][1]
+
 
 
 def test_an_allowed_object_does_not_allow_another_object(source):

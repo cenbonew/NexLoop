@@ -119,11 +119,10 @@ def read_catalog(source,*,offering_id,binding_id,consumer_id,read=None):
 def _read_envelope(source,type_name,object_id,fields):
     """Exact existing public signed READ protocol, evaluated from genuine source."""
     from nexloop_eios.object_reads import AuthorizedObjectReader
-    from eios.authz.resources import ResourceType
     reader=AuthorizedObjectReader(source._backend._pool,source._session,source._backend._signer)
     fields=tuple(sorted(fields))
     # O2b: object + property proofs resolved together; each proof is still per target.
-    claims,*properties=reader.authorities([(ResourceType.OBJECT,type_name+'/'+object_id)]+[(ResourceType.PROPERTY,type_name+'/'+object_id+'/'+field) for field in fields])
+    claims,*properties=reader.projection_authorities(type_name,object_id,fields)
     claims.update(protocol='nexloop-object-read-v1',key_id=reader.signer.key_id,type_name=type_name,object_id=object_id,
      fields=fields,property_authorities=properties)
     import hmac

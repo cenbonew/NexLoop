@@ -160,3 +160,39 @@ raise SystemExit(pytest.main(['-q', '-s', '--tb=line', NODE]))
 **调度复核实测（12 月 7 日，开发机 PostgreSQL 18，候选代码）。** 清掉孤儿共享内存段后同一组命令可运行：`tests/test_load_chain_pg.py` 6 passed；批量授权、nx049 往返、PostgreSQL authority、请求内 memo 等依赖该入口的测试共 49 passed，另四个依赖文件 64 passed（`-n 3`）。单条消息实测 `context_prepare` **238 条、384 ms**（单次、带探针，耗时不可与上轮直接比较），整条消息 459 条。上限断言正好等于实测值。
 
 逐调用方分布表明上文“19 个目标分两批判权”的代码路径推断不成立：`_read_catalog` 之下 `open_unit_of_work` 被调用 **21 次**，每次都带一次连接可用性检查和一次角色核对（各 42 条，语句与参数完全相同），另有 `property_access_basis` 19 条，合计约 126 条，占该步骤一半以上；`collect` 约 38 条、`_snapshot` 约 31 条。因此本次改动只省下 2 条，AT-060 维持 failed；下一步是让目录投影的属性读取真正共用一个授权单元（每个目标仍独立判权、有效期和证据不变），而不是缓存角色核对结果。
+
+## Task 20 · 目录投影共用授权单元（基线 592b0731）
+
+**原因。** `_read_catalog` 为绑定和服务分别通过 `_read_envelope` 构造证明。原来的 `authorities` 只保留批量配置授权中明确允许的结果。登记派生的 Source 需要逐目标派生，因此 19 个目标又各自调用 `_authority`，重开配置授权单元，再由 `property_access_basis` 各借一次连接。这样，两次批量开场加上 19 次单项开场共 21 次。最后两次 `read_signed` 各自借连接执行数据库端签名和当前状态复核。
+
+**连接与事务。** 绑定的 6 个目标和服务的 13 个目标各借一次连接。每个投影通过现有批量解析器的公共实现预取事实，在同一个 REPEATABLE READ READ ONLY 单元内逐项解析，各有自己的 savepoint 和证据列表。配置允许的目标直接生成原格式证明。明确拒绝或缺少配置事实时，逐目标读取原 SQL 派生依据。该函数内部会取 FOR SHARE 行锁，因此必须在只读单元结束、连接恢复原事务设置后执行。每个依据查询独立提交或回滚，原 SQL 继续检查配置优先级、身份、登记和属性限制。只有 relay-source-v1 使用这条派生快捷路径，逐目标调用原证明构造器计算期限并保留规则和限制摘要。随后 read_signed 独立借连接复核签名及当前状态。
+
+单项解析或依据读取出错时，释放批次连接后才执行该目标的原单项授权。整个批次开场或退出失败时，所有目标回退。没有新增跨连接、消息或尝试的缓存。每次投影借用仍走连接池检查，在只读单元开场校验应用角色、实时身份并读取可信时间。保留消息末尾的 runtime_accept → ack → release 顺序断言。
+
+| 单条消息 / 调用方 | Task 19 调度 PG 18 实测 | Task 20 记录连接对照或推算 | Task 20 PG 18 实测 |
+|---|---|---|---|
+| _read_catalog 两个投影的授权单元 | 21 | 旧 21 → 新 2，记录连接 | not measured |
+| _read_catalog 连接可用性 / 角色核对 | 42 / 42 | 预计 4 / 4。记录连接实际覆盖证明构造借用 40 → 2 次、角色核对 40 → 2 次，另有两次 read_signed | not measured |
+| _read_catalog 派生依据 | 19 | 旧 19 → 新 19，逐目标记录 | not measured |
+| collect | 约 38 条。连接与角色检查 13 / 13、单元 5、依据 4 | 沿用原路径 | not measured |
+| _snapshot（单列部分） | 约 31 条。连接与角色检查 11 / 10、单元 5 | 沿用原路径 | not measured |
+| context_prepare | 238 条、384 ms，单次带探针 | 结构预算 143 条，238 − 38 次连接检查 − 38 次角色核对 − 19 次授权开场 | not measured |
+| 整条消息 / C4-low idle dispatch p95 | 459 条 / 单条消息未测 p95 | 未推算 | not measured |
+
+collect 的 Consumer 来源读取、对象值和决策引用属于多个独立操作。_snapshot 另含 Run 身份、Action 合约与命令事务。这两处均未扩大复用范围。负载测试继续打印完整逐调用方分布；143 是收紧后的待验上限。需要调度在同一探针和输入下确认实数，耗时与 AT-060 仍需分别测量。
+
+**验证。** 记录连接测试直接对照旧入口和新入口，并注入批次开场故障、单项目标配置读取故障及派生依据故障，检查其余目标和回退的连接序列。PG 反例在已有登记目录中限制 title、加入未声明的 missing_field，并保留其他可读属性；用固定的客户端签名时刻对照完整证明（含到期时间及证据摘要）、每项拒绝和整个投影的失败。数据库时钟仍由 SQL 读取。
+
+从本工作树使用已有解释器（下文记作 PY），所有测试均为单进程。首次基线命令 1 个 setup error，initdb 的 shmget 返回 EPERM。最终针对性组合中，全部 15 个 PG 用例均遇到相同的 setup error，PG 断言未执行。记录连接 5 passed，独立的 Context 回归 36 passed。未运行全套或 C4-low。
+
+```sh
+export LC_ALL=C.UTF-8 PYTHONPATH=$PWD/packages/eios-core/src PYTHONDONTWRITEBYTECODE=1
+"$PY" -m pytest -q -s --tb=short tests/test_load_chain_pg.py::test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy
+"$PY" -m pytest -q tests/test_batch_authorities.py -k 'recording or connections_and_per_target or open_failure or unavailable_target'
+"$PY" -m pytest -q --tb=line tests/test_batch_authorities.py tests/test_read_derivation_once_pg.py tests/test_load_chain_pg.py::test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy tests/test_load_chain_pg.py::test_next_message_refuses_a_changed_offering_revision tests/test_context_envelope_reuse_pg.py::test_one_post_write_recheck_for_a_queued_v6_message
+"$PY" -m pytest -q tests/test_context_refusal_diagnostics.py tests/test_context_pack_v6.py tests/test_context_envelope_reuse_pg.py::test_expiry_reads_every_nested_expiry_and_keeps_nothing_without_one
+ruff check packages/eios-core/src/nexloop_eios/{authorization,object_reads,property_access,service_offerings}.py tests/{test_batch_authorities,test_read_derivation_once_pg,test_load_chain_pg}.py
+git diff --check
+```
+
+**调度复核实测（12 月 7 日，开发机 PostgreSQL 18，Task 20 候选）。** 单条消息 `context_prepare` **143 条、284 ms**（Task 19 为 238 条、384 ms；均为单次、带探针），整条消息 364 条（原 459）。上限断言 143 等于实测值。直接相关 7 个测试文件 55 passed；涉及对象读取、属性依据、服务目录和授权入口的 110 个测试文件 **910 passed**（`-n 3`，约 20 分钟，无 skip/xfail）。C4-low 突发负载和 idle dispatch p95 未测，AT-060 维持 failed，待部署后在负载矩阵上复测。

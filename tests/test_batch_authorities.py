@@ -175,12 +175,12 @@ def test_object_projection_claims_match_single_path(published_action,admin):
         projection.authorities(pairs+[(ResourceType.PROPERTY,'Consumer/'+object_id+'/missing_field')])
 
 
-def test_catalog_batch_openings_with_a_recording_connection():
-    """Count the two catalog batch openings in isolation. All fact keys are absent in this double."""
+@pytest.fixture
+def recording_catalog():
+    """Absent configured facts and synthetic relay-derived bases, with checked-out connections counted."""
     from contextlib import nullcontext
     from unittest.mock import Mock
     from authority_fixture import authority_records
-    from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS
 
     binding, expiry, _ = authority_records(TENANT_A, 'eios:artifact:local_real')
     session = A.ServiceSession(binding, 'real', expiry, 'synthetic-digest', 'synthetic-directory')
@@ -192,10 +192,17 @@ def test_catalog_batch_openings_with_a_recording_connection():
         if 'from pg_roles' in sql:
             statements.append('role')
             row = ('nexloop_api', 'nexloop_api', False, False, False, False, False, False)
+        elif 'authz.nexloop_property_access_basis(' in sql:
+            assert connection.read_only is None  # FOR SHARE is legal after the unit restores the checkout
+            statements.append(params[2])
+            row = ({'mode': 'derived', 'derivation': 'relay-source-v1', 'rule_valid_until': expiry.isoformat(),
+                    'rule_hash': '1'*64, 'restriction_hash': '2'*64, 'consumer_id': '3'*64,
+                    'type_name': params[2].split(':')[-1].split('/')[0], 'enrollment_revision': 1},)
         else:
             row = ()
             parts = []
             if 'authz.nexloop_service_identity_snapshot(' in sql:
+                assert connection.read_only is True
                 parts.append('identity+clock')
                 row += (identity, datetime.now(UTC))
             if 'authz.nexloop_load_authority_facts(' in sql:
@@ -207,7 +214,14 @@ def test_catalog_batch_openings_with_a_recording_connection():
 
     connection = Mock(isolation_level=None, read_only=None, closed=False, execute=execute,
                       transaction=lambda: nullcontext())
-    pool = Mock(connection=lambda: nullcontext(connection))
+    pool = Mock()
+    pool.connection.side_effect = lambda: nullcontext(connection)
+    return pool, session, statements
+
+
+def test_catalog_batch_openings_with_a_recording_connection(recording_catalog):
+    from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS
+    pool, session, statements = recording_catalog
     for name, fields in [('ConsumerServiceOffering', BINDING_FIELDS), ('ServiceOffering', OFFERING_FIELDS)]:
         ref = name + '/' + '0' * 64
         queries = [query(session, 'eios:object:' + ref, ResourceType.OBJECT, Operation.READ)]
@@ -218,3 +232,84 @@ def test_catalog_batch_openings_with_a_recording_connection():
         assert all(context is None and error is not None for context, _, error in results)
     print('Catalog batch statements (recording connection):', statements)
     assert statements == ['role', 'identity+clock+facts'] * 2
+
+@pytest.mark.parametrize('retry', [False, True])
+def test_catalog_projection_connections_and_per_target_retry(recording_catalog, monkeypatch, retry):
+    from nexloop_eios import property_access
+    from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS
+    pool, session, statements = recording_catalog
+    reader = AuthorizedObjectReader(pool, session, None)
+    original = property_access.property_access_basis_on_connection
+    failed = []
+
+    def basis(db, session, target, operation):
+        result = original(db, session, target, operation)
+        if retry and target.endswith('/consumer_id') and not failed:
+            failed.append(target)
+            raise RuntimeError('synthetic basis read failure')
+        return result
+
+    monkeypatch.setattr(property_access, 'property_access_basis_on_connection', basis)
+    for name, fields in [('ConsumerServiceOffering', BINDING_FIELDS), ('ServiceOffering', OFFERING_FIELDS)]:
+        ref = name + '/' + '0'*64
+        claims = reader.projection_authorities(name, '0'*64, fields)
+        targets = ['eios:object:' + ref] + ['eios:property:' + ref + '/' + field for field in fields]
+        assert [c['target_resource'] for c in claims] == targets
+        assert all(c['derivation'] == 'relay-source-v1' for c in claims)
+        expected = ['role', 'identity+clock+facts', *targets]
+        count = 1
+        if retry and name == 'ConsumerServiceOffering':
+            assert failed == [targets[1]]
+            expected += ['role', 'identity+clock+facts', 'role', targets[1]]
+            count += 2
+        assert pool.connection.call_count == count
+        assert statements == expected
+        pool.connection.reset_mock()
+        statements.clear()
+        if not retry:
+            pairs = [(ResourceType.OBJECT, ref)] + [(ResourceType.PROPERTY, ref + '/' + field) for field in fields]
+            original_claims = reader.authorities(pairs)
+            assert [c['target_resource'] for c in original_claims] == targets
+            assert pool.connection.call_count == 1 + 2*len(targets)
+            assert statements.count('role') == pool.connection.call_count
+            assert statements.count('identity+clock+facts') == 1 + len(targets)
+            assert [sql for sql in statements if sql.startswith('eios:')] == targets
+            pool.connection.reset_mock()
+            statements.clear()
+
+
+def test_catalog_batch_open_failure_uses_checked_single_connections(recording_catalog, monkeypatch):
+    pool, session, statements = recording_catalog
+    original = A.PostgresAuthorityProvider.open_unit_of_work
+    attempts = []
+
+    def open_unit(provider, query):
+        attempts.append(query.target.resource_id)
+        if len(attempts) == 1:
+            raise AuthorizationUnavailable('synthetic batch unavailable')
+        return original(provider, query)
+
+    monkeypatch.setattr(A.PostgresAuthorityProvider, 'open_unit_of_work', open_unit)
+    claims = AuthorizedObjectReader(pool, session, None).projection_authorities('ServiceOffering', '0'*64, ('title',))
+    targets = [claim['target_resource'] for claim in claims]
+    assert attempts == [targets[0], *targets]
+    assert pool.connection.call_count == 5
+    assert statements == ['role', 'identity+clock+facts', 'role', targets[0],
+                          'role', 'identity+clock+facts', 'role', targets[1]]
+
+
+def test_catalog_unavailable_target_retries_configured_read_before_derivation(recording_catalog, monkeypatch):
+    pool, session, statements = recording_catalog
+    resolve = F.AuthorizationFactsResolver.resolve_in_unit_of_work
+
+    def unavailable(resolver, query, unit):
+        if query.target.resource_id.endswith('/title'):
+            raise AuthorizationUnavailable('synthetic fact read failure')
+        return resolve(resolver, query, unit)
+
+    monkeypatch.setattr(F.AuthorizationFactsResolver, 'resolve_in_unit_of_work', unavailable)
+    claims = AuthorizedObjectReader(pool, session, None).projection_authorities('ServiceOffering', '0'*64, ('title', 'active'))
+    obj, title, active = [claim['target_resource'] for claim in claims]
+    assert pool.connection.call_count == 3
+    assert statements == ['role', 'identity+clock+facts', obj, active,
+                          'role', 'identity+clock+facts', 'role', title]
