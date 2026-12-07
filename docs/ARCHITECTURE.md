@@ -729,7 +729,7 @@ bash scripts/ci/check
 
 `scripts/ci/check` 已拆成 `scripts/ci/stages/` 下可单独调用的阶段脚本（dependency-python、static、dependency-node、licenses、build-artifacts、unit-contract、serial-build、deadline-gate、integration、pi-runtime），整体行为与拆分前逐命令一致；阶段策略已到 `.ci-policy/stages.v3.json`（负责人 D-j 定案）：串行时限门槛同时承载 Host 并发上限用例（实测约 4 分钟，上限 5 分钟，超时即失败），新增一个低并行阶段承载容易受负载影响的用例；某用例在指定阶段连续两轮通过即从合并基线移除。阶段 v4（`.ci-policy/stages.v4.json`，与 v3 阶段内容相同）改变执行规则：依赖、静态检查、构建等前置阶段失败时立即停止；之后的测试阶段一律执行到底，退出码取第一个失败的测试阶段；每个阶段打印一行固定格式的结果 `NEXLOOP-STAGE name=<阶段> rc=<退出码> seconds=<用时> junit=<文件或 ->`。`scripts/ci/check` 按此规则运行；控制器默认仍用 v1，选用 v3 需受信安装显式指定（[NX-033 阶段拆分与 v3](implementation/NX-033-stages-implementation.md) §6）。
 
-开发机上也可以用 `Makefile` 运行单项阶段（默认 3 个 pytest worker）：`make test`、`make test-integration`、`make test-recovery`、`make test-e2e`、`make lint`。`make ci` 把一个 SHA 送进本地 CI 队列并等待结果，需要已运行的控制器（见 [§3.10](#310-发布与部署)）。
+开发机上也可以用 `Makefile` 运行单项阶段（默认 3 个 pytest worker）：`make test`、`make test-integration`、`make test-recovery`、`make test-e2e`、`make lint`（其中一步是 Python 静态检查，可单独运行 `uv run --frozen python scripts/check_python_static.py`：全仓库的 ruff 基础规则，加上 `scripts/ci/python-strict-files.txt` 所列文件的整套 pyflakes、`ruff format --check` 与 ty 类型检查；范围与推广顺序见 [Python 静态检查](implementation/python-static-checks.md)）。新增或修改清单中的文件时，提交前先跑这一条。`make ci` 把一个 SHA 送进本地 CI 队列并等待结果，需要已运行的控制器（见 [§3.10](#310-发布与部署)）。
 
 ### 5.4 本机工作台冒烟环境
 
@@ -797,8 +797,11 @@ uv run --frozen python scripts/community_test.py run --output .ci-results/my-com
 - **Relay 部署前提**：relay 的 Source 凭据必须使用固定主体 ID `nexloop-service-relay-source-principal`，`nexloop-doctor --relay-source` 核对规则与凭据（[stage README §6](../deploy/stage/README.md)）；单客户 recipe 模式仍保留，与多客户模式互斥。
 - **员工回复**只支持 WebChat 且必须绑定一条来信，不能主动发消息；外部渠道接入时改走“接管 Run”方式。
 - **租户外键（NX-052）**：已完成；配置发布期间同一租户的 ACK 会升高约 0.2 秒，负责人 2026-10-14 已接受（CHANGELOG 2026-10-14 已知限制）。
+- **签名比较（2026-12-04 审查）**：106 个签名命令函数用普通文本相等比较 HMAC，比较耗时理论上与前缀相同的字符数有关。要利用这一点，需要先以应用角色连上数据库，并在 plpgsql 与网络抖动之下分辨纳秒级差异，因此暂不改写。新代码统一用 `authz.nexloop_hmac_hex_equal`（0467，两边各算 sha256 后比较）；`tests/test_hmac_compare_guard.py` 列出这 106 个函数，清单只减不增，新增的内联比较会让测试失败。
 - **模拟世界隔离（AT-046）的未覆盖面**：simulation world 中仍能记录效应意图（安全依赖派发与执行时的拒绝和凭据不能跨 world）；只读查询 Action `nexloop.service.query` 不受 world 检查；配置者若在 simulation world 把某 Action 声明为非外部效应，开关不再判定它（只有 configurator 能写）；Agent Host 的模型凭据不区分 world；Twin 本身不存在，只覆盖了服务端入口的拒绝（[AT-046 说明](implementation/AT-046-simulation-credential-guard.md) §3）。
 - **其他**：消息读取投影中的 `accepted_at` 不是严格 RFC 3339；渠道签名顺序只用合成渠道验证；WebChat 界面暂无引用按钮（API 已支持）；Agent 外发首版不含“处理中”占位与撤回（ADR-021）。
+- **机器客户端 ID 是全部署共用的命名空间**：`machine_client.register` 在 client_id 已被**任何**租户使用时返回 `client_exists`（0435 `authz.nexloop_machine_clients` 按 client_id 全局唯一），所以一个租户的 owner 能用它探测某个名字是否已被其他租户占用。泄露的只有“名字已被占用”这一位，不含租户、显示名、用途或密钥；client_id 本身也不是凭据。负责人 2026-12-05 决定不改，作为已知限制记录。给 client_id 起名时不要放客户名称等敏感信息。
+- **账户失败锁定不分来源**：本地账户的失败锁定沿用冻结的 EIOS 语义（vendored `eios/identity/local_accounts.py`，0022 `record_browser_account_failure`）：同一账户连续 5 次密码错误即锁定 15 / 30 / 60 分钟（逐级升高），锁定期间正确密码也被拒绝，且不区分来源地址。因此任何知道用户名的人都可以从任意地址故意输错，把这个账户锁住（影响只到这一个账户，到期自动恢复）。0465 的按“用户名 + 来源”限速只减缓这种尝试，不能阻止锁定。是否改动锁定语义尚待负责人决定，目前未改（[登录限速的键](implementation/login-rate-limit-keys.md)）。
 - **EvoOntology** 尚未安装（`versions.lock.json` 中 `installed: false`），语义只读 adapter 只复用其输出形状。
 
 ### 6.3 许可

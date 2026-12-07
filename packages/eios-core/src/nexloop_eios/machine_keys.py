@@ -18,6 +18,7 @@ with the audit-chain sealing key and covered by the recovery drill.
 
 Nothing here logs, prints or puts key material in an exception message.
 """
+
 import base64
 import hashlib
 import hmac
@@ -60,6 +61,7 @@ class MachineKey:
 @dataclass(frozen=True)
 class Peppers:
     """Pepper versions read from the private file; repr never shows material."""
+
     _material: dict = field(repr=False)
 
     @property

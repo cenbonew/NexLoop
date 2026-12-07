@@ -4,6 +4,7 @@ Only the actual, unrestricted workbench member session that requested the export
 session's own governed reads (data_export.DataExporter, ADR-025 member reads); everyone else gets 401/403/404 and no
 content. GET only.
 """
+
 import json
 import re
 import uuid
@@ -23,6 +24,7 @@ def _inspect(config, request):
     from eios.identity.ports import TrustedIdentityOperator
     from eios.identity.sessions import BrowserSessionService
     from nexloop_eios.browser_http import WORKBENCH_COOKIE
+
     store = getattr(request.app.state, 'workbench_store', None)
     if store is None:
         raise RuntimeError()
@@ -37,6 +39,7 @@ class ExportPorts:
     def exporter(self):
         from nexloop_eios.browser_authorization import authenticate_browser_business
         from nexloop_eios.data_export import DataExporter
+
         pool, signer = self.backend._pool, self.backend._signer
         return DataExporter(pool, authenticate_browser_business(pool, self.inspected_session, world='real'), signer)
 
@@ -48,12 +51,16 @@ def router(config, *, ports_for_browser, inspect=_inspect):
     origin = urlsplit(config.origin)
 
     def error(code, status):
-        return JSONResponse({'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
-            status_code=status, headers={'Cache-Control': 'no-store'})
+        return JSONResponse(
+            {'code': code, 'message': '请求未完成', 'trace_id': str(uuid.uuid4()), 'retryable': status == 503, 'details': {}},
+            status_code=status,
+            headers={'Cache-Control': 'no-store'},
+        )
 
     @routes.get('/data-exports/{export_id}')
     async def download(export_id: str, request: Request):
         from nexloop_eios.data_export import ExportUnavailable
+
         if not _EXPORT.fullmatch(export_id):
             return error('invalid_request', 422)
         if request.headers.get('host') != origin.netloc or request.headers.get('origin') not in (None, config.origin):
@@ -70,7 +77,14 @@ def router(config, *, ports_for_browser, inspect=_inspect):
         except Exception as failure:
             log_unavailable('nexloop.workbench', 'data export', failure)
             return error('dependency_unavailable', 503)
-        return Response(json.dumps(value, ensure_ascii=False, separators=(',', ':')), media_type='application/json',
-            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-                     'Content-Disposition': f'attachment; filename="consumer-export-{export_id}.json"'})
+        return Response(
+            json.dumps(value, ensure_ascii=False, separators=(',', ':')),
+            media_type='application/json',
+            headers={
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                'Content-Disposition': f'attachment; filename="consumer-export-{export_id}.json"',
+            },
+        )
+
     return routes

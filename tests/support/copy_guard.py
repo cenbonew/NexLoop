@@ -157,6 +157,28 @@ def redefinitions(files: list[Path], base: str = '0259') -> list[Redefinition]:
     return found
 
 
+def current_definitions(files: list[Path]) -> dict[tuple[str, str], Definition]:
+    """The definition in force after the last migration of every function that still exists, keyed by (name, argument types),
+    following renames and drops in catalog order as redefinitions() does."""
+    state: dict[tuple[str, str], Definition] = {}
+    for path in files:
+        source = path.read_text()
+        events = [(m.start(), 'create', m) for m in _CREATE.finditer(source)]
+        events += [(m.start(), 'rename', m) for m in _RENAME.finditer(source)]
+        events += [(m.start(), 'drop', m) for m in _DROP.finditer(source)]
+        for _, kind, m in sorted(events, key=lambda e: e[0]):
+            key = (m.group(2 if kind == 'create' else 1).lower(), signature(m.group(3 if kind == 'create' else 2)))
+            if kind == 'create':
+                end, _ = _statement_end(source, m.end())
+                state[key] = Definition(path.name, key[0], source[m.start(3) - 1:end])
+            elif kind == 'rename':
+                if key in state:
+                    state[(key[0].split('.')[0] + '.' + m.group(3).lower(), key[1])] = state.pop(key)
+            else:
+                state.pop(key, None)
+    return state
+
+
 @dataclass(frozen=True)
 class Allowed:
     """What a registered redefinition may change: `reverts` are (pattern, replacement) applied to the new body in order; the result,

@@ -18,6 +18,7 @@ PKCE (S256), state and nonce. Off unless a provider file is configured; only the
 The upstream eios/identity/oidc.py (frozen release commit) needs joserfc, which NexLoop does not depend on; this module follows its
 rules (PKCE S256, one-time state, nonce, JWKS allowlist, fail-closed HTTPS) without copying it.
 """
+
 import base64
 import hashlib
 import hmac
@@ -38,8 +39,17 @@ NONCE = 'nexloop-oidc-nonce/1'
 PKCE = 'nexloop-oidc-pkce/1'
 LOGOUT_JTI = 'nexloop-oidc-logout-jti/1'
 CALLBACK_PATH = '/api/v1/workbench/auth/oidc/callback'
-REASONS = ('state_invalid', 'provider_error', 'token_exchange_failed', 'id_token_invalid', 'not_linked', 'member_unavailable',
-           'groups_invalid', 'no_mapped_role', 'logout_token_invalid')
+REASONS = (
+    'state_invalid',
+    'provider_error',
+    'token_exchange_failed',
+    'id_token_invalid',
+    'not_linked',
+    'member_unavailable',
+    'groups_invalid',
+    'no_mapped_role',
+    'logout_token_invalid',
+)
 LEEWAY = 60
 MAX_TOKEN_AGE = 600
 # NX-067 (docs/design/nx067-oidc-group-roles-and-disable-sync.md): one place for the values the owner may still change.
@@ -120,21 +130,36 @@ class Provider:
 
     def fingerprint(self):
         """sha256 of the provider's public configuration (no secret, no secret location): recorded with each SSO login."""
-        public = {k: getattr(self, k) for k in ('provider_id', 'issuer', 'client_id', 'authorization_endpoint', 'token_endpoint', 'jwks_uri', 'token_endpoint_auth')}
+        public = {
+            k: getattr(self, k) for k in ('provider_id', 'issuer', 'client_id', 'authorization_endpoint', 'token_endpoint', 'jwks_uri', 'token_endpoint_auth')
+        }
         return hashlib.sha256(json.dumps(public, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
     def client_secret(self):
         if self.client_secret_file is not None:
             from nexloop_eios.private_configuration import read_private_text
+
             return read_private_text(self.client_secret_file, maximum=4096)
-        value = os.environ.get(self.client_secret_env, '')
+        value = os.environ.get(self.client_secret_env, '')  # ty: ignore[no-matching-overload]  # __post_init__: a name when there is no file
         if not value or len(value) > 4096:
             raise OidcConfigurationError('client secret environment variable empty')
         return value
 
 
-FIELDS = {'provider_id', 'issuer', 'client_id', 'authorization_endpoint', 'token_endpoint', 'jwks_uri', 'client_secret_file', 'client_secret_env',
-          'token_endpoint_auth', 'display_name', 'max_session_seconds', 'backchannel_logout'}
+FIELDS = {
+    'provider_id',
+    'issuer',
+    'client_id',
+    'authorization_endpoint',
+    'token_endpoint',
+    'jwks_uri',
+    'client_secret_file',
+    'client_secret_env',
+    'token_endpoint_auth',
+    'display_name',
+    'max_session_seconds',
+    'backchannel_logout',
+}
 
 
 def parse_providers(document):
@@ -155,6 +180,7 @@ def parse_providers(document):
 
 def load_providers(path):
     from nexloop_eios.private_configuration import read_private_text
+
     return parse_providers(json.loads(read_private_text(path, maximum=65536)))
 
 
@@ -185,8 +211,18 @@ def challenge_for(verifier):
 
 
 def authorization_url(provider, *, redirect_uri, state, nonce, code_challenge):
-    query = urlencode({'response_type': 'code', 'client_id': provider.client_id, 'redirect_uri': redirect_uri, 'scope': 'openid',
-                       'state': state, 'nonce': nonce, 'code_challenge': code_challenge, 'code_challenge_method': 'S256'})
+    query = urlencode(
+        {
+            'response_type': 'code',
+            'client_id': provider.client_id,
+            'redirect_uri': redirect_uri,
+            'scope': 'openid',
+            'state': state,
+            'nonce': nonce,
+            'code_challenge': code_challenge,
+            'code_challenge_method': 'S256',
+        }
+    )
     return provider.authorization_endpoint + ('&' if urlsplit(provider.authorization_endpoint).query else '?') + query
 
 
@@ -206,6 +242,7 @@ def _strict_json(data):
                 raise ValueError('duplicate member')
             out[name] = value
         return out
+
     value = json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
     if type(value) is not dict:
         raise ValueError('object required')
@@ -249,7 +286,12 @@ def verify_id_token(token, *, provider, keys, nonce, now):
             raise ValueError('compact JWS')
         head, body, sig = token.split('.')
         header = _strict_json(_unb64(head))
-        if header.get('alg') != 'RS256' or 'crit' in header or header.get('typ', 'JWT') not in ('JWT', 'jwt') or ('kid' in header and type(header['kid']) is not str):
+        if (
+            header.get('alg') != 'RS256'
+            or 'crit' in header
+            or header.get('typ', 'JWT') not in ('JWT', 'jwt')
+            or ('kid' in header and type(header['kid']) is not str)
+        ):
             raise ValueError('header')
         signature = _unb64(sig)
         signing_input = (head + '.' + body).encode('ascii')
@@ -263,13 +305,22 @@ def verify_id_token(token, *, provider, keys, nonce, now):
     aud = claims.get('aud')
     audiences = [aud] if type(aud) is str else aud if type(aud) is list and all(type(a) is str for a in aud) else []
     exp, iat, nbf = claims.get('exp'), claims.get('iat'), claims.get('nbf')
-    if (claims.get('iss') != provider.issuer or provider.client_id not in audiences
-            or (('azp' in claims or len(audiences) > 1) and claims.get('azp') != provider.client_id)
-            or not _number(exp) or now >= exp + LEEWAY
-            or not _number(iat) or iat > now + LEEWAY or now - iat > MAX_TOKEN_AGE
-            or (nbf is not None and (not _number(nbf) or nbf > now + LEEWAY))
-            or type(claims.get('nonce')) is not str or not hmac.compare_digest(claims['nonce'].encode(), nonce.encode())
-            or type(claims.get('sub')) is not str or not 0 < len(claims['sub']) <= 255 or claims['sub'] != claims['sub'].strip()):
+    if (
+        claims.get('iss') != provider.issuer
+        or provider.client_id not in audiences
+        or (('azp' in claims or len(audiences) > 1) and claims.get('azp') != provider.client_id)
+        or not _number(exp)
+        or now >= exp + LEEWAY
+        or not _number(iat)
+        or iat > now + LEEWAY
+        or now - iat > MAX_TOKEN_AGE
+        or (nbf is not None and (not _number(nbf) or nbf > now + LEEWAY))
+        or type(claims.get('nonce')) is not str
+        or not hmac.compare_digest(claims['nonce'].encode(), nonce.encode())
+        or type(claims.get('sub')) is not str
+        or not 0 < len(claims['sub']) <= 255
+        or claims['sub'] != claims['sub'].strip()
+    ):
         raise OidcFailure('id_token_invalid')
     # NX-067: the verified claims too, for the group claim a mapping names (read by the caller, never stored).
     return {'subject': claims['sub'], 'issued_at': iat, 'expires_at': exp, 'claims': claims}
@@ -299,14 +350,23 @@ def verify_logout_token(token, *, provider, keys, now):
     aud = claims.get('aud')
     audiences = [aud] if type(aud) is str else aud if type(aud) is list and all(type(a) is str for a in aud) else []
     iat, exp, events, jti = claims.get('iat'), claims.get('exp'), claims.get('events'), claims.get('jti')
-    if (claims.get('iss') != provider.issuer or provider.client_id not in audiences
-            or (('azp' in claims or len(audiences) > 1) and claims.get('azp') != provider.client_id)
-            or not _number(iat) or iat > now + LEEWAY or now - iat > LOGOUT_TOKEN_MAX_AGE
-            or (exp is not None and (not _number(exp) or now >= exp + LEEWAY))
-            or type(events) is not dict or type(events.get(BACKCHANNEL_EVENT)) is not dict
-            or 'nonce' in claims
-            or type(claims.get('sub')) is not str or not 0 < len(claims['sub']) <= 255 or claims['sub'] != claims['sub'].strip()
-            or type(jti) is not str or not 0 < len(jti) <= 255):
+    if (
+        claims.get('iss') != provider.issuer
+        or provider.client_id not in audiences
+        or (('azp' in claims or len(audiences) > 1) and claims.get('azp') != provider.client_id)
+        or not _number(iat)
+        or iat > now + LEEWAY
+        or now - iat > LOGOUT_TOKEN_MAX_AGE
+        or (exp is not None and (not _number(exp) or now >= exp + LEEWAY))
+        or type(events) is not dict
+        or type(events.get(BACKCHANNEL_EVENT)) is not dict
+        or 'nonce' in claims
+        or type(claims.get('sub')) is not str
+        or not 0 < len(claims['sub']) <= 255
+        or claims['sub'] != claims['sub'].strip()
+        or type(jti) is not str
+        or not 0 < len(jti) <= 255
+    ):
         raise OidcFailure('logout_token_invalid')
     return {'subject': claims['sub'], 'jti': jti, 'issued_at': iat}
 
@@ -322,6 +382,7 @@ class OidcClient:
 
     def _http(self):
         import httpx
+
         return httpx.Client(transport=self.transport, timeout=10.0, follow_redirects=False, trust_env=False)
 
     @staticmethod
@@ -374,6 +435,7 @@ class OidcClient:
             if kid is None:
                 return [k for ks in found.values() for k in ks]
             return found.get(kid, [])
+
         return lookup
 
     def exchange(self, provider, *, code, redirect_uri, verifier):
@@ -383,6 +445,7 @@ class OidcClient:
             headers = {'Accept': 'application/json'}
             if provider.token_endpoint_auth == 'client_secret_basic':
                 from urllib.parse import quote
+
                 pair = f'{quote(provider.client_id, safe="")}:{quote(secret, safe="")}'.encode()
                 headers['Authorization'] = 'Basic ' + base64.b64encode(pair).decode('ascii')
             else:
