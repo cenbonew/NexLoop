@@ -28,7 +28,9 @@ def _run_worker(configuration,origin,pipe,hold_terminal_ack=False,pause_before_a
             stage='authenticate'
             executor=backend.authenticate(token,world=world)
             stage='provider_configuration'
-            provider=HttpEffectProvider(EffectProviderConfiguration(origin,test_loopback_http=True,timeout=10))
+            # Shared by many test files (commitment, restore fence, real dispatch switch, ...) that wait 3.1 s for
+            # this Worker's lease to end: keep its 1 s provider timeout and 3 s lease.
+            provider=HttpEffectProvider(EffectProviderConfiguration(origin,test_loopback_http=True,timeout=1))
             pipe.send({'event':'worker_ready'})
             stage='dispatch'
             if start_barrier:pipe.recv()
@@ -38,7 +40,7 @@ def _run_worker(configuration,origin,pipe,hold_terminal_ack=False,pause_before_a
                     pipe.send({'event':'before_admit'});pipe.recv()
                     return executor.prepare_effect_dispatch(**arguments)
             actual=AdmissionBarrier() if pause_before_admit else executor
-            result=EffectDispatcher(actual,provider).run_once()
+            result=EffectDispatcher(actual,provider,lease_seconds=3).run_once()
             if hold_terminal_ack and result.get('business_action_success') is True:
                 pipe.send({'event':'terminal_committed'});pipe.recv()
             # Allowlist only technical IDs/status; no parameters/raw error text.
