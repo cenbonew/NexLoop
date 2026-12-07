@@ -277,13 +277,13 @@ def _assert_query_binding(session, query):
 
 
 class PostgresAuthorityProvider:
-    # NX-049 means 5: a single-query unit prefetches its predicted facts in one round
-    # trip (the O2b batch path); resolve_authorities prefetches for all its queries itself.
+    # Load predicted facts together with the live identity and trusted time.
     prefetch_on_open=True
 
-    def __init__(self,pool,session: ServiceSession,entries=None):
+    def __init__(self,pool,session: ServiceSession,entries=None,*,fact_keys=None):
         self.pool,self.session=pool,session
         self._entry_sink=entries
+        self._fact_keys=fact_keys
 
     @contextmanager
     def open_unit_of_work(self,query):
@@ -298,7 +298,12 @@ class PostgresAuthorityProvider:
                 verify_application_role(connection)
                 digest,world=self.session.token_digest,self.session.world
                 unit=PostgresAuthorityUnitOfWork(connection,self.session,query,[] if self._entry_sink is None else self._entry_sink,now=False)  # trusted time comes from the opening statement below
-                keys=unit.pending(_predicted_fact_keys(self.session,query)) if self.prefetch_on_open else []
+                # The whole batch already shared this REPEATABLE READ snapshot. The opening
+                # statement can fetch its keys; only this unit owns the prefetched rows.
+                fact_keys=self._fact_keys
+                if fact_keys is None:
+                    fact_keys=_predicted_fact_keys(self.session,query) if self.prefetch_on_open else ()
+                keys=unit.pending(fact_keys)
                 # NX-049: live identity, the unit's trusted time and (means 5) the predicted fact
                 # snapshots in one statement of the same REPEATABLE READ transaction.
                 if keys:
@@ -425,11 +430,12 @@ def resolve_authorities(pool, session, queries):
             try:results[index]=(resolve_authority(pool,session,queries[index],entries),entries,None)
             except Exception as error:results[index]=(None,[],error)
         return results
-    provider=PostgresAuthorityProvider(pool,session,None);provider.prefetch_on_open=False;resolver=F.AuthorizationFactsResolver(provider)
     try:
         for index in pending:_assert_query_binding(session,queries[index])
+        keys=[key for index in pending for key in _predicted_fact_keys(session,queries[index])]
+        provider=PostgresAuthorityProvider(pool,session,fact_keys=keys)
+        resolver=F.AuthorizationFactsResolver(provider)
         with provider.open_unit_of_work(queries[pending[0]]) as unit:
-            unit.prefetch([key for index in pending for key in _predicted_fact_keys(session,queries[index])])
             for index in pending:
                 unit.entries=[]
                 try:

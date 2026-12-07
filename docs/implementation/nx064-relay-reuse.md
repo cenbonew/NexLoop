@@ -104,3 +104,59 @@ git diff --check
 | 候选 | 583.4 / 583.2 / 573.2 | 461 | 300–305 / 240 |
 
 单条消息少 32 条 SQL，总耗时约少 6%。`context_prepare` 占一半（240 条 SQL），本改动不触及它。本机数值不等于负载车道上的数值（车道约 2.9 s/条）；按同样比例，这项改动不足以让同一消费者连发时的空闲派发回到 5 秒内，下一步仍是 `context_prepare`。
+
+## Task 19 · context_prepare（基线 ad4dfc55d164）
+
+| 单条消息 | 上轮 PostgreSQL 18 实测（12 月 6 日） | 本轮基线 | 本轮候选 |
+|---|---:|---|---|
+| 完整 relay 客户端 SQL | 461 | not measured | not measured |
+| context_prepare 客户端 SQL | 240 | not measured | not measured |
+| context_prepare 耗时 | 300–305 ms | not measured | not measured |
+| C4-low idle dispatch p95 | 当次单条测试未测 | not measured | not measured |
+
+基线和候选的 PG fixture 均在 initdb 的 shmget 处收到 EPERM。上一轮只记录了步骤总数。下面按调用方定位这 240 条的来源；表中的调用次数由普通、首次成功的 v6 路径给出，只有标为“记录连接”的行有本轮计数。各行包含嵌套调用，不能相加还原 240。
+
+| 调用方 | 每条消息的读取或写入单位 | SQL 条数、相同语句和参数的重复情况 |
+|---|---|---|
+| lane_queue_hint | 1 次 lane 查询，位于 effect_bind 和 context_prepare 两个计时标记之间 | PG 明细 not measured |
+| _snapshot / _read_catalog / _read_envelope | 绑定的对象与 5 个属性、服务的对象与 12 个属性，各做一批配置权限解析；2 次 read_signed 读取投影 | 19 个不同目标；配置授权失败时仍逐目标解析并检查派生。PG 明细 not measured |
+| resolve_authorities / open_unit_of_work（上述两批的开场，记录连接） | 同一个 Source、同一个 world，分别开启两个 REPEATABLE READ READ ONLY 事务 | 基线 6 条：角色 2、身份与时钟 2、预取 2。前两种各有 1 次完全相同的重复；预取键不同。候选 4 条：角色 2、身份与时钟及预取 2，只有角色查询重复 1 次 |
+| _snapshot / _envelope / _run_proofs | 认证 Run，读取 bind Action；按 Run 的 allowed_resources 读取各 Action 合约并构建逐资源证明；快照命令 1 次 | 资源、权限和有效期需要分别判定。PG 明细 not measured |
+| StrategyRegistry.get / collect / _operator_persona | 策略、open work、Consumer、控制快照、persona；每个可读会话各 1 次 claims 和 turns 视图。本条消息传入 1 个会话 | turns 已集合读取；后续逐 turn 过滤及逐 claim 组装在 Python 中新增 **0** 条 SQL。来源证明、投影和角色查询的实际条数与重复数 not measured |
+| put_artifact / _claim_request / _finalize / v6_call | 工件持久化；一次 reserve、两次 bind，中间一次 finalize；claim 与 finalize 分别取数据库时钟 | 时钟即使 SQL 和参数相同也必须重取。两次 bind 均执行，每次还会签名；实际同参重复数 not measured |
+
+**采样口径。** 单条 PG 基准按 psycopg Cursor.execute 入口计数，包含进入该步骤的工作线程。输出 context_sql_by_caller（发出 SQL 的函数、行号、所属调用阶段、总条数、全步骤内相同语句和参数再次出现的次数）和 identical_call_groups（每组完全相同调用的来源分布）。参数在测试进程中用连接自己的 psycopg 适配器渲染并取摘要，只输出位置与计数。重复仅表示调用相同，独立事务、时钟读取和写后复查各有其语义。开启此明细的耗时包含采样开销，计时比较须使用相同探针。
+
+**改动及安全依据。** 多目标服务授权原先在事务开场读取身份和可信时间，随即在同一事务预取这些目标的事实。现在将两者放入原有的开场 SELECT。REPEATABLE READ 固定了这两次读取本来看到的行版本；每一批仍按当前连接验证受限角色，逐目标核对 query 的主体、租户与 world。0091 的批量函数对每个键执行原有单事实读取。Python 核对返回的 live identity 后才接纳预取结果，保留每个目标自己的 savepoint、证据 hash、到期判定、缺失和错误处理及逐目标回退。下一批和下一条消息均重新进入其原有事务。此改动位于服务批量解析的公共入口，其他使用该入口的对象投影也会使用这条合并语句。没有新增跨事务复用，没有迁移。工件写入、两次 bind 和 runtime_accept → ack → release 仍由原有路径执行。
+
+**门槛与反例。** 固定负载的 SQL 上限设为 **238**，依据是上轮的 240 条减去两个目录投影各自独立的一次预取。这是待 PG 验证的回归门槛。记录连接以两个真实投影的目标列表运行解析器，返回缺失的事实，基线记录 6 条、候选 4 条；该实验覆盖批次开场和缺失事实路径。PG 批量对照测试继续逐项比较允许、拒绝、错误、证据 hash 和到期时间，并直接数出身份和预取出现在同一句。新增跨消息反例使同一消费者的第一条消息入队，随后更改服务标题并推进服务版本、保留旧绑定，在第二条消息上要求具体的 offering_revision_conflict，且工件绑定和队列任务都只能有一条。已有的成员停用、单目标撤权和写后复查也在本轮 PG 测试清单中。
+
+**本轮验证。** 使用已有虚拟环境的解释器（下文记作 $PY），每个 pytest 会话均未使用 worker。仅对照命令在其进程内载入基线模块。
+
+```sh
+export LC_ALL=C.UTF-8 PYTHONPATH=$PWD/packages/eios-core/src PYTHONDONTWRITEBYTECODE=1
+"$PY" -m pytest -q -s tests/test_load_chain_pg.py::test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy
+"$PY" -m pytest -q --tb=line tests/test_load_chain_pg.py::test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy tests/test_load_chain_pg.py::test_next_message_refuses_a_changed_offering_revision tests/test_batch_authorities.py tests/test_context_envelope_reuse_pg.py::test_one_post_write_recheck_for_a_queued_v6_message
+"$PY" -m pytest -q tests/test_context_refusal_diagnostics.py tests/test_context_pack_v6.py tests/test_context_envelope_reuse_pg.py::test_expiry_reads_every_nested_expiry_and_keeps_nothing_without_one
+"$PY" -m pytest -q -s tests/test_batch_authorities.py::test_catalog_batch_openings_with_a_recording_connection
+ruff check packages/eios-core/src/nexloop_eios/authorization.py tests/test_batch_authorities.py tests/test_load_chain_pg.py
+git diff --check
+```
+
+第一条在产品改动前首次执行，1 个 PG setup error。第二条首次为 13 个 PG setup error，加入记录连接测试后为 1 passed、13 个相同的 PG setup error。第三条 36 passed；第四条 1 passed。静态检查通过。
+
+基线对照实际分别对记录连接节点和 PG 基准使用以下进程内加载方法（NODE 分别为上面的第四条和第一条命令中的节点）。
+
+```python
+import subprocess, pytest
+from nexloop_eios import authorization
+path = 'packages/eios-core/src/nexloop_eios/authorization.py'
+exec(compile(subprocess.check_output(['git', 'show', 'HEAD:' + path]), path, 'exec'), authorization.__dict__)
+raise SystemExit(pytest.main(['-q', '-s', '--tb=line', NODE]))
+```
+
+记录连接基线如期在新断言处失败，输出 6 条；候选输出 4 条且通过。带新探针的 PG 基线同样在 initdb 阶段失败。整条消息的 SQL 明细、候选实际耗时、同消费者突发 p95 和 AT-060 结论均待可启动 PG 的隔离环境复验。更大幅度的候选仍是目录的逐属性授权回退；早先批量化配置判定曾改变结果，批量预取派生依据的旧实验也没有可辨别的耗时收益。继续扩大复用范围前，需要当前分支的逐函数样本与独立的可见性论证。
+
+**调度复核实测（12 月 7 日，开发机 PostgreSQL 18，候选代码）。** 清掉孤儿共享内存段后同一组命令可运行：`tests/test_load_chain_pg.py` 6 passed；批量授权、nx049 往返、PostgreSQL authority、请求内 memo 等依赖该入口的测试共 49 passed，另四个依赖文件 64 passed（`-n 3`）。单条消息实测 `context_prepare` **238 条、384 ms**（单次、带探针，耗时不可与上轮直接比较），整条消息 459 条。上限断言正好等于实测值。
+
+逐调用方分布表明上文“19 个目标分两批判权”的代码路径推断不成立：`_read_catalog` 之下 `open_unit_of_work` 被调用 **21 次**，每次都带一次连接可用性检查和一次角色核对（各 42 条，语句与参数完全相同），另有 `property_access_basis` 19 条，合计约 126 条，占该步骤一半以上；`collect` 约 38 条、`_snapshot` 约 31 条。因此本次改动只省下 2 条，AT-060 维持 failed；下一步是让目录投影的属性读取真正共用一个授权单元（每个目标仍独立判权、有效期和证据不变），而不是缓存角色核对结果。
