@@ -3,6 +3,7 @@
 No allowed callback, no business SQL seed, no synthetic provider receipt. Only
 fixture-owned PostgreSQL/TLS/root resources are used; all business rows Actions.
 """
+from support.effect_lease import expire_effect_leases
 from contextlib import ExitStack,contextmanager
 from datetime import UTC,datetime,timedelta
 import hashlib,json,secrets,threading,time,uuid
@@ -227,12 +228,12 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
     from concurrent.futures import ThreadPoolExecutor
     f=delivery_plan;intent=submit(f)['intent_id']
     cfg=f['provider'].configuration
-    provider=HttpEffectProvider(EffectProviderConfiguration(cfg.origin,credential_file=cfg.credential_file,ca_file=cfg.ca_file,timeout=.5))
+    provider=HttpEffectProvider(EffectProviderConfiguration(cfg.origin,credential_file=cfg.credential_file,ca_file=cfg.ca_file,timeout=10))
     calls=[];real_dispatch=provider.dispatch
     def dispatch(**arguments):calls.append(arguments['intent_id']);return real_dispatch(**arguments)
     provider.dispatch=dispatch
     with fault_delivery(f,tmp_path,suffix) as (process,pipe),ThreadPoolExecutor(1) as pool:
-        pending=pool.submit(EffectDispatcher(f['executor'],provider,lease_seconds=3).run_once)
+        pending=pool.submit(EffectDispatcher(f['executor'],provider).run_once)
         assert pipe.poll(10) and pipe.recv()=={'event':'product_window','suffix':suffix}
         process.kill();process.join(5);assert process.exitcode==-signal.SIGKILL
         result=pending.result(timeout=10)
@@ -240,6 +241,7 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
     manifest=f['root']/(intent+'.manifest.json');product=f['root']/(intent+'.export.json')
     assert manifest.exists()
     old_revision=admin.execute('select action_claim_revision from runtime.nexloop_effect_attempts where intent_id=%s',(intent,)).fetchone()[0]
+    expire_effect_leases(admin, intent)
     with recovery_cli(f,tmp_path,mode) as process:
         deadline=time.monotonic()+12
         while time.monotonic()<deadline:
@@ -248,7 +250,7 @@ def test_actual_sigkill_reopen_recovers_original_intent_without_second_post_or_q
             if finalized:break
             if suffix=='.export.json' and mode=='combined':
                 # Existing real product: original Worker query-only reconciliation.
-                EffectDispatcher(f['executor'],provider,lease_seconds=3).run_once()
+                EffectDispatcher(f['executor'],provider).run_once()
             time.sleep(.15)
         assert product.exists() and finalized is True
         receipt=f['executor'].read_effect_receipt(intent_id=intent)
@@ -373,7 +375,7 @@ def test_actual_recovery_current_authority_revocation_denies_real_new_claim_and_
 
 def test_actual_expired_effect_lease_post_does_not_materialize_any_manifest(delivery_plan,admin):
     from nexloop_eios.effect_provider import EffectProviderUnknown
-    f=delivery_plan;intent=submit(f)['intent_id'];job=f['executor'].claim_effect(lease_seconds=3)
+    f=delivery_plan;intent=submit(f)['intent_id'];job=f['executor'].claim_effect()
     admitted=f['executor'].prepare_effect_dispatch(intent_id=intent,fence=job['fence'],provider_profile_digest=f['provider'].profile_digest)
     await_original_action_expiry(admin,intent)
     with live_delivery(f),pytest.raises(EffectProviderUnknown):

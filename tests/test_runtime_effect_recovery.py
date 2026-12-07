@@ -9,6 +9,7 @@ import time
 from psycopg.conninfo import make_conninfo
 from nexloop_eios.backend import open_backend
 from runtime_effect_fixture import runtime_effect_plan,PrivatePlan
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 from test_effect_dispatch import independent_worker
 from test_agent_host import files
@@ -83,7 +84,8 @@ def test_same_pi_run_survives_host_and_effect_worker_kill_query_first(runtime_ef
                     release_generation.set()
         assert provider.control('snapshot')['requests']==[('POST',intent,202)]
         provider.control('release');provider.control('fulfill',intent_id=intent)
-        time.sleep(3.1)
+        expire_effect_leases(admin, intent)
+        time.sleep(3.1)  # The independent runtime task lease.
         with fresh_runtime_worker(plan,tmp_path) as worker:
             reclaimed=worker.claim_task(queue='operations',lease_seconds=30)
             assert reclaimed['task_id']==job['task_id'] and reclaimed['fence']>job['fence']
