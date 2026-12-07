@@ -22,6 +22,7 @@ from test_agent_host import files,free_port,trusted_tls
 from test_runtime_host_admission import guard_server,completed,PrivateHeaders
 from test_runtime_effect_tools import effect_configuration,tool_evidence
 from test_effect_dispatch import independent_worker
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 from authority_fixture import replace_fact
 
@@ -134,7 +135,7 @@ def finalize_unavailable_worker(fixture,origin):
 
 def settle_fulfilled(executor,provider,admin,intent,*,unavailable_once=False):
     """The terminal settle, then convergence: a settle whose finalization meets unavailable authority stops at observed_fulfilled
-    (evidence kept, no business success, outbox still leased); once that lease ends (an explicit state, polled) the next worker
+    (evidence kept, no business success, outbox still leased); after explicit lease expiry the next worker
     claims the intent in the reconcile stage, queries the provider again and finalizes. Returns (result, provider GETs made)."""
     if unavailable_once:
         with finalize_unavailable_worker(executor,provider.origin) as (process,pipe):
@@ -146,15 +147,9 @@ def settle_fulfilled(executor,provider,admin,intent,*,unavailable_once=False):
         assert gets<3 and result['provider_state']=='fulfilled' and result['business_action_success'] is False
         observed=admin.execute('select i.state,i.governed_claim_finalized,o.state from runtime.nexloop_effect_intents i join runtime.nexloop_effect_outbox o using(intent_id) where i.intent_id=%s',(intent,)).fetchone()
         assert observed==('observed_fulfilled',False,'leased'),observed
-        await_lease_ended(admin,intent)
+        expire_effect_leases(admin, intent)
         result=settle(executor,provider);gets+=1
     return result,gets
-
-
-def await_lease_ended(admin,intent):
-    deadline=time.monotonic()+10
-    while admin.execute('select lease_until>clock_timestamp() from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()[0]:
-        assert time.monotonic()<deadline;time.sleep(.05)
 
 
 def await_available(admin,intent):

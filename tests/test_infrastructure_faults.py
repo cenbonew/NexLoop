@@ -108,6 +108,7 @@ def stopped_owned_pg(pg):
 # Actual fixtures/modules resolve from the repository under test.
 from effect_execution_fixture import governed_effect_executor,execution_plan
 from test_effect_dispatch import independent_worker,accepted
+from support.effect_lease import expire_effect_leases, wait_for_query_due
 from support.effect_provider import effect_provider
 from nexloop_eios.effect_dispatch import EffectDispatcher
 from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
@@ -134,9 +135,7 @@ def test_actual_pg_crash_after_provider_accept_recovers_original_intent_get_only
             assert recovered.execute('select count(*) from runtime.nexloop_effect_attempts where intent_id=%s',(intent,)).fetchone()==(1,)
             assert recovered.execute('select governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==(False,)
             assert recovered.execute('select reserved_units from control.nexloop_effect_control_ledger').fetchone()==(1,)
-            lease=recovered.execute('select lease_until from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()[0]
-            now=recovered.execute('select clock_timestamp()').fetchone()[0]
-            if lease is not None and lease>now:time.sleep((lease-now).total_seconds()+.05)
+            expire_effect_leases(recovered, intent)
         provider.control('fulfill',intent_id=intent)
         with independent_worker(fixture,provider.origin) as (restarted,pipe):
             assert pipe.poll(20);result=pipe.recv();restarted.join(10)
@@ -154,14 +153,15 @@ def test_actual_valkey_stop_and_flush_do_not_replace_pg_effect_authority(governe
     with owned_valkey() as cache,effect_provider(tmp_path/'cache-loss-provider.sqlite') as provider:
         assert cache.command('SET','nexloop:test:notification',intent)=='OK'
         with fixture.current_executor() as executor:
-            result=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3).run_once()
+            result=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))).run_once()
             assert result['status']=='dispatching' and result['business_action_success'] is False
         assert cache.command('FLUSHDB')=='OK';cache.stop()
         with pytest.raises(OSError):cache.command('GET','nexloop:test:notification')
-        provider.control('fulfill',intent_id=intent);time.sleep(1.1)
+        provider.control('fulfill',intent_id=intent)
+        wait_for_query_due(admin, intent)
         # Real Worker polls its actual protected PG outbox without this cache.
         with fixture.current_executor() as executor:
-            result=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3).run_once()
+            result=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))).run_once()
             assert result['status']=='fulfilled' and result['business_action_success'] is True
         cache.start();assert cache.command('GET','nexloop:test:notification') is None
         assert provider.control('snapshot')['requests']==[('POST',intent,202),('GET',intent,200)]

@@ -8,11 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
 import signal
 import threading
-import time
 
 import pytest
 from nexloop_eios.backend import open_backend
 from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 from effect_execution_fixture import governed_effect_executor,execution_plan
 
@@ -28,7 +28,7 @@ def _run_worker(configuration,origin,pipe,hold_terminal_ack=False,pause_before_a
             stage='authenticate'
             executor=backend.authenticate(token,world=world)
             stage='provider_configuration'
-            provider=HttpEffectProvider(EffectProviderConfiguration(origin,test_loopback_http=True,timeout=1))
+            provider=HttpEffectProvider(EffectProviderConfiguration(origin,test_loopback_http=True,timeout=10))
             pipe.send({'event':'worker_ready'})
             stage='dispatch'
             if start_barrier:pipe.recv()
@@ -38,7 +38,7 @@ def _run_worker(configuration,origin,pipe,hold_terminal_ack=False,pause_before_a
                     pipe.send({'event':'before_admit'});pipe.recv()
                     return executor.prepare_effect_dispatch(**arguments)
             actual=AdmissionBarrier() if pause_before_admit else executor
-            result=EffectDispatcher(actual,provider,lease_seconds=3).run_once()
+            result=EffectDispatcher(actual,provider).run_once()
             if hold_terminal_ack and result.get('business_action_success') is True:
                 pipe.send({'event':'terminal_committed'});pipe.recv()
             # Allowlist only technical IDs/status; no parameters/raw error text.
@@ -131,7 +131,7 @@ def test_provider_commit_then_worker_sigkill_recovers_query_first(governed_effec
         before=provider.control('snapshot');assert before['effects']==1
         assert before['requests']==[('POST',intent,202)]
         provider.control('release')
-        time.sleep(3.1)  # actual Action lease expiry, not barrier timing guess
+        expire_effect_leases(admin, intent)
         with independent_worker(fixture,provider.origin) as (new,pipe):
             assert pipe.poll(15);settled=pipe.recv();new.join(10)
             assert new.exitcode==0 and settled['claimed'] is True
@@ -185,7 +185,8 @@ def test_query_only_after_revoke_observes_fulfillment_without_claim_success(gove
         # 0065: an executor holding independent current recovery authority may still
         # finalize; this case keeps the no-recovery-authority meaning explicitly.
         fixture.revoke_executor_recovery_grant()
-        before=provider.control('snapshot');time.sleep(3.1)
+        before=provider.control('snapshot')
+        expire_effect_leases(admin, intent)
         with independent_worker(fixture,provider.origin) as (new,pipe):
             assert pipe.poll(15);result=pipe.recv();new.join(10)
             assert new.exitcode==0 and result['claimed'] is True
@@ -211,7 +212,7 @@ def test_fulfilled_query_finalizes_actual_claim_and_receipt_atomically(governed_
             assert provider.wait('accepted_committed')['intent_id']==intent
             old.kill();old.join(10);assert old.exitcode==-signal.SIGKILL
         provider.control('release');provider.control('fulfill',intent_id=intent)
-        time.sleep(3.1)  # initial actual Action/effect lease has expired
+        expire_effect_leases(admin, intent)
         with independent_worker(fixture,provider.origin) as (new,pipe):
             assert pipe.poll(15);result=pipe.recv();new.join(10)
             assert new.exitcode==0 and result['status']=='fulfilled'
@@ -241,9 +242,9 @@ def test_fulfillment_transaction_fault_does_not_leave_terminal_claim(governed_ef
         # mock authorization/receipt and not SQL business-object mutation.
         admin.execute("create function public.synthetic_finalization_fault() returns trigger language plpgsql as $$begin if new.state='fulfilled' then raise exception 'synthetic finalization rollback';end if;return new;end$$")
         admin.execute('create trigger synthetic_finalization_fault before update on runtime.nexloop_effect_intents for each row execute function public.synthetic_finalization_fault()')
+        expire_effect_leases(admin, intent)
         before=admin.execute("select claim from runtime.nexloop_action_claims where tenant_id=%s and action_name=%s and intent_id=%s",
             (fixture.tenant,'nexloop.service.request',intent)).fetchone()[0]
-        time.sleep(3.1)
         with independent_worker(fixture,provider.origin) as (new,pipe):
             assert pipe.poll(15);result=pipe.recv();new.join(10)
             # 0065 two-step: the fulfilled observation commits on its own; the injected
@@ -261,17 +262,17 @@ def test_old_effect_fence_cannot_overwrite_new_query_observation(governed_effect
     from nexloop_eios.effect_execution import EffectExecutionUnavailable
     fixture=governed_effect_executor;receipt=accepted(fixture);intent=receipt['intent_id']
     with effect_provider(tmp_path/'provider-fenced.sqlite') as provider:
-        transport=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1))
+        transport=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))
         with fixture.current_executor() as old:
-            prior=old.claim_effect(lease_seconds=3)
+            prior=old.claim_effect()
             frozen=old.prepare_effect_dispatch(intent_id=intent,fence=prior['fence'],provider_profile_digest=transport.profile_digest)
             accepted_receipt=transport.dispatch(intent_id=intent,payload_digest=frozen['provider_payload_digest'],parameters=frozen['parameters'])
             assert accepted_receipt.state=='accepted'
             # Independent old Worker lost its lease after the actual provider
             # effect but before record. A new authenticated executor must query.
-            time.sleep(3.1)
+            expire_effect_leases(admin, intent)
             with fixture.current_executor() as current:
-                recovered=current.claim_effect(lease_seconds=3)
+                recovered=current.claim_effect()
                 assert recovered['stage']=='reconcile' and recovered['fence']>prior['fence']
                 authorized=current.authorize_effect_query(intent_id=intent,fence=recovered['fence'],provider_profile_digest=transport.profile_digest)
                 queried=transport.query(intent_id=intent,payload_digest=authorized['provider_payload_digest'])
@@ -297,7 +298,8 @@ def complete_then_lose_ack(fixture,admin,provider):
     with independent_worker(fixture,provider.origin) as (old,pipe):
         assert provider.wait('accepted_committed')['intent_id']==intent
         old.kill();old.join(10);assert old.exitcode==-signal.SIGKILL
-    provider.control('release');provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+    provider.control('release');provider.control('fulfill',intent_id=intent)
+    expire_effect_leases(admin, intent)
     with independent_worker(fixture,provider.origin,hold_terminal_ack=True) as (worker,pipe):
         assert pipe.poll(15) and pipe.recv()=={'event':'terminal_committed'}
         assert admin.execute('select state,governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==('fulfilled',True)

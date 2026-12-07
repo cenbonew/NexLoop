@@ -6,12 +6,12 @@ A plan fixture binds one effect Action, so the reply and the enterprise intent l
 holds the same two routes, so the provider that must stay silent is always reachable."""
 import multiprocessing
 import signal
-import time
 from contextlib import contextmanager
 
 import pytest
 
 from effect_execution_fixture import execution_plan, governed_effect_executor  # noqa: F401
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 from support.tenants import TENANT_A
 from test_real_dispatch_switch_pg import refusals, set_switch
@@ -30,10 +30,10 @@ def _routed_worker(configuration, origins, pipe):
     token, world = private.pop('service_token'), private.pop('world')
     with open_backend(**private) as backend:
         executor = backend.authenticate(token, world=world)
-        routes = ProviderRoutes({action: HttpEffectProvider(EffectProviderConfiguration(origin, test_loopback_http=True, timeout=1))
+        routes = ProviderRoutes({action: HttpEffectProvider(EffectProviderConfiguration(origin, test_loopback_http=True, timeout=10))
                                  for action, origin in origins.items()})
         pipe.send({'event': 'worker_ready'})
-        result = EffectDispatcher(executor, routes, lease_seconds=3).run_once()
+        result = EffectDispatcher(executor, routes).run_once()
         pipe.send({'event': 'settled', **{k: result.get(k) for k in ('claimed', 'status', 'provider_state', 'business_action_success')}})
     pipe.close()
 
@@ -90,9 +90,9 @@ def test_each_intent_reaches_only_its_own_provider_and_the_claim_names_its_actio
     assert admin.execute('select action_name from runtime.nexloop_effect_intents where intent_id=%s', (intent,)).fetchone() == (action,)
     # 4. The claim's Action is the intent's Action, taken from action_claim.key.action_stable_name of the PG claim.
     with fixture.current_executor() as executor:
-        job = executor.claim_effect(lease_seconds=3)
+        job = executor.claim_effect()
     assert job['intent_id'] == intent and job['stage'] == 'fresh' and job['action'] == action
-    time.sleep(3.1)  # that claim's lease lapses; the routed worker claims again
+    expire_effect_leases(admin, intent)
     with effect_provider(tmp_path / 'webchat.sqlite') as webchat, effect_provider(tmp_path / 'enterprise.sqlite') as enterprise:
         result = tick(fixture, webchat, enterprise)
         assert result['claimed'] is True and result['status'] == 'dispatching' and result['provider_state'] == 'accepted', result
@@ -117,7 +117,7 @@ def test_after_a_kill_the_new_worker_only_queries_the_enterprise_provider(govern
             assert old.exitcode == -signal.SIGKILL
         assert requests(enterprise) == [('POST', intent, 202)]
         enterprise.control('release')
-        time.sleep(3.1)  # the killed worker's lease lapses
+        expire_effect_leases(admin, intent)
         result = tick(fixture, webchat, enterprise)
         assert result['claimed'] is True and result['status'] == 'dispatching' and result['provider_state'] == 'accepted', result
         assert requests(enterprise) == [('POST', intent, 202), ('GET', intent, 200)]

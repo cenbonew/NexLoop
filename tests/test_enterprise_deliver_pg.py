@@ -8,7 +8,6 @@ Action allow-list cannot be written by any runtime role. Synthetic data; loopbac
 """
 import json
 import signal
-import time
 from pathlib import Path
 
 import psycopg
@@ -16,6 +15,7 @@ import pytest
 
 from nexloop_eios import effect_intents
 from nexloop_eios.effect_intents import EffectIntentUnavailable
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 from effect_execution_fixture import governed_effect_executor, execution_plan  # noqa: F401
 from support.tenants import TENANT_A
@@ -111,7 +111,7 @@ def test_all_three_switches_gate_the_enterprise_delivery_independently_of_the_re
         assert refusals(admin, 'NXC07', intent) >= 1 and provider.control('snapshot')['requests'] == []
         # All three open: delivered exactly once through the independent Worker.
         monkeypatch.setenv('REAL_DISPATCH_ENABLED', 'true')
-        time.sleep(3.1)  # the refused attempt's Action lease expires
+        expire_effect_leases(admin, intent)
         first = run_worker(fixture, provider)
         assert first['claimed'] is True and first['status'] != 'admission_unavailable', first
         snapshot = provider.control('snapshot')
@@ -179,7 +179,7 @@ def test_an_unknown_enterprise_outcome_is_queried_before_anything_is_sent_again(
         before = provider.control('snapshot')
         assert before['effects'] == 1 and before['requests'] == [('POST', intent, 202)]
         provider.control('release')
-        time.sleep(3.1)
+        expire_effect_leases(admin, intent)
         settled = run_worker(fixture, provider)
         assert settled['claimed'] is True and settled['business_action_success'] is False
         after = provider.control('snapshot')

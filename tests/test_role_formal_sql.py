@@ -1,4 +1,5 @@
 """Cached genuine READ signatures cannot outlive current grants."""
+from support.effect_lease import expire_effect_leases
 import pytest,psycopg
 from test_role_formal_current import formal_plan,revoke,KINDS
 from role_run_fixture import role_runtime_plan
@@ -32,7 +33,6 @@ def test_cached_genuine_source_read_denied_in_sql(formal_plan,admin,monkeypatch,
     assert admin.execute('select count(*) from runtime.nexloop_effect_intents where tenant_id=%s',(plan['tenant'],)).fetchone()==(0,)
 
 def test_role_end_and_source_formal_revoke_preserve_independent_query(formal_plan,admin,tmp_path):
-    import time
     from nexloop_eios.backend import open_backend
     from nexloop_eios.effect_dispatch import EffectDispatcher
     from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
@@ -43,15 +43,16 @@ def test_role_end_and_source_formal_revoke_preserve_independent_query(formal_pla
     intent=receipt['receipt']['intent_id']
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'worker',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         with effect_provider(tmp_path/'provider.sqlite') as provider:
-            config=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1))
-            dispatcher=EffectDispatcher(backend.authenticate(plan['executor_token'],world='real'),config,lease_seconds=3)
+            config=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))
+            dispatcher=EffectDispatcher(backend.authenticate(plan['executor_token'],world='real'),config)
             assert dispatcher.run_once()['provider_state']=='accepted'
             plan['end_role'](plan['runs'][0].run_id);revoke(plan,admin,'Consumer')
-            provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             # Authority fact metadata updates invalidate existing session's
             # directory hash. Genuine same worker freshly authenticates QUERY.
             executor=backend.authenticate(plan['executor_token'],world='real');executor_principal=executor._session.authentication.subject_principal_id
-            dispatcher=EffectDispatcher(executor,config,lease_seconds=3)
+            dispatcher=EffectDispatcher(executor,config)
             assert dispatcher.run_once()['business_action_success'] is True
             assert provider.control('snapshot')['requests']==[('POST',intent,202),('GET',intent,200)]
     assert admin.execute('select state,governed_claim_finalized from runtime.nexloop_effect_intents where intent_id=%s',(intent,)).fetchone()==('fulfilled',True)
