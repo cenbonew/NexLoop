@@ -8,13 +8,21 @@ Source reads the enrolled catalog objects through authz.nexloop_read_object (019
   object's derivation, and an offering outside every enrollment is refused.
 Equivalence with the previous body over the wider corpus is checked by support/read_object_compare.py. Synthetic data.
 """
+import json
 from datetime import UTC, datetime
 
 import pytest
 from psycopg.types.json import Jsonb
 
+from eios.authz.errors import AuthorizationUnavailable
+from eios.authz.facts import AuthorizationFactDenied
+from eios.authz.operations import Operation
+from eios.authz.resources import ResourceType, resource_id
+from nexloop_eios.object_reads import AuthorizedObjectReader, projection_counts
+from nexloop_eios.postgres_action_claims import ActionAuthorizationDenied
+from runtime_effect_fixture import seed_multi_uuid
 from nexloop_eios.property_access import PropertyGroupRestriction
-from nexloop_eios.service_offerings import OFFERING_FIELDS, json_export_example
+from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS, json_export_example
 from test_enterprise_slot_relay_pg import slots  # noqa: F401
 from test_relay_multi_consumer_pg import multi  # noqa: F401
 from message_runtime_fixture import message_plan  # noqa: F401
@@ -137,3 +145,66 @@ def test_an_allowed_object_does_not_allow_another_object(source):
     with pytest.raises(Exception):
         s['source']().read_object(type_name='ServiceOffering', object_id=stray, fields=OFFERING_FIELDS)
     assert s['source']().read_object(type_name='ServiceOffering', object_id=reply, fields=OFFERING_FIELDS)['object_id'] == reply
+
+
+@pytest.mark.parametrize('type_name,slot_index,fields', [
+    ('ServiceOffering', 0, OFFERING_FIELDS),
+    ('ConsumerServiceOffering', 1, BINDING_FIELDS),
+])
+@pytest.mark.parametrize('authority', ['configured', 'relay', 'denied'])
+def test_catalog_get_projection_parity(source, monkeypatch, type_name, slot_index, fields, authority):
+    api = source['api']
+    object_id = source['d']['offerings']['reply'][slot_index]
+    ref = f'{type_name}/{object_id}'
+    targets = [(ResourceType.OBJECT, ref)] + [(ResourceType.PROPERTY, f'{ref}/{f}') for f in sorted(fields)]
+    if authority == 'configured':
+        token = seed_multi_uuid(source['admin'], source['tenant'],
+                                [(resource_id(kind, name), kind, Operation.READ) for kind, name in targets],
+                                suffix='-projection-reader')
+    elif authority == 'relay':
+        token = source['slot_source_token']
+    else:
+        token = source['keeper_token']
+    session = api.authenticate(token, world='real')._session
+    reader = AuthorizedObjectReader(api._pool, session, api._signer)
+    envelopes = []
+    read_signed = reader.read_signed
+
+    def record_verified(text, signature):
+        result = read_signed(text, signature)
+        envelopes.append(json.loads(text))
+        return result
+
+    def old_projection(name, oid, requested):
+        assert (name, oid, requested) == (type_name, object_id, tuple(sorted(fields)))
+        return reader.authorities(targets)
+
+    monkeypatch.setattr(reader, 'read_signed', record_verified)
+    before = projection_counts['fallback_targets']
+    if authority == 'denied':
+        denials = (ActionAuthorizationDenied, AuthorizationFactDenied, AuthorizationUnavailable)
+        with pytest.raises(denials) as current:
+            reader.get(type_name, object_id, fields=fields)
+        assert projection_counts['fallback_targets'] - before == 1
+        monkeypatch.setattr(reader, 'projection_authorities', old_projection)
+        with pytest.raises(denials) as original:
+            reader.get(type_name, object_id, fields=fields)
+        assert type(current.value) is type(original.value)
+        return
+
+    current = reader.get(type_name, object_id, fields=fields)
+    assert projection_counts['fallback_targets'] == before
+    monkeypatch.setattr(reader, 'projection_authorities', old_projection)
+    assert reader.get(type_name, object_id, fields=fields) == current
+    assert current['object_id'] == object_id and set(current['properties']) == set(fields)
+    projected, original = envelopes
+    for envelope in (projected, original):
+        claims = [envelope, *envelope['property_authorities']]
+        assert [claim['target_resource'] for claim in claims] == [resource_id(*target) for target in targets]
+        for claim in claims:
+            assert claim.pop('expires_at')
+            if authority == 'relay':
+                assert claim['derivation'] == 'relay-source-v1'
+            else:
+                assert claim['facts'] and 'derivation' not in claim
+    assert projected == original

@@ -18,7 +18,7 @@ from eios.authz.service import AuthorizationDecisionService
 import nexloop_eios.authorization as A
 from nexloop_eios.authorization import authenticate_service,authority_request_scope,resolve_authorities,resolve_authority
 from nexloop_eios.object_actions import GovernedObjectCreator
-from nexloop_eios.object_reads import AuthorizedObjectReader
+from nexloop_eios.object_reads import AuthorizedObjectReader, projection_counts
 from authority_fixture import replace_fact
 from multi_authority_fixture import seed_multi_authority
 from test_action_definitions import published_action  # noqa: F401
@@ -252,7 +252,9 @@ def test_catalog_projection_connections_and_per_target_retry(recording_catalog, 
     monkeypatch.setattr(property_access, 'property_access_basis_on_connection', basis)
     for name, fields in [('ConsumerServiceOffering', BINDING_FIELDS), ('ServiceOffering', OFFERING_FIELDS)]:
         ref = name + '/' + '0'*64
+        before = projection_counts['fallback_targets']
         claims = reader.projection_authorities(name, '0'*64, fields)
+        assert projection_counts['fallback_targets'] - before == int(retry and name == 'ConsumerServiceOffering')
         targets = ['eios:object:' + ref] + ['eios:property:' + ref + '/' + field for field in fields]
         assert [c['target_resource'] for c in claims] == targets
         assert all(c['derivation'] == 'relay-source-v1' for c in claims)

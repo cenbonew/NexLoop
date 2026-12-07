@@ -13,6 +13,9 @@ from nexloop_eios.assembly import verify_application_role
 from nexloop_eios.postgres_action_claims import ActionAuthorizationDenied
 from nexloop_eios.postgres_artifacts import canonical_payload
 
+projection_counts = {'fallback_targets': 0}
+
+
 class AuthorizedObjectReader:
     def __init__(self,pool,session,signer):self.pool,self.session,self.signer=pool,session,signer
 
@@ -129,8 +132,11 @@ class AuthorizedObjectReader:
         except Exception:
             claims = [None] * len(targets)
         # Release the projection connection before the independent single-target fallback.
-        return [claim if claim is not None else self._authority(kind, name)
-                for claim, (kind, name) in zip(claims, targets, strict=True)]
+        for index, (claim, (kind, name)) in enumerate(zip(claims, targets, strict=True)):
+            if claim is None:
+                projection_counts['fallback_targets'] += 1
+                claims[index] = self._authority(kind, name)
+        return claims
 
     def get(self,type_name,object_id,*,fields=()):
         if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',type_name) or not re.fullmatch(r'[a-f0-9]{64}',object_id)
