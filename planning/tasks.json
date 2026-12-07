@@ -3557,6 +3557,12 @@
         "ref": "463a92749e454eba131821ea51f15456426ee93b",
         "summary": "批 220 合入后的 main：ADR-048 §2.1 末句修订（负责人 2026-12-07：“ADR-048 按建议改文字，不补实现”）。run profile 的 queue 键保留，车道提示不是 synthetic 时沿用它；登记时 SQL 按车道核对，enforce 下不一致即拒绝。只改 ADR 文字，行为不变；L6 判定通过，CI check 763 通过（10086 项）。",
         "recorded_at": "2026-12-07T08:16:24+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "sha256:528dd10a278961c4e1056b76ed1d57ee3cd7c66b74230283cfe87528f237599e",
+        "summary": "02151276（迁移 0456–0459）已在 stage 部署并在役；合成车道模式 2026-12-07T02:41Z 由 check 切到 enforce（T0+24h 读回与抓包报告经 L6 判过；仅重建合成车道的 runtime worker）。enforce 下样本：合成顾客一条消息登记为 lane synthetic / queue synthetic / profile deterministic-test，Run 文件落在合成 Host 的目录，模型费用 0；1 小时读回通过。HostPurger 端到端：撤销该合成顾客的 WebChat 授权后擦除（05:44Z，负责人“按 A 做”，由调度以 stage 测试 owner 身份执行 erase_synthetic_consumer.py），Run 清除项 purged，合成目录文件已清，在役运行目录未动，无 run_purge_lane_missing；“清除出自合成 Host”由目录归属与时间推断，无日志直接证据。未验证：enforce 下 operations 车道尚无真实流量样本。执行：调度；判定：L6。证据为擦除读回文件（私有附录，ref 为其 sha256）。",
+        "recorded_at": "2026-12-07T14:23:01+08:00"
       }
     ]
   },
@@ -5494,6 +5500,12 @@
         "ref": "c40bbc0d1e5a7da9ce6580d1151dbcfcc5dd12e0",
         "summary": "origin/main after batch 218 (local CI check seq 757 passed 10085/0, merge seq 758): machine_access.denied_24h per tenant (migration 0464, PR 24); deployment-wide unknown-prefix refusal count and alert rules v42 (migration 0466); login rate limit by account name + source address with a looser name-only ceiling, cleared on success (migration 0465, PR 25). Not yet deployed to stage.",
         "recorded_at": "2026-12-06T11:40:06Z"
+      },
+      {
+        "type": "commit",
+        "ref": "36cb634ffa6376404ee383fc8e4e1a1ac49f84da",
+        "summary": "批 222 合入后的 main（本地 CI check 770 通过 10097/0，首次 check 769 因已知偶发的 test_receipt_tail[query_rollover] 失败 1 项后重跑；merge 772）。PR 26：严格静态检查文件清单由 5 个扩到 22 个（scripts/ci/python-strict-files.txt），相应的注解、局部导入与 log_message 签名调整，不改行为，无迁移。PR 27：迁移 0467 新增 authz.nexloop_hmac_hex_equal(text,text)（owner 持有，撤销 public），加 tests/test_hmac_compare_guard.py；0467 尚未部署到 stage。编写：PR 作者会话；合并与本机复跑：调度；判定：L6 条件 PASS（条件已落实）。",
+        "recorded_at": "2026-12-07T14:23:01+08:00"
       }
     ]
   },
