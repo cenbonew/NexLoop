@@ -1,5 +1,5 @@
 """NX-032 slice 0: the whitelist renderer and the stage templates (Compose for DATA_HOST and APP_HOST, pg_hba, PostgreSQL, Valkey,
-firewall). Synthetic documentation-range values only; nothing connects anywhere."""
+firewall). Synthetic test values only; nothing connects anywhere."""
 import json
 import ipaddress
 import re
@@ -141,6 +141,14 @@ def test_compose_examples_render_with_their_env_files_and_docker_compose_config(
                                  cwd=STAGE, capture_output=True, text=True, timeout=60)
             assert run.returncode == 0, run.stderr[-2000:]
             assert {k: v['image'] for k, v in json.loads(run.stdout)['services'].items()} == {k: v['image'] for k, v in rendered['services'].items() if not v.get('profiles')}  # profile services: only with --profile
+            if name == 'app':
+                services = json.loads(run.stdout)['services']
+                for replica in ('api-1', 'api-2'):
+                    mounts = [v for v in services[replica]['volumes'] if v['target'] == '/run/api-oidc']
+                    assert len(mounts) == 1
+                    mount = mounts[0]
+                    assert mount['type'] == 'bind' and mount['source'] == '/srv/nexloop/secrets/api-oidc' and mount['read_only'] is True
+                    assert mount.get('bind', {}).get('create_host_path', False) is False
     # A missing required variable is refused by the same rule docker applies.
     def without(key):
         lines = [l for l in (STAGE / 'compose.data.env.example').read_text().splitlines() if not l.startswith(key + '=')]
@@ -535,3 +543,92 @@ def test_the_ci_account_and_its_subordinate_uids_reach_no_internal_network(env, 
         with pytest.raises(render.Refused, match='CI_SUBUID_RANGE'):
             render.load_env(env)
     env.write_text(good)
+
+
+def test_oidc_rule_is_the_only_change_to_baseline(env):
+    import hashlib
+
+    values = render.load_env(env)
+    assert values.pop('OIDC_PROVIDER_ALLOWLIST') == ''
+    template = (STAGE / 'firewall/app-host.nft.template').read_text()
+    baseline, _ = render.render(template, values)
+    # SHA-256 of the example render at 45bcadd3, including comments and final newline.
+    assert hashlib.sha256(baseline.encode()).hexdigest() == '8b57fe11a67e7199a94ae6f8c90991599dded7526d1420cad580779da87b9e0d'
+    assert render.render(template, {**values, 'OIDC_PROVIDER_ALLOWLIST': ''})[0] == baseline
+    addresses = ','.join(str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
+    env.write_text(env.read_text().replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={addresses}\n'))
+    values = render.load_env(env)
+    assert values['OIDC_PROVIDER_ALLOWLIST'] == addresses
+    prefix = f"    ip saddr {values['APP_CONTAINER_CIDR']} "
+    deny = prefix + 'ct state new drop'
+    rule = prefix + f'ip daddr {{ {addresses} }} tcp dport 443 counter accept'
+    assert render.render(template, {**values, 'OIDC_PROVIDER_ALLOWLIST': addresses})[0] == baseline.replace(deny, rule + '\n' + deny)
+
+
+def test_oidc_refuses_malformed_or_reserved_addresses(env):
+    original = env.read_text()
+    values = render.load_env(env)
+    reserved = [values['APP_HOST_ADDR'], values['DATA_HOST_ADDR'], *values['CLAIM_MODEL_PROVIDER_ALLOWLIST'].split(',')]
+    for address in ['::1', 'provider.invalid', '192.0.2.1/32', '192.0.2.110,', *reserved]:
+        env.write_text(original.replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={address}\n'))
+        with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+            render.render((STAGE / 'firewall/app-host.nft.template').read_text(), render.load_env(env))
+
+
+@pytest.mark.parametrize('octets', [
+    pytest.param((10, 0, 0, 1), id='private'),
+    pytest.param((127, 0, 0, 1), id='loopback'),
+    pytest.param((169, 254, 1, 1), id='link-local'),
+    pytest.param((224, 0, 0, 1), id='multicast'),
+    pytest.param((0, 0, 0, 0), id='unspecified'),
+    pytest.param((240, 0, 0, 1), id='reserved'),
+    pytest.param((100, 64, 0, 1), id='shared'),
+    pytest.param((192, 0, 2, 1), id='test-net-1'),
+    pytest.param((198, 51, 100, 1), id='test-net-2'),
+    pytest.param((203, 0, 113, 1), id='test-net-3'),
+])
+def test_oidc_refuses_non_global_destinations(env, octets):
+    valid = str(ipaddress.IPv4Address(bytes((192, 0, 3, 110))))
+    addresses = f'{valid},{ipaddress.IPv4Address(bytes(octets))}'
+    values = render.load_env(env)
+    env.write_text(env.read_text().replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={addresses}\n'))
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+        render.load_env(env)
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+        render.render('__OIDC_PROVIDER_ALLOWLIST__', {**values, 'OIDC_PROVIDER_ALLOWLIST': addresses})
+
+
+@pytest.mark.parametrize('key', ['APP_HOST_ADDR', 'DATA_HOST_ADDR', 'MODEL_PROVIDER_ALLOWLIST', 'CLAIM_MODEL_PROVIDER_ALLOWLIST'])
+def test_oidc_refuses_overlapping_global_address(env, key):
+    address = str(ipaddress.IPv4Address(bytes((192, 0, 3, 110))))
+    values = {**render.load_env(env), key: address, 'OIDC_PROVIDER_ALLOWLIST': address}
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST overlaps'):
+        render.render('__OIDC_PROVIDER_ALLOWLIST__', values)
+
+
+@pytest.mark.parametrize('setting', [None, '', '/run/api-oidc/oidc-providers.json'])
+def test_workbench_oidc_switch_on_both_replicas(setting, tmp_path):
+    from nexloop_eios import http_api
+
+    template = (STAGE / 'compose.app.example.yaml').read_text()
+    env = tmp_path / 'compose.app.env'
+    key = 'WORKBENCH_OIDC_PROVIDERS_FILE'
+    example = (STAGE / 'compose.app.env.example').read_text()
+    assert f'{key}=\n' in example
+    env.write_text(example.replace(f'{key}=\n', '' if setting is None else f'{key}={setting}\n'))
+    compose = yaml.safe_load(interpolate(template, env))
+    mount = {'type': 'bind', 'source': '/srv/nexloop/secrets/api-oidc', 'target': '/run/api-oidc', 'read_only': True, 'bind': {'create_host_path': False}}
+    assert {name for name, service in compose['services'].items() if mount in service.get('volumes', [])} == {'api-1', 'api-2'}
+    assert all('/secrets/api-oidc/' not in secret['file'] for secret in compose['secrets'].values())
+    # Stand in for Compose's existing file secrets. Leave the optional OIDC files absent.
+    for secret in compose['services']['api-1']['secrets']:
+        path = tmp_path / secret
+        path.write_bytes(b'x' * 32)
+        path.chmod(0o600)
+    for name in ('api-1', 'api-2'):
+        command = compose['services'][name]['command']
+        flags = [arg for arg in command if arg.startswith('--workbench-oidc-providers-file')]
+        assert flags == ['--workbench-oidc-providers-file=' + (setting or '')]
+        argv = [arg.replace('/run/secrets/', str(tmp_path) + '/') for arg in command]
+        config, _, _ = http_api.parse(argv, environ={})
+        assert config.workbench.oidc_providers_file == (Path(setting) if setting else None)

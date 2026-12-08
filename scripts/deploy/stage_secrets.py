@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import string
 import sys
 import tempfile
@@ -249,6 +250,7 @@ def generate(out, ca_dir, params_file, *, compose_app=COMPOSE_APP, compose_data=
     signing = ''.join(secrets.choice(string.ascii_letters + string.digits + '-_') for _ in range(32)).encode()
     bundle = (ca_dir / 'bundle.crt').read_bytes()
     tokens = _generate_entries(out, ca_dir, work, p, entries, bundle, shared, passwords, signing, {})
+    add_api_oidc_dir(out)
     management = out / 'management'
     _metrics_client(management / 'metrics', ca_dir, work, bundle, p)
     shutil.rmtree(work, ignore_errors=True)
@@ -365,6 +367,26 @@ def _metrics_client(target, ca_dir, work, bundle, p):
     _write(target / 'metrics.dsn', f"host={p['data_host_name']} hostaddr={p['data_host_addr']} port={p['pg_port']} dbname={p['db_name']} "
            f"user={METRICS_ROLE} sslmode=verify-full sslrootcert={installed}/pg-ca.crt sslcert={installed}/metrics-pg-client.crt "
            f"sslkey={installed}/metrics-pg-client.key\n")
+
+
+def add_api_oidc_dir(out):
+    """Prepare the optional private files' directory in a fresh or previously generated APP tree."""
+    root = Path(out) / 'app' / 'secrets'
+    api = (root / 'api').lstat()
+    if not stat.S_ISDIR(api.st_mode):
+        raise Refused('expected an api service directory')
+    directory = root / 'api-oidc'
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        if directory.stat().st_uid != api.st_uid:
+            os.chown(directory, api.st_uid, api.st_gid)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != api.st_uid:
+        raise Refused('api-oidc must be a 0700 directory owned by the api service')
+    return {'directory': 'app/secrets/api-oidc', 'owner': _owner('api')}
 
 
 def add_identity_token_key(out, *, rotate=False):
@@ -1306,6 +1328,8 @@ def check(out, *, uids=False, compose_app=COMPOSE_APP):
         owner_map = None
         if uids:
             owner_map = {f['service']: int(f['owner']) for f in manifest['files'] if f['host'] == host and f['owner'].isdigit()}
+            if host == 'app':
+                owner_map['api-oidc'] = owner_map['api']
         result = deploy_checks.secret_distribution(root, compose=compose if host == 'app' else None, uids=owner_map)
         problems += [f'{host}:{p}' for p in result['details']['secrets']['problems']]
     for f in manifest['files']:
@@ -1315,6 +1339,8 @@ def check(out, *, uids=False, compose_app=COMPOSE_APP):
                 problems.append(f"changed_or_missing:{f['host']}:{f['path']}")
     for host in ('app', 'data'):
         listed = {f['path'] for f in manifest['files'] if f['host'] == host and f.get('generated')}
+        if host == 'app':
+            listed.update({'api-oidc/oidc-providers.json', 'api-oidc/oidc-client-secret'})
         present = {str(p.relative_to(out / host / 'secrets')) for p in (out / host / 'secrets').rglob('*') if p.is_file()}
         problems += [f'unlisted:{host}:{p}' for p in sorted(present - listed)]
     problems += metrics_problems(out / 'management' / 'metrics')
@@ -1662,6 +1688,8 @@ def main(argv=None):
     etk = sub.add_parser('entry-ticket-key', help='S81: the entry ticket key shared by the api and the reference endpoint (ADR-043)')
     etk.add_argument('--out', type=Path, required=True)
     etk.add_argument('--rotate', action='store_true', help='replace the key: every unused staff ticket stops working; restart api and endpoint')
+    oidc = sub.add_parser('add-api-oidc-dir', help='prepare the private OIDC directory in an existing APP secret tree')
+    oidc.add_argument('--out', type=Path, required=True)
     itk = sub.add_parser('identity-token-key', help='NX-058: add the workbench one-time secret key to a tree generated before it existed')
     itk.add_argument('--out', type=Path, required=True)
     itk.add_argument('--rotate', action='store_true', help='replace the key: every unused code and invitation stops working; restart api and api-2 together')
@@ -1738,6 +1766,8 @@ def main(argv=None):
             out, code = add_machine_key_peppers(args.out, rotate=args.rotate), 0
         elif args.command == 'entry-ticket-key':
             out, code = add_entry_ticket_key(args.out, rotate=args.rotate), 0
+        elif args.command == 'add-api-oidc-dir':
+            out, code = add_api_oidc_dir(args.out), 0
         elif args.command == 'identity-token-key':
             out, code = add_identity_token_key(args.out, rotate=args.rotate), 0
         elif args.command == 'metrics':

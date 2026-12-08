@@ -25,7 +25,13 @@
   - `retries`：每次被重试的运行一条 `{exit, class}`；
   - `failure_class`：最终失败的类别，通过时为 `null`。
 - **状态语义（L6 I1）**：失败的依赖阶段只在 `failure_class` 为 `unavailable` 或 `timeout` 时记 `dependency_unavailable`（可能是偶发，可以重排）；`integrity`、`lock`、`resolution`、`parse` 和认不出的 `unknown` 一律记 **`dependency_failed`**，表示真实的依赖问题，重排不会好，要先修。以前所有依赖失败都叫 `dependency_unavailable`，第 49 批就是凭这个名字判成偶发的。`unknown` 也归为真实失败：没有证据表明是网络问题时，不给出“可能偶发”的暗示；如果日后发现某种网络错误被认成 `unknown`，就把它加进可重试的模式。
-- `judge` 只看阶段是否 `passed`，所以 `dependency_failed` 同样让结果失败，release 和合并门不受影响。结果里只有类别代码，不保存输出，也不保存其中的地址。
+- `judge` 只看阶段是否 `passed`，所以 `dependency_failed` 同样让结果失败，release 和合并门不受影响。
+- 每个阶段每次失败（含超时）在本轮 `result.json` 旁留下 `<stage>-attempt-<try>.tail`，序号从 1 起。成功的那次不写。阶段条目 `failure_tails` 只列实际写成的文件名。
+- 按 stdout、stderr 的顺序取最后 40 行有效 UTF-8 文本。逐行脱敏后截到 400 字符，含换行最多 8 KiB，超限从最旧整行起丢弃。无法解码或含控制字符（制表符除外）的行丢弃。
+- 固定标记 `[REDACTED]` 遮盖 URL 用户信息、Authorization 头、Cookie 和 Set-Cookie 的整个值（含 curl 引号头和 JSON 字段）、Bearer/token/password/secret/api-key 值、32 字符起的 Base64 或十六进制串、私钥整块和邮箱。
+- 对以 `?` 或 `&` 引出的参数，保留参数名，遮盖 `sig`、`signature`、`sign`、`x-amz-signature`、`x-amz-credential`、`x-amz-security-token`、`x-goog-signature`、`access_token`、`id_token`、`refresh_token`、`code`、`state`、`key`、`auth`、`session`、`jwt` 的值。同一查询串含 `sig` 时也遮盖 `se`、`sp`、`sv`、`sr` 的值。参数名匹配忽略大小写。
+- 遮盖 IPv4、IPv6 字面地址。URL 主机和紧跟 `host`、`hostname`（可带冒号）、`connect to`、`resolve`（两者可接 host 或 hostname）的主机只保留三个确切域名：`uv.lock` 中的 `pypi.org`、`files.pythonhosted.org` 和 `.npmrc` 中的 `registry.npmmirror.com`。替换主机时保留协议、端口和路径。
+- 控制器在结果目录独占新建尾部文件，权限上限 0640，拒绝符号链接。尾部写入失败只报诊断提示，分类、重试和退出码照常。
 - **重试前清理（L6 S1）**：每次重试之前，先删掉本阶段上一次运行留下的半截输出，避免在不完整的目录上重跑：`dependency-python` 删检出里的 `.venv`，`dependency-node` 删每个 `node_modules`（不包括其他 `node_modules` 里面的）。只在检出目录里找，不进 `.git`；符号链接只删链接本身，从不跟随；不碰其他阶段的输出（重跑 `dependency-node` 时不删 `.venv`，`static` 阶段已经用过它）。
 - 重试在同一个检出目录里重跑同一个阶段脚本（先按上一条清理）；预热用的临时目录每次重新 `mktemp`。
 

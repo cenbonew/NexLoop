@@ -13,6 +13,7 @@
   "agent-host-model": 10020,
   "alert-evaluator": 10001,
   "api": 10001,
+  "api-oidc": 10001,
   "claim-extraction-scheduler": 10001,
   "claim-extraction-worker": 10001,
   "claim-matcher": 10001,

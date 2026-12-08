@@ -31,6 +31,23 @@ unit 文件里不写任何秘密：私有值都是 `EnvironmentFile=` 中的路�
 
 防火墙：`deploy/stage/firewall/app-host.nft.template` 的 input 链只接受来自 DATA_HOST、目标为 `__PGBACKREST_TLS_PORT__` 的连接，其他来源访问这个端口一律丢弃。新参数 `PGBACKREST_TLS_PORT` 已加入 `stage.env.example` 和渲染白名单。
 
+### APP_HOST 预留 TLS 端口
+
+默认端口 58432 位于 Linux 常见的临时端口范围 32768–60999。服务重启期间，同一地址的出站连接可能自动取得这个端口，使 pgBackRest 无法重新监听，中断 DATA_HOST 的备份推送和 WAL 归档。预留只限制内核自动选端口，应用仍可显式绑定。
+
+1. 在 APP_HOST 记录 `cat /proc/sys/net/ipv4/ip_local_reserved_ports` 的原值（包括空列表），并备份已有的同名配置文件。查看其他 sysctl 配置中对该键的赋值，确保开机时最终生效的是合并后的列表。
+2. 在仓库根目录用私有 stage env 渲染到新文件。下例的 `STAGE_ENV` 指向该 env 文件。该键每次写入都替换整份列表。安装前编辑渲染结果，将已有保留项（包括范围）与仓库端口合并为逗号分隔的列表；若已有范围覆盖端口，保留该范围即可。
+
+   ```sh
+   python3 scripts/deploy/render.py --env "$STAGE_ENV" --template deploy/stage/sysctl/90-nexloop-reserved-ports.conf.template --out 90-nexloop-reserved-ports.conf
+   # 核对并合并列表后，在 APP_HOST 安装
+   sudo install -m 0644 90-nexloop-reserved-ports.conf /etc/sysctl.d/90-nexloop-reserved-ports.conf
+   sudo sysctl -p /etc/sysctl.d/90-nexloop-reserved-ports.conf
+   ```
+
+3. 将私有 stage env 中实际的 `PGBACKREST_TLS_PORT` 导出到环境。用 `cat /proc/sys/net/ipv4/ip_local_reserved_ports` 核对原保留项和 TLS 端口均已覆盖，再用 `sudo ss -ltnp "sport = :${PGBACKREST_TLS_PORT}"` 确认 pgBackRest 正在 APP_HOST 的预期地址监听。从仓库根目录运行独立只读检查 `python3 -m pytest -q tests/host_checks/backup_port_check.py`。它读取当前内核范围和保留列表，读失败会报错。
+4. 回滚时恢复原配置文件（本次新增则删除），用 `sudo sysctl -w "net.ipv4.ip_local_reserved_ports=$previous"` 恢复运行值，其中 `previous` 为第一步记录的列表。若其间另有端口变更，先将这些变更合并到回滚值和持久配置中。再次回读并确认服务监听。
+
 DATA_HOST 容器内的 `pgbackrest.conf` 相应写：
 
 - `repo1-host-type=tls`、`repo1-host`、`repo1-host-port`；

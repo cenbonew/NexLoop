@@ -23,6 +23,7 @@ import argparse
 import fcntl
 import glob
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -34,6 +35,8 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -51,7 +54,8 @@ CONTROLLER_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 # briefly unreachable is run again, at most DEPENDENCY_ATTEMPTS times in all, after the pauses below. Only a failure whose
 # output names such an error, and nothing that a retry cannot fix, is retried: a lock that does not match, a hash or integrity
 # mismatch, a resolution or parse error, a timeout or any unrecognised failure ends the stage at once. The output is read in
-# memory for this only; the result keeps the class codes and the number of attempts, never the output.
+# memory for classification. Each failed try keeps a scrubbed tail beside the result (40 lines, 400 characters each, 8 KiB);
+# the stage entry lists only filenames. See the scrub patterns below.
 DEPENDENCY_ATTEMPTS = 3
 DEPENDENCY_BACKOFF_SECONDS = (30, 90)
 DEPENDENCY_UNAVAILABLE = re.compile(
@@ -105,22 +109,170 @@ def dependency_failure_class(rc, output):
     return 'unavailable' if DEPENDENCY_UNAVAILABLE.search(output) else 'unknown'
 
 
-def run_stage(stage, argv, work):
-    """(exit, retried, failure_class) of one stage: the last exit code or 'timeout'; one {exit, class} per run that was retried;
+# Scrub full lines before truncating. PEM boundaries are tracked even on discarded lines.
+_REDACTED = '[REDACTED]'
+_KEY_BOUNDARY = re.compile(r'-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----')  # PEM headers, bodies and footers
+# Exact dependency authorities: uv.lock (index and wheel storage) and .npmrc (pnpm registry).
+_INDEX_HOSTS = frozenset({'pypi.org', 'files.pythonhosted.org', 'registry.npmmirror.com'})
+_AUTHORITY = re.compile(
+    r"""(?ix)(?P<prefix>://|(?<![\w/.:])//|
+        (?<![\w/.-])(?:connect\s+to(?:\s+host(?:name)?)?|resolve(?:\s+host(?:name)?)?|host(?:name)?)
+        \b(?:\s*:\s*|\s+)["']?)
+        (?![\w+.-]+://)(?:(?P<userinfo>[^\s/?\#@]+)@)?
+        (?P<host>\[[^\]\s]+\]|[\da-f]{0,4}:(?=[\da-f.]*:)[\da-f:.]+(?:%[\w.-]+)?|[\w.%~-]+)"""
+)
+_COOKIE = re.compile(
+    r"""(?ix)(?P<json>["'](?:set-cookie|cookie)["']\s*:\s*)(?P<quote>["'])(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)
+        |(?P<shell>["'])(?P<header>(?:set-cookie|cookie)\s*:\s*)(?:\\.|(?!(?P=shell))[^\\])*(?P=shell)
+        |(?P<plain>\b(?:set-cookie|cookie)["']?\s*:\s*).*"""
+)
+_QUERY = re.compile(r"""[?&][^\s\#"'<>\x60]*""")
+_QUERY_NAMES = frozenset(
+    'sig signature sign x-amz-signature x-amz-credential x-amz-security-token x-goog-signature '
+    'access_token id_token refresh_token code state key auth session jwt'.split()
+)
+_SAS_NAMES = frozenset({'se', 'sp', 'sv', 'sr'})
+# Validate candidate literals without resolving them. Boundaries exclude versions embedded in dotted names.
+_IP_LITERAL = re.compile(r'(?i)(?<![\w.])(?:\d{1,3}(?:\.\d{1,3}){3}(?!\.\w)|[\da-f]{0,4}:[\da-f:.]+(?:%[\w.-]+)?)(?!\w)')
+_AUTHORIZATION = re.compile(r'(?i)authorization["\']?\s*[:=\s].*')
+# Match a scrubbed query token first so the generic token rule preserves its name and subsequent fields.
+_NAMED_CREDENTIAL = re.compile(r"""(?ix)(?P<scrubbed>[?&](?:access_token|id_token|refresh_token|x-amz-security-token)=\[REDACTED\])|(?:bearer|token|password|secret|api[_-]?key)["']?(?:\s*[:=]\s*|\s+)
+                   (?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s]+)""")
+_SENSITIVE = (
+    re.compile(r'(?i)(?<=://)[^\s/?#@]+@'),  # also scrub userinfo on an incomplete authority
+    re.compile(r"(?i)(?<![\w.!#$%&'*+=?^_`{|}~-])[\w.!#$%&'*+=?^_`{|}~-]+@[\w.-]+"),  # email mailbox and domain
+    re.compile(r'[A-Za-z0-9+/_-]{32,}={0,2}'),  # opaque base64 (including URL-safe) or hexadecimal material
+)
+
+
+def _scrub_authority(match):
+    host = match['host']
+    if host.lower().rstrip('.') not in _INDEX_HOSTS:
+        host = _REDACTED
+    return match['prefix'] + (_REDACTED if match['userinfo'] else '') + host
+
+
+def _scrub_cookie(match):
+    if match['json']:
+        return match['json'] + match['quote'] + _REDACTED + match['quote']
+    if match['shell']:
+        return match['shell'] + match['header'] + _REDACTED + match['shell']
+    return match['plain'] + _REDACTED
+
+
+def _scrub_query(match):
+    query = match[0]
+    params = [field.partition('=') for field in query[1:].split('&')]
+    names = _QUERY_NAMES
+    if any(name.lower() == 'sig' and equals for name, equals, _ in params):
+        names = names | _SAS_NAMES
+    return query[0] + '&'.join(name + equals + (_REDACTED if equals and name.lower() in names else value) for name, equals, value in params)
+
+
+def _scrub_ip(match):
+    literal = match[0].rstrip('.')
+    try:
+        ipaddress.ip_address(literal)
+    except ValueError:
+        return match[0]
+    return _REDACTED + match[0][len(literal) :]
+
+
+def failure_tail(stdout, stderr):
+    lines = deque(maxlen=40)
+    in_key = False
+    for stream in (stdout, stderr):
+        for raw in io.StringIO(stream, newline=None):
+            line = raw.removesuffix('\n')
+            boundaries = _KEY_BOUNDARY.findall(line)
+            hidden = in_key or bool(boundaries)
+            if boundaries:
+                in_key = boundaries[-1] == 'BEGIN'
+            if line and not line.replace('\t', ' ').isprintable():
+                continue  # binary/control characters, including surrogate-escaped undecodable bytes
+            lines.append(_REDACTED if hidden else line)
+
+    chunks = []
+    size = 0
+    for line in reversed(lines):
+        line = _AUTHORIZATION.sub(_REDACTED, line)
+        line = _COOKIE.sub(_scrub_cookie, line)
+        line = _AUTHORITY.sub(_scrub_authority, line)
+        line = _IP_LITERAL.sub(_scrub_ip, line)
+        line = _QUERY.sub(_scrub_query, line)
+        line = _NAMED_CREDENTIAL.sub(lambda match: match['scrubbed'] or _REDACTED, line)
+        for pattern in _SENSITIVE:
+            line = pattern.sub(_REDACTED, line)
+        chunk = (line[:400] + '\n').encode()
+        if size + len(chunk) > 8192:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b''.join(reversed(chunks))
+
+
+def write_failure_tail(attempt_dir, stage, attempt, stdout, stderr):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', stage):
+        return None
+    name = f'{stage}-attempt-{attempt}.tail'
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # The configured queue is trusted. Pin each component beneath it and exclusively create one basename.
+    try:
+        with ExitStack() as stack:
+            directory = os.open(attempt_dir.parents[2], directory_flags)
+            stack.callback(os.close, directory)
+            for part in attempt_dir.parts[-3:]:
+                try:
+                    os.mkdir(part, dir_fd=directory)
+                except FileExistsError:
+                    pass
+                directory = os.open(part, directory_flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+            data = failure_tail(stdout, stderr)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=directory)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(data)
+            except OSError:
+                os.unlink(name, dir_fd=directory)
+                raise
+    except OSError:
+        print('CI failure tail unavailable', file=sys.stderr)
+        return None
+    return name
+
+
+def run_stage(stage, argv, work, attempt_dir):
+    """(exit, retried, failure_class, tail filenames) of one stage: the last exit code or 'timeout'; one {exit, class} per run that was retried;
     the class of the final failure for a dependency stage (None when it passed or for any other stage)."""
     tries = DEPENDENCY_ATTEMPTS if stage.get('network') == 'dependency' else 1
-    retried = []
+    retried, tails = [], []
     for attempt in range(1, tries + 1):
         try:
-            run = subprocess.run(argv, cwd=work, env=_stage_env(stage), capture_output=True, text=True, timeout=stage.get('timeout_seconds', 7200))
-            rc, output = run.returncode, (run.stdout or '') + (run.stderr or '')
-        except subprocess.TimeoutExpired:
-            rc, output = 'timeout', ''
+            run = subprocess.run(
+                argv,
+                cwd=work,
+                env=_stage_env(stage),
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='surrogateescape',
+                timeout=stage.get('timeout_seconds', 7200),
+            )
+            rc, stdout, stderr = run.returncode, run.stdout, run.stderr
+        except subprocess.TimeoutExpired as exc:
+            rc = 'timeout'
+            stdout, stderr = ((part or b'').decode('utf-8', 'surrogateescape') for part in (exc.stdout, exc.stderr))
+        output = stdout + stderr
+        if rc != 0:
+            name = write_failure_tail(attempt_dir, stage['name'], attempt, stdout, stderr)
+            if name:
+                tails.append(name)
         if rc == 0 or attempt == tries:
-            return rc, retried, (None if rc == 0 or tries == 1 else dependency_failure_class(rc, output))
+            return rc, retried, (None if rc == 0 or tries == 1 else dependency_failure_class(rc, output)), tails
         failure = dependency_failure_class(rc, output)
         if failure != 'unavailable':
-            return rc, retried, failure
+            return rc, retried, failure, tails
         retried.append({'exit': rc, 'class': failure})
         clear_dependency_outputs(stage, work)
         _sleep(DEPENDENCY_BACKOFF_SECONDS[min(attempt, len(DEPENDENCY_BACKOFF_SECONDS)) - 1])
@@ -535,7 +687,7 @@ def run_check(repo, queue, request, policy, identities, *, runner=None, workroot
             argv = stage['argv']
             if runner is not None:
                 argv = podman_argv(runner, stage, work, argv)
-            rc, retried, failure = run_stage(stage, argv, work)
+            rc, retried, failure, tails = run_stage(stage, argv, work, attempt_dir)
             if rc == 0:
                 status = 'passed'
             elif stage.get('network') == 'dependency':
@@ -543,6 +695,8 @@ def run_check(repo, queue, request, policy, identities, *, runner=None, workroot
             else:
                 status = 'dependency_unavailable' if stage['name'].startswith('dependency') else 'failed'
             entry = {'name': stage['name'], 'status': status, 'exit': rc, 'seconds': round(time.monotonic() - s0, 3), 'junit': {}}
+            if tails:
+                entry['failure_tails'] = tails
             if stage.get('network') == 'dependency':
                 # Additive to nexloop-ci-result/1: how many times the stage ran, why each earlier run was retried, and the class
                 # of the final failure (None when it passed). Its status is dependency_unavailable only for 'unavailable' and

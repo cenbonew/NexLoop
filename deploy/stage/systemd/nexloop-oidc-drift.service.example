@@ -1,0 +1,8 @@
+[Unit]
+Description=Check stage OIDC provider DNS and loaded firewall rules
+After=docker.service nexloop-nft.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /srv/nexloop/release/scripts/deploy/oidc_drift_check.py --env /srv/nexloop/config/stage.env
+NoNewPrivileges=true

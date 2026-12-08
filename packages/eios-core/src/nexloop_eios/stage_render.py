@@ -94,6 +94,18 @@ def _addresses(v):
     return v
 
 
+def _oidc_addresses(value):
+    if value:
+        for entry in value.split(','):
+            try:
+                address = ipaddress.IPv4Address(entry)
+            except ValueError:
+                raise Refused('OIDC_PROVIDER_ALLOWLIST requires a globally routable IPv4 address') from None
+            if not address.is_global or address.is_multicast:
+                raise Refused('OIDC_PROVIDER_ALLOWLIST requires a globally routable IPv4 address')
+    return value
+
+
 def _cidrs_or_empty(v):
     """A comma-separated list of CIDRs, or empty (the optional rule is then left out)."""
     if v == '':
@@ -143,6 +155,7 @@ PARAMETERS = {
     # Calibration 2026-10-17: trusted staff networks that may open the reference endpoint's staff page (same port). Optional: absent
     # or empty, every line using it is left out, so the staff page stays closed like the rest of the endpoint (default deny).
     'STAFF_ALLOW_CIDRS': _cidrs_or_empty,
+    'OIDC_PROVIDER_ALLOWLIST': _oidc_addresses,
     # 2026-10-19 (provider drift): the claim egress namespace's own model allowlist (the claim workers and the recall indexer also
     # call the Ark embedding endpoint; the Agent Host must not). Optional: absent or empty, it is MODEL_PROVIDER_ALLOWLIST, so a
     # stage env without it renders exactly as before.
@@ -167,6 +180,13 @@ def derived(values):
     kept = [n for n in networks if not any(o != n and n.subnet_of(o) for o in networks)]
     if kept:
         out['CI_DENY_CIDRS'] = ', '.join(dict.fromkeys(str(n) for n in kept))
+    if values.get('OIDC_PROVIDER_ALLOWLIST'):
+        _oidc_addresses(values['OIDC_PROVIDER_ALLOWLIST'])
+        reserved = {values.get('APP_HOST_ADDR'), values.get('DATA_HOST_ADDR')}
+        for key in ('MODEL_PROVIDER_ALLOWLIST', 'CLAIM_MODEL_PROVIDER_ALLOWLIST'):
+            reserved.update(values.get(key, '').split(','))
+        if reserved.intersection(values['OIDC_PROVIDER_ALLOWLIST'].split(',')):
+            raise Refused('OIDC_PROVIDER_ALLOWLIST overlaps a host or model address')
     base = values.get('MODEL_PROVIDER_ALLOWLIST')
     if base is None:
         return out
@@ -177,7 +197,7 @@ def derived(values):
     out['MODEL_PROVIDER_ALLOWLIST_ALL'] = ','.join(parts)
     return out
 # Optional parameters: a template line that uses one is rendered only when the env file gives it a non-empty value.
-OPTIONAL_LINE_PARAMETERS = frozenset({'STAFF_ALLOW_CIDRS'})
+OPTIONAL_LINE_PARAMETERS = frozenset({'STAFF_ALLOW_CIDRS', 'OIDC_PROVIDER_ALLOWLIST'})
 
 
 def load_env(path):

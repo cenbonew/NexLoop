@@ -45,6 +45,10 @@ class _FreshGuard:
         return current
 
     def runtime_effect_tool(self,**arguments):
+        from nexloop_eios import effect_profile
+        if getattr(getattr(self.backend, '_pool', None), 'connection_class', None) is effect_profile.ProfileConnection:
+            with effect_profile.request_profile(arguments.get('tool_operation'), 'authenticate'):
+                return self.service().runtime_effect_tool(**arguments)
         return self.service().runtime_effect_tool(**arguments)
 
     def record_plan_outcome(self,**arguments):

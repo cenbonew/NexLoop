@@ -280,6 +280,8 @@ LUKS 卷采用人工解锁（NX-035 手册 1.3 方式 A），主机重启后卷*
 
 ### 8a.3 pgBackRest TLS 服务（repo1，APP_HOST）
 
+准备 APP_HOST 时预留 `PGBACKREST_TLS_PORT`。默认 58432 落在常见临时端口范围内，重启期间同地址的出站连接可能占用它。先记录原列表，将已有端口和范围合并进渲染文件，再写入 `/etc/sysctl.d/90-nexloop-reserved-ports.conf` 并运行 `sudo sysctl -p /etc/sysctl.d/90-nexloop-reserved-ports.conf`。此设置整表替换，仅限制自动分配，显式绑定仍可使用该端口。用 `cat /proc/sys/net/ipv4/ip_local_reserved_ports` 核实覆盖，用 `ss -ltnp` 确认服务仍监听预期地址及端口。回滚需恢复持久配置和运行列表。[安装、独立检查与回滚步骤](../deploy/stage/systemd/README.md#app_host-预留-tls-端口)
+
 - **服务与配置**：
   - unit：`nexloop-pgbackrest-server`，以 `nexloop-pgbackrest` 身份运行，它也是 repo1 的属主；
   - 配置：`/etc/pgbackrest/pgbackrest-server.conf`，0600；
@@ -396,6 +398,7 @@ claim-extraction-worker、claim-matcher 与 recall-indexer（2026-10-18 起，�
 |---|---|---|
 | Claim 提取或匹配一直不前进，日志里是连接超时或 provider 不可用 | `sudo docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' nexloop-app_claim_egress` 是否等于 `CLAIM_EGRESS_CIDR`；`sudo nft list table inet nexloop_stage \| grep -c "ip saddr <CLAIM_EGRESS_CIDR>"` 是否为 3 | 子网不符：compose 与 env 不一致，按 run-42 §8 重建这两个服务。规则不足 3 条：重新渲染后 `reload nexloop-nft` |
 | 子网和规则都对，仍然连不上模型 | 模型域名当前解析到的地址，是否都在私有 env 的对应白名单里（DeepSeek：`MODEL_PROVIDER_ALLOWLIST` 与 claim 的；方舟：只在 `CLAIM_MODEL_PROVIDER_ALLOWLIST`） | 供应商地址变了：由负责人重新解析、更新 allowlist、重新渲染并 reload（B 类）。不要临时放开整段网段 |
+| 工作台 OIDC 出站 | 应用命名空间默认仅可访问 DATA_HOST 的 PostgreSQL 和 Valkey。非空名单是限时例外，启用前须取得所有者注明期限的书面批准。Agent Host、effect、claim 和 synth 命名空间均不受影响。私有 stage env 的 `OIDC_PROVIDER_ALLOWLIST` 填 token 与 JWKS 主机的全球可路由 IPv4 地址，逗号分隔。先渲染并重载防火墙，再启用需要获取 JWKS 的 back-channel logout。Gateway、API 及共享应用命名空间的所有 worker 都能访问这些地址的 TCP 443。提供方使用 CDN 时，同一地址可承载其他站点。 | 两个 API 副本配置就绪后，运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV"`，核对双方解析与已加载规则。每小时运行的 `nexloop-oidc-drift.timer` 未接入主机健康检查，也没有告警规则。名单非空期间，运维人员须每日手动运行上述漂移检查并记录结果，再手动运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，记录 packets 和 bytes。两次检查的输出分别留作证据。计数器汇总整个应用命名空间匹配该规则的流量，无法区分 API 和 worker。比较增量时须结合规则重载时间。若 API 登录与 JWKS 刷新无法解释观察到的流量，立即清空名单、重新渲染并重载防火墙，再用同一只读命令确认返回 `oidc_rule_not_loaded`。停用提供方时，清空名单、重新渲染并重载 `nexloop-nft`，移除双方 provider 配置后检查应报告 `oidc_not_configured`。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。 |
 | 模型供应商地址漂移（只读，2026-10-19） | `nexloop-doctor --provider-drift --stage-env <私有 stage env> --nft-rules <实际加载的规则文件，即 config/firewall/app-host.nft 里 include 的那个>`：报告供应商域名当前解析到、但不在 `MODEL_PROVIDER_ALLOWLIST` 的地址；并按命名空间核对渲染规则（agent 出站只调 DeepSeek，claim_egress 调 DeepSeek 与方舟，可用 `--namespace name=host,...` 调整）：每个命名空间恰好一条 443 规则、含其供应商当前的全部地址，且只用它自己的白名单（agent：`MODEL_PROVIDER_ALLOWLIST`；claim：`CLAIM_MODEL_PROVIDER_ALLOWLIST`，未设置时同前者）；定时示例 `deploy/stage/systemd/nexloop-provider-drift.{service,timer}.example`（漂移时 `journalctl -t nexloop-provider-drift` 一行，单元失败） | 不自动改防火墙：负责人确认后改 env、重新渲染并 `reload nexloop-nft` |
 | 能连模型，但模型返回鉴权错误 | 两个 worker 各自的 `model.env` 与模型凭据文件（只看是否存在、权限和属主，不看内容） | 凭据问题，按 deploy-days 执行单的“模型凭据写入”重新写入 |
 | 连不上 PG | 部署闸门；DATA_HOST 防火墙对 APP_HOST 的放行 | 与其他 worker 的 PG 故障相同 |

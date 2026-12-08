@@ -43,6 +43,7 @@ table inet nexloop_stage {
     # (no forwarding at all).
     ip saddr __APP_CONTAINER_CIDR__ ip daddr { __MODEL_PROVIDER_ALLOWLIST_ALL__ } drop
     ip saddr __APP_CONTAINER_CIDR__ ip daddr __DATA_HOST_ADDR__ tcp dport { __PG_PORT__, __VALKEY_PORT__ } accept
+    ip saddr __APP_CONTAINER_CIDR__ ip daddr { __OIDC_PROVIDER_ALLOWLIST__ } tcp dport 443 counter accept
     ip saddr __APP_CONTAINER_CIDR__ ct state new drop
     # NX-037 provider routing: the effect worker's own namespace (__EFFECT_EGRESS_CIDR__; the action worker and the NexLoop delivery
     # service on its loopback) reaches DATA_HOST's PostgreSQL and the one enterprise endpoint only; never a model address, never

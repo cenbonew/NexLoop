@@ -175,7 +175,7 @@ def test_the_deploy_example_is_a_valid_provider_file_once_filled():
         text = text.replace('<' + key + '>', value)
     assert '<' not in text
     providers = O.parse_providers(json.loads(text))
-    assert list(providers) == ['synthetic-idp'] and providers['synthetic-idp'].client_secret_file == '/run/secrets/api_oidc_client_secret'
+    assert list(providers) == ['synthetic-idp'] and providers['synthetic-idp'].client_secret_file == '/run/api-oidc/oidc-client-secret'
 
 
 def _jwks_client(fetch):

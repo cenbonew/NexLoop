@@ -51,7 +51,11 @@ class StructuredFormatter(logging.Formatter):
         if isinstance(record.args, dict):
             detail = record.args
         if isinstance(detail, dict):
-            kept = {k: clean(v) for k, v in detail.items() if k in FIELDS}
+            if record.name == 'nexloop_eios.effect_profile':
+                from nexloop_eios.effect_profile import EVENTS, numeric_detail
+                kept = numeric_detail(detail) if event in EVENTS else {}
+            else:
+                kept = {k: clean(v) for k, v in detail.items() if k in FIELDS}
             if kept:
                 line['detail'] = kept
         if record.exc_info and record.exc_info[0] is not None:

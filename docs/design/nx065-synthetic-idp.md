@@ -36,7 +36,7 @@
 
 | 值 | 谁生成 | 存哪 |
 |---|---|---|
-| client secret | IdP 生成（方案 B 也可以由我们生成后填进 IdP） | Keychain `nexloop/stage/oidc/<provider_id>/client-secret`；APP_HOST 的 secrets 文件（0600，见 run-nx058 第 1 节） |
+| client secret | IdP 生成（方案 B 也可以由我们生成后填进 IdP） | Keychain `nexloop/stage/oidc/<provider_id>/client-secret`；APP_HOST 的 `$NEXLOOP_ROOT/secrets/api-oidc/oidc-client-secret`（0600，见 run-nx058 第 1 节） |
 | 合成用户口令 | 本机生成：`python3 -c 'import secrets;print(secrets.token_urlsafe(24))'`，输出直接用管道交给 `security add-generic-password -U -s nexloop/stage/oidc/<provider_id>/user-<A\|B\|C> -a <账号> -w`，不在终端显示 | Keychain |
 | IdP 管理口令（方案 B） | 同上 | Keychain `nexloop/stage/oidc/<provider_id>/idp-admin` |
 | ID token 签名密钥 | IdP 自己生成（RS256，至少 2048 位） | 只在 IdP 内部，不导出 |
@@ -49,7 +49,7 @@
 ## 5. 撤除
 
 1. 跑完验收脚本后，M1 已经是未绑定状态（脚本在 `finally` 里解绑）。如果手工绑定过 C 或别的成员，由负责人逐个解绑，或者撤销这些合成成员。
-2. 关闭 SSO：按 run-nx058 第 5 节，去掉 `--workbench-oidc-providers-file`，重建 api-1 和 api-2。
+2. 关闭 SSO：按 run-nx058 第 5 节，清空私有 `compose.app.env` 中的 `WORKBENCH_OIDC_PROVIDERS_FILE`，重建 api-1 和 api-2。
 3. 删除 APP_HOST 上的两个 secrets 文件。
 4. IdP 侧：作废 client secret，删除 client 和合成用户。方案 A 删除测试租户；方案 B 停掉并删除那个 compose project 和它的数据卷（这是专门为验收起的、可以丢弃的环境）。
 5. 在 Keychain 里把条目标记为作废，或者直接删除，并更新 vault-index。

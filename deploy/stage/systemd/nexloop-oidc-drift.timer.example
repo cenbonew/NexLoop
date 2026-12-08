@@ -1,0 +1,9 @@
+[Unit]
+Description=Check stage OIDC provider addresses hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

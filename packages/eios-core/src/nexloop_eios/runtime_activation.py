@@ -5,6 +5,7 @@ Workers can only activate/recover enrolled Runs for their own current lease.
 No raw credential, DSN or prompt is persisted or returned to Host.
 """
 from datetime import UTC,datetime,timedelta
+from nexloop_eios import effect_profile
 from nexloop_eios.signing import SIGNED_COMMAND_TTL
 import hashlib,hmac,re,time,uuid
 from eios.authz import facts as F
@@ -316,7 +317,11 @@ class RuntimeActivationPort:
         # One guarded tool request, including a scope-denial record after rollback,
         # reuses its own Source-signed envelopes; SQL re-verifies them at each use.
         from nexloop_eios.role_runs import request_envelope_scope
-        with request_envelope_scope():return self._effect_tool(**arguments)
+        with request_envelope_scope():
+            if getattr(self.pool, 'connection_class', None) is effect_profile.ProfileConnection:
+                with effect_profile.request_profile(arguments.get('tool_operation')):
+                    return self._effect_tool(**arguments)
+            return self._effect_tool(**arguments)
 
     def _effect_tool(self,*,activation_ref,command,tool_operation,parameters=None,intent_id=None,request_scope=None,action='nexloop.service.request'):
         """Trusted Host bridge; actual owned activation selects the Run.
@@ -341,9 +346,9 @@ class RuntimeActivationPort:
                 arguments={'intent_id':intent_id}
             text,digest=_command(command)
             if type(activation_ref) is not str or re.fullmatch(r'activation_[a-f0-9-]{36}',activation_ref) is None:raise ValueError()
-            stage='connect'
+            stage=effect_profile.stage('connect')
             with self.pool.connection() as db,db.transaction():
-                stage='resolve'
+                stage=effect_profile.stage('resolve')
                 verify_application_role(db)
                 queue=db.execute('select authz.nexloop_runtime_activation_hint(%s,%s,%s)',
                     (self.session.token_digest,self.session.world,activation_ref)).fetchone()[0]
@@ -359,7 +364,7 @@ class RuntimeActivationPort:
                 # Same-Run tool requests serialize here, before the first guard, in one lock
                 # order (same key as the 0085 submit lock, reentrant in this transaction); this
                 # removes the 0039 execution-marker / row-lock cycle between concurrent guards.
-                stage='run_lock'
+                stage=effect_profile.stage('run_lock')
                 db.execute('select pg_advisory_xact_lock(hashtextextended(%s,0))',('nexloop-role-effect:'+run.run_context.run_id,))
                 def guard():
                     envelope=self._signed(queue,'authorize',**binding,run_proofs=self._run_proofs(run),context_artifact_proof=self._context_read_proof(resolved),context_catalog_envelope=self._context_catalog_envelope(resolved),context_role_envelope=__import__('nexloop_eios.role_runs',fromlist=['role_envelope_for_run']).role_envelope_for_run(self.pool,self.signer,self.session.world,resolved['_run_digest']),context_relationship_envelopes=self._context_relationship_envelopes(resolved),context_formal_reads=self._context_formal_envelopes(resolved))
@@ -367,7 +372,7 @@ class RuntimeActivationPort:
                     _execution_lock(db,run.run_context.run_id)
                     result=self._execute(db,envelope)
                     if result.get('authorized') is not True or result.get('ever_execution_authorized') is not True:raise ValueError()
-                stage='guard_before'
+                stage=effect_profile.stage('guard_before')
                 # ADR-029b (owner 2026-10-26): the Run's still-valid relationship, formal fact and catalog envelopes may be reused
                 # (SQL re-verifies them now, as new ones); a refused guard drops that Run's entries. Limits, lock order and scope unchanged.
                 from nexloop_eios.role_runs import EFFECT_REUSE_KINDS,forget_run_envelopes,run_envelope_scope
@@ -376,11 +381,11 @@ class RuntimeActivationPort:
                     except Exception:
                         if reused:forget_run_envelopes(resolved['_run_digest'])
                         raise
-                stage='intent'
+                stage=effect_profile.stage('intent')
                 receipt=EffectIntentPort(self.pool,run,self.signer,action=action)._execute_in_transaction(
                     db,tool_operation,action_version=effect_version,runtime_refs={'consumer_ref':command['consumer_ref'],
                         'goal_version_ref':command['goal_version_ref']},**arguments)
-                stage='guard_after'
+                stage=effect_profile.stage('guard_after')
                 # ADR-028 (0173): the final recheck after the intent is the activation core only (credential, Run proofs and
                 # source authority, lease and fencing, binding, not_after); the Context was fully verified by guard_before
                 # in this transaction. No Context envelope is built or sent.
@@ -388,11 +393,11 @@ class RuntimeActivationPort:
                 _execution_lock(db,run.run_context.run_id)
                 checked=self._execute(db,final)
                 if checked.get('authorized') is not True or checked.get('ever_execution_authorized') is not True or 'context_artifact' in checked:raise ValueError()
-                stage='receipt'
+                stage=effect_profile.stage('receipt')
                 keys={'intent_id','receipt_id','state','payload_digest','provider_payload_digest','scope','business_action_success'}
                 if type(receipt) is not dict or set(receipt)!=keys or receipt['scope']!='effect_intent' or receipt['business_action_success'] is not False:raise ValueError()
                 response={'run_id':command['run_id'],'receipt':receipt}
-                stage='commit'
+                stage=effect_profile.stage('commit')
             return response
         except EffectIntentConflict:raise
         except CatalogScopeDenied:
@@ -400,8 +405,11 @@ class RuntimeActivationPort:
             # Recompute independent current Source record EXECUTE + catalog READ
             # and original opaque Run guard before committing an operational fact.
             from nexloop_eios.scope_denials import record_runtime_scope_denial
+            effect_profile.stage('record_denial')
             denial=record_runtime_scope_denial(self,activation_ref=activation_ref,command=command,
                 parameters=parameters,request_scope=request_scope)
             raise CatalogScopeDenied(denial['scope']) from None
         except Exception as error:
+            if stage == 'guard_after':
+                effect_profile.guard_after_error(error)
             raise unavailable(error,stage=stage,deadline=None if run is None else run.expires_at,started=started) from None

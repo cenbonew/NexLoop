@@ -12,7 +12,9 @@ child that exits unexpectedly and gives up (stops claiming, exits non-zero) when
 children keep exiting.
 """
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
+import logging
 import os
 from pathlib import Path
 import signal
@@ -43,6 +45,7 @@ def _arguments(argv):
     parser.add_argument('--pool-max', type=int, default=4)
     # AT-046 / NX-041 S6 (D3): real and test in the real group; one sim:/shadow: world only with --world-group simulation.
     parser.add_argument('--world', required=True)
+    parser.add_argument('--profile-log-fd', type=int)
     parser.add_argument('--world-group', default='real', choices=list(WORLD_GROUPS))
     args = parser.parse_args(argv)
     if (not group_accepts(args.world_group, args.world) or args.listen_fd < 3 or not 1024 <= args.guard_port <= 65535 or not args.world or len(args.world) > 255
@@ -97,8 +100,14 @@ def main(argv=None):
     from nexloop_eios.structured_log import configure as _structured_logging
     _structured_logging('runtime-guard')
     arguments = _arguments(argv)
+    if arguments.profile_log_fd is not None:
+        from nexloop_eios.structured_log import StructuredFormatter
+        logger = logging.getLogger('nexloop_eios.effect_profile')
+        handler = logging.StreamHandler(os.fdopen(arguments.profile_log_fd, 'w', buffering=1))
+        handler.setFormatter(StructuredFormatter('runtime-guard'))
+        logger.addHandler(handler)
+        logger.propagate = False
     stop = threading.Event()
-    import logging
     logging.getLogger('psycopg.pool').disabled = True
 
     def stop_serving(signum, frame):
@@ -185,14 +194,22 @@ class GuardWorkerPool:
     def _spawn(self):
         f = self.files
         fd = self._listener.fileno()
-        child = subprocess.Popen([sys.executable, '-m', 'nexloop_eios.runtime_guard_worker',
-            '--listen-fd', str(fd), '--guard-port', str(self.port), '--pool-max', str(self.pool_max),
-            '--database-url-file', str(f.database_url_file), '--signing-key-file', str(f.signing_key_file),
-            '--signing-key-id', f.signing_key_id, '--service-credential-file', str(f.service_credential_file),
-            '--artifact-root', str(f.artifact_root), '--world', f.world, '--world-group', f.world_group, '--guard-key-file', str(f.guard_key_file),
-            '--guard-certificate-file', str(f.guard_certificate_file), '--guard-tls-key-file', str(f.guard_tls_key_file)],
-            pass_fds=(fd,), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, close_fds=True, start_new_session=True)
+        from nexloop_eios.effect_profile import enabled
+        with ExitStack() as stack:
+            inherited, profile_args = (fd,), []
+            if enabled():
+                # Only the numeric profile logger gets this stream. Child stderr stays private.
+                stream = stack.enter_context(os.fdopen(os.dup(2), 'w'))
+                inherited = (fd, stream.fileno())
+                profile_args = ['--profile-log-fd', str(stream.fileno())]
+            child = subprocess.Popen([sys.executable, '-m', 'nexloop_eios.runtime_guard_worker',
+                '--listen-fd', str(fd), '--guard-port', str(self.port), '--pool-max', str(self.pool_max),
+                '--database-url-file', str(f.database_url_file), '--signing-key-file', str(f.signing_key_file),
+                '--signing-key-id', f.signing_key_id, '--service-credential-file', str(f.service_credential_file),
+                '--artifact-root', str(f.artifact_root), '--world', f.world, '--world-group', f.world_group, '--guard-key-file', str(f.guard_key_file),
+                '--guard-certificate-file', str(f.guard_certificate_file), '--guard-tls-key-file', str(f.guard_tls_key_file), *profile_args],
+                pass_fds=inherited, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, close_fds=True, start_new_session=True)
         ready = threading.Event()
 
         def read():

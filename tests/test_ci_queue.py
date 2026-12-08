@@ -668,6 +668,16 @@ def test_a_dependency_stage_unavailable_twice_passes_on_the_third_run(lab, tmp_p
     assert stage['attempts'] == 3 and stage['retries'] == [{'exit': 2, 'class': 'unavailable'}] * 2 and stage['failure_class'] is None
     assert pauses == list(ci.DEPENDENCY_BACKOFF_SECONDS)
     assert 'Connection reset' not in json.dumps(r)  # class codes only, never the output
+    directory = lab['queue'] / 'results' / lab['base'] / 'attempt-1'
+    names = ['dependency-python-attempt-1.tail', 'dependency-python-attempt-2.tail']
+    saved = (directory / 'result.json').read_text()
+    assert json.loads(saved)['stages'][0]['failure_tails'] == names
+    assert 'Connection reset' not in saved and 'failure_tails' not in r['stages'][1]
+    assert sorted(p.name for p in directory.glob('*.tail')) == names
+    for name in names:
+        assert 'Connection reset' in (directory / name).read_text()
+        assert (directory / name).stat().st_mode & 0o137 == 0
+
 
 
 def test_a_dependency_stage_unavailable_every_time_stops_after_three_runs(lab, tmp_path, monkeypatch):
@@ -693,11 +703,19 @@ def test_a_dependency_failure_a_retry_cannot_fix_fails_at_once(lab, tmp_path, mo
     assert stage['status'] == 'dependency_failed'  # never the name of a temporary outage
 
 
-def test_a_dependency_timeout_and_other_stages_are_never_retried():
+def test_a_dependency_timeout_and_other_stages_are_never_retried(tmp_path):
     assert ci.dependency_failure_class('timeout', 'ETIMEDOUT') == 'timeout'
-    assert [ci.dependency_status(c) for c in ('unavailable', 'timeout', 'integrity', 'lock', 'resolution', 'parse', 'unknown')] == \
-        ['dependency_unavailable'] * 2 + ['dependency_failed'] * 5
-    assert ci.run_stage({'name': 'suite', 'network': 'test', 'argv': ['false']}, ['sh', '-c', 'echo ECONNRESET; exit 1'], '.') == (1, [], None)
+    assert [ci.dependency_status(c) for c in ('unavailable', 'timeout', 'integrity', 'lock', 'resolution', 'parse', 'unknown')] == [
+        'dependency_unavailable'
+    ] * 2 + ['dependency_failed'] * 5
+    directory = tmp_path / 'results' / 'candidate' / 'attempt-1'
+    assert ci.run_stage({'name': 'suite', 'network': 'test'}, ['sh', '-c', 'echo ECONNRESET; exit 1'], tmp_path, directory) == (
+        1,
+        [],
+        None,
+        ['suite-attempt-1.tail'],
+    )
+    assert (directory / 'suite-attempt-1.tail').read_text() == 'ECONNRESET\n'
 
 
 # Before a retry the stage's half-written outputs are removed: a run never continues on what the failed one left.
@@ -735,3 +753,168 @@ def test_clearing_outputs_removes_a_link_and_never_follows_it(tmp_path):
     ci.clear_dependency_outputs({'name': 'dependency-node'}, work)
     assert not (work / 'node_modules').exists() and not (work / 'apps' / 'node_modules').is_symlink()
     assert (outside / 'node_modules' / 'keep').exists() and (work / '.venv').is_dir()  # only this stage's outputs
+
+
+@pytest.mark.parametrize(
+    'kind',
+    [
+        'userinfo',
+        'Authorization',
+        'Bearer',
+        'token',
+        'password',
+        'secret',
+        'api_key',
+        'api-key',
+        'base64',
+        'hex',
+        'pem',
+        'private-ten',
+        'private-range',
+        'private-subnet',
+        'link-local',
+        'loopback',
+        'ula',
+        'v6-link-local',
+        'email',
+    ],
+)
+def test_stage_tail_scrubs_private_values_and_preserves_package_context(kind, monkeypatch):
+    monkeypatch.setattr(ci, '_INDEX_HOSTS', {'index.example.org'})
+    value = 'synthetic' + '-hidden'
+    public = 'https://index.example.org/simple/demo-pkg/'
+    private = {
+        'userinfo': f'https://tester:{value}@index.example.org',
+        'Authorization': f'Authorization: Basic {value}',
+        'Bearer': f'Bearer {value}',
+        'token': f'access_token={value}',
+        'password': f'"password": "spaced {value}"',
+        'secret': f'SECRET={value}',
+        'api_key': f'API_KEY: {value}',
+        'api-key': f'api-key={value}',
+        'base64': 'Qy+/' * 8,
+        'hex': 'a1' * 16,
+        'pem': '-----BEGIN RSA ' + 'PRIVATE' + ' KEY-----\n' + (value + '\n') * 60 + '-----END RSA ' + 'PRIVATE' + ' KEY-----',
+        'private-ten': '.'.join(['10', '1', '2', '3']),
+        'private-range': '.'.join(['172', '31', '2', '3']),
+        'private-subnet': '.'.join(['192', '168', '2', '3']),
+        'link-local': '.'.join(['169', '254', '2', '3']),
+        'loopback': '.'.join(['127', '0', '0', '1']),
+        'ula': 'fd12' + '::123',
+        'v6-link-local': 'fe80' + '::123',
+        'email': value + '@example.org',
+    }[kind]
+    tail = ci.failure_tail(private + '\n' + public, '').decode()
+    assert tail.splitlines()[-1] == public
+    expected = {'userinfo': 'https://[REDACTED]index.example.org', 'token': 'access_[REDACTED]', 'password': '"[REDACTED]'}
+    assert set(tail.splitlines()[:-1]) == {expected.get(kind, '[REDACTED]')}
+
+
+@pytest.mark.parametrize('header', ['Cookie', 'Set-Cookie'])
+@pytest.mark.parametrize('form', ['raw', 'curl', 'json'])
+def test_tail_cookie_values(header, form):
+    value = 'crumb' + '-hidden'
+    prefix, suffix = {
+        'raw': (f'response {header}: ', ''),
+        'curl': (f"curl -H '{header}: ", "' /demo-pkg"),
+        'json': (f'"{header.lower()}": "', '", "package": "demo-pkg"'),
+    }[form]
+    line = prefix + 'first=' + value + '; second=' + value + suffix
+    assert ci.failure_tail(line, '').decode() == prefix + '[REDACTED]' + suffix + '\n'
+
+
+@pytest.mark.parametrize(
+    'name',
+    (
+        'sig signature sign x-amz-signature x-amz-credential x-amz-security-token x-goog-signature '
+        'access_token id_token refresh_token code state key auth session jwt'
+    ).split(),
+)
+def test_tail_query_preserves_request_and_other_fields(name):
+    root = 'https://' + sorted(ci._INDEX_HOSTS)[0] + '/demo-pkg?'
+    prefix = root + 'package=demo&' + name.upper() + '='
+    value = 'short' + '-hidden'
+    assert ci.failure_tail(prefix + value + '&page=2', '').decode() == prefix + '[REDACTED]&page=2\n'
+
+
+def test_tail_sas_scope_is_one_query():
+    fields = ['SE', 'sp', 'sv', 'sr']
+    value = 'short' + '-hidden'
+    plain = '&'.join(name + '=' + value for name in fields)
+    hidden = '&'.join(name + '=[REDACTED]' for name in fields)
+    line = f'/one?{plain}&Sig={value} /two?{plain} /three?SIG={value}&{plain}'
+    assert ci.failure_tail(line, '').decode() == f'/one?{hidden}&Sig=[REDACTED] /two?{plain} /three?SIG=[REDACTED]&{hidden}\n'
+
+
+@pytest.mark.parametrize('prefix', ['https://', 'Host: ', 'host ', 'connect to ', 'connect to host ', '//', 'resolve ', 'resolve host: '])
+@pytest.mark.parametrize('host', ['mirror.example.org', 'pypi.org.example.org', '192.0.' + '2.19', '[2001:db8' + '::19]'])
+def test_tail_host_context(prefix, host):
+    assert ci.failure_tail(prefix + host + ':8443/demo-pkg', '').decode() == prefix + '[REDACTED]:8443/demo-pkg\n'
+
+
+@pytest.mark.parametrize('address', ['198.51.' + '100.12', '2001:db8' + '::1234'])
+def test_tail_bare_address(address):
+    assert ci.failure_tail('peer ' + address + ' unavailable', '') == b'peer [REDACTED] unavailable\n'
+
+
+def test_tail_preserves_index_and_ordinary_dotted_text():
+    assert ci._INDEX_HOSTS == {'pypi.org', 'files.pythonhosted.org', 'registry.npmmirror.com'}
+    for host in ci._INDEX_HOSTS:
+        line = f'https://{host}:443/simple/demo-pkg/ v1.2.3.4 pkg.tools.parser setup.cfg tests/test_ci.py::TestQueue::test_run'
+        assert ci.failure_tail(line, '').decode() == line + '\n'
+
+
+def test_tail_authorization_scrub_precedes_generic_credential_rule():
+    line = 'token Authorization: Custom ' + 'short' + '-hidden'
+    assert ci.failure_tail(line, '') == b'[REDACTED]\n'
+
+
+def test_tail_pathological_line():
+    line = ('"cookie": "' + r'\x' * 200)[:400]
+    start = time.monotonic()
+    assert ci.failure_tail(line, '').decode() == '"cookie": [REDACTED]\n'
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize('line', ['line', '演' * 401])
+def test_failed_stage_keeps_only_the_latest_bounded_text_lines(tmp_path, line):
+    directory = tmp_path / 'results' / 'candidate' / 'attempt-1'
+    script = (
+        'import sys\n'
+        'for i in range(100): print(str(i) + " " + sys.argv[1], flush=True)\n'
+        'sys.stderr.buffer.write(b"binary-sentinel\\xff\\nnull-sentinel\\0\\nlast line\\n")\n'
+        'sys.exit(7)'
+    )
+    rc, retries, failure, files = ci.run_stage({'name': 'suite'}, [sys.executable, '-c', script, line], tmp_path, directory)
+    assert (rc, retries, failure, files) == (7, [], None, ['suite-attempt-1.tail'])
+    data = (directory / files[0]).read_bytes()
+    assert len(data) <= 8192
+    lines = data.decode().splitlines()
+    count = 39 if line == 'line' else 6
+    assert lines == [(str(i) + ' ' + line)[:400] for i in range(100 - count, 100)] + ['last line']
+
+
+def test_tail_write_refuses_symlinks_and_unsafe_stage_names(tmp_path):
+    directory = tmp_path / 'results' / 'candidate' / 'attempt-1'
+    directory.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    victim = outside / 'untouched'
+    victim.write_text('original')
+    (directory / 'suite-attempt-1.tail').symlink_to(victim)
+    assert ci.write_failure_tail(directory, 'suite', 1, 'message', '') is None
+    assert ci.write_failure_tail(directory, '../outside', 1, 'message', '') is None
+    assert victim.read_text() == 'original'
+    linked = directory.parent / 'attempt-2'
+    linked.symlink_to(outside)
+    assert ci.write_failure_tail(linked, 'suite', 1, 'message', '') is None
+    assert list(outside.iterdir()) == [victim]
+
+
+def test_timeout_keeps_partial_output_without_retry(tmp_path):
+    directory = tmp_path / 'results' / 'candidate' / 'attempt-1'
+    script = 'import time; print("request started", flush=True); time.sleep(60)'
+    stage = {'name': 'dependency-python', 'network': 'dependency', 'timeout_seconds': 1}
+    rc, retries, failure, files = ci.run_stage(stage, [sys.executable, '-c', script], tmp_path, directory)
+    assert (rc, retries, failure, files) == ('timeout', [], 'timeout', ['dependency-python-attempt-1.tail'])
+    assert (directory / files[0]).read_text() == 'request started\n'
