@@ -171,6 +171,7 @@
   - **测试阶段**（unit-contract、serial-build、deadline-gate、integration-parallel、integration-heavy、pi-runtime，以及以后新增的测试阶段）：一律跑完，各自写自己的 junit。
   - **退出码**：等于第一个失败的测试阶段的退出码；没有失败就是 0。
   - **门槛**：仍单独报告 `NX-049 deadline gate failed (rc=N)`；它失败时按状态 1 计，与原来相同。
+- 每次阶段失败在本轮结果目录写 `<stage>-attempt-<try>.tail`，成功尝试不写。仅收末尾 40 行，每行至多 400 字符，共至多 8 KiB。URL 用户信息、认证头和命名凭据、长编码串、私钥块、私网与链路本地地址及邮箱均脱敏。阶段的 `failure_tails` 仅列文件名。完整规则见 [CI 依赖阶段的有限重试](ci-dependency-retry.md)。
 - **阶段结果行**：每个阶段打印一行，格式固定：`NEXLOOP-STAGE name=<阶段> rc=<退出码> seconds=<用时> junit=<逗号分隔的文件，或 ->`。junit 一列与 v4 策略中声明的一致。
 - **`.ci-policy/stages.v4.json`**：
   - 与 v3 的阶段、脚本和 junit 相同，只是测试阶段改为 `stop_on_failure: false`；
