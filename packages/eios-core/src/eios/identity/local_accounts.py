@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import pbkdf2_hmac
 from hmac import compare_digest
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -45,6 +45,22 @@ class PasswordAuthentication:
     must_change_password: bool = False
 
 
+class SourceLockout(Protocol):
+    """Optional per-request port that keeps failure state per account and request source (NexLoop review 2026-12-06).
+
+    Bound to one source by its owner. `locked` is read before the password is verified; `record_failure` replaces the
+    repository's account-wide failure command; `clear` runs after the password and membership are accepted.
+    """
+
+    def locked(self, account: LocalAccount) -> bool: ...
+
+    def record_failure(
+        self, command: RecordLocalAccountFailureCommand, *, operator: TrustedIdentityOperator
+    ) -> LocalAccount: ...
+
+    def clear(self, account: LocalAccount) -> None: ...
+
+
 class LocalAccountService:
     """Verify local credentials while persisting bounded lockout state."""
 
@@ -60,8 +76,13 @@ class LocalAccountService:
         operator: TrustedIdentityOperator,
         password_hasher: Any | None = None,
         failure_result_verifier: Callable[[LocalAccount, LocalAccount, datetime, TrustedIdentityOperator], bool] | None = None,
+        source_lockout: SourceLockout | None = None,
     ) -> None:
         self._repository = repository
+        if source_lockout is not None and failure_result_verifier is None:
+            # The frozen in-package result check assumes the account-wide policy; a source port needs its own verifier.
+            raise ValueError("source_lockout requires failure_result_verifier")
+        self._source_lockout = source_lockout
         self._failure_result_verifier = failure_result_verifier
         self._evidence = evidence_authority
         self._subjects = subject_repository
@@ -120,6 +141,14 @@ class LocalAccountService:
         if account.locked_until is not None and current_time < account.locked_until:
             self._dummy_verify(password)
             raise _invalid()
+        if self._source_lockout is not None:
+            try:
+                source_locked = self._source_lockout.locked(account)
+            except Exception:
+                raise _unavailable() from None
+            if source_locked is not False:
+                self._dummy_verify(password)
+                raise _invalid()
 
         verified, requires_rehash = self._verify(account.password_hash, password)
         if not verified:
@@ -147,6 +176,11 @@ class LocalAccountService:
             raise _invalid()
         if check_membership is not None:
             check_membership(account)
+        if self._source_lockout is not None:
+            try:
+                self._source_lockout.clear(account)
+            except Exception:
+                raise _unavailable() from None
         replacement_hash = (
             EncodedPasswordHash(self._hasher.hash(password))
             if requires_rehash
@@ -202,6 +236,13 @@ class LocalAccountService:
             )
         ):
             raise _invalid()
+        if self._source_lockout is not None:
+            try:
+                source_locked = self._source_lockout.locked(checked)
+            except Exception:
+                raise _unavailable() from None
+            if source_locked is not False:
+                raise _invalid()
         if not self._verify(checked.password_hash, password)[0]:
             self._record_failure(checked, current_time)
             raise _invalid()
@@ -276,9 +317,14 @@ class LocalAccountService:
             local_account_id=account.local_account_id,
             failed_at=now,
         )
+        record = (
+            self._repository.record_authentication_failure
+            if self._source_lockout is None
+            else self._source_lockout.record_failure
+        )
         for _ in range(3):
             try:
-                recorded = self._repository.record_authentication_failure(
+                recorded = record(
                     command,
                     operator=self._operator,
                 )
@@ -385,4 +431,4 @@ def _unavailable() -> IdentityUnavailable:
     return IdentityUnavailable("identity service is unavailable")
 
 
-__all__ = ["LocalAccountService", "PasswordAuthentication"]
+__all__ = ["LocalAccountService", "PasswordAuthentication", "SourceLockout"]

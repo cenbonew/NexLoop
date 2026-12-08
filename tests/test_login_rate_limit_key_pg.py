@@ -4,7 +4,8 @@ Behind the gateway every browser login reached the API from loopback and the lim
 attempts could lock the whole tenant out. Now: the client address from the gateway's X-NexLoop-Client-IP, trusted only from a
 configured proxy peer (eios.identity.client_ip, vendored), never a client-supplied header; and the account name (NFKC, trimmed,
 case-folded), since review 2026-12-05 (0465) limited mainly together with the source address plus a looser name-only ceiling, both
-cleared by a successful login, so another source cannot lock an account out. Any bucket over its limit is 429. Real identity PostgreSQL, the actual application; synthetic accounts only
+cleared by a successful login, so another source cannot lock an account out; since 0469 the account lockout itself is also per
+account and source. Any bucket over its limit is 429. Real identity PostgreSQL, the actual application; synthetic accounts only
 (addresses from the RFC 5737 documentation ranges).
 """
 import secrets
@@ -91,7 +92,8 @@ def test_sixth_same_source_login_is_rate_limited_before_account_lockout(apps, ad
 
     def lock_state():
         return admin.execute(
-            "select (payload->>'failed_attempts')::int, (payload->>'lockout_level')::int, (payload->>'locked_until')::timestamptz "
+            "select (payload->>'failed_attempts')::int, (payload->>'lockout_level')::int, (payload->>'locked_until')::timestamptz, "
+            "(select lockout_level from control.nexloop_browser_account_source_lockouts) "
             "from control.nexloop_browser_accounts where tenant_id=%s and local_account_id=%s",
             (TENANT_A, account.local_account_id),
         ).fetchone()
@@ -99,9 +101,28 @@ def test_sixth_same_source_login_is_rate_limited_before_account_lockout(apps, ad
     for _ in range(5):
         assert login(apps['proxied'], account.username, 'wrong', headers=headers) == 401
     before = lock_state()
-    assert before[:2] == (0, 1) and before[2] is not None  # The fifth failure resets the count and starts the first lockout.
+    # 0469: the fifth failure locks this source for this account (level 1), not the account itself.
+    assert before == (0, 0, None, 1)
     assert login(apps['proxied'], account.username, password, headers=headers) == 429
     assert lock_state() == before
+
+
+def test_five_wrong_passwords_lock_only_that_source_for_the_account(apps, admin):
+    # Review 2026-12-06 (0469): before, five wrong passwords from anywhere locked the account and refused its owner everywhere.
+    account, password = apps['identity'][3:]
+    admin.execute("update control.nexloop_browser_rate_policies set maximum_attempts=20 where tenant_id=%s and action='local_login'",
+                  (TENANT_A,))
+    attacker, owner = {HEADER: '198.51.100.60'}, {HEADER: '198.51.100.61'}
+    for _ in range(5):
+        assert login(apps['proxied'], account.username, 'wrong', headers=attacker) == 401
+    assert login(apps['proxied'], account.username, password, headers=attacker) == 401  # locked source: the right password too
+    assert login(apps['proxied'], account.username, password, headers=owner) == 200  # the owner, elsewhere, is not locked out
+    # The owner's success clears only the owner's source; the attacker's source stays locked.
+    assert login(apps['proxied'], account.username, password, headers=attacker) == 401
+    locked = admin.execute("select count(*) from control.nexloop_browser_account_source_lockouts where locked_until>clock_timestamp()").fetchone()
+    assert locked == (1,)
+    # Only digests are stored, never the address.
+    assert admin.execute("select bool_and(length(source_digest)=32) from control.nexloop_browser_account_source_lockouts").fetchone() == (True,)
 
 
 def test_a_successful_login_clears_the_name_buckets_but_not_the_source(apps):

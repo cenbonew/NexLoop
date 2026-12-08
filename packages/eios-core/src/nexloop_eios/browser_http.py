@@ -186,6 +186,8 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
             refused = refuse(limiter.consume_login(config.tenant_id, 'name', name_only, operator=op))
             if refused is not None:
                 return refused
+            # Review 2026-12-06 (0469): the account lockout is per account and source. 5 wrong passwords lock only this source
+            # for this account; the account itself locks only at a much looser ceiling across all sources (in SQL).
             passwords = LocalAccountService(
                 store,
                 AuthenticationEvidenceAuthority(store=store),
@@ -194,6 +196,7 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
                 application_id=config.application_id,
                 operator=op,
                 failure_result_verifier=store.verify_failure_result,
+                source_lockout=store.source_lockout(digest('account-source:' + source), operator=op),
             )
             principal_id = None
 

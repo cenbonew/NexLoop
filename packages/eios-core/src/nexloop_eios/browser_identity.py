@@ -77,21 +77,27 @@ class PostgresBrowserLocalAccountRepository(PostgresBrowserIdentityReader):
                 return c.execute('select clock_timestamp()').fetchone()[0]
         except Exception:raise IdentityUnavailable('identity service is unavailable') from None
 
-    def record_authentication_failure(self,command,*,operator):
+    def record_authentication_failure(self,command,*,operator,source_digest=None):
+        """source_digest: the 32-byte HMAC digest of the request source (0469), or None when no source is known (its own bucket)."""
         from eios.identity.ports import RecordLocalAccountFailureCommand,TrustedIdentityOperator
         try:
+            source=_source_bytes(source_digest)
             if type(command) is not RecordLocalAccountFailureCommand or type(operator) is not TrustedIdentityOperator:raise ValueError()
             command=RecordLocalAccountFailureCommand.model_validate(command)
             operator=TrustedIdentityOperator.model_validate(operator)
             if command.tenant_id!=self.tenant_id or operator.operator_principal_id!='nexloop_identity':raise ValueError()
             with self.pool.connection() as c,c.transaction():
                 verify_identity_role(c)
-                value=c.execute('select control.nexloop_record_browser_account_failure(%s,%s,%s,%s,%s,%s,%s)',
-                    (self.tenant_id,self.application_id,operator.operator_principal_id,command.local_account_id,command.failed_at,operator.request_id,operator.trace_id)).fetchone()[0]
+                value=c.execute('select control.nexloop_record_browser_account_failure(%s,%s,%s,%s,%s,%s,%s,%s)',
+                    (self.tenant_id,self.application_id,operator.operator_principal_id,command.local_account_id,source,command.failed_at,operator.request_id,operator.trace_id)).fetchone()[0]
                 result=decode_local_account(value)
             return result
         except Exception:raise IdentityUnavailable('identity service is unavailable') from None
 
+
+    def source_lockout(self,source_digest,*,operator):
+        """The per-request account+source lockout port for LocalAccountService (0469)."""
+        return PostgresBrowserAccountSourceLockout(self,source_digest,operator=operator)
 
     def record_membership_refusal(self, account, reason, *, operator):
         from eios.identity.ports import TrustedIdentityOperator
@@ -144,3 +150,41 @@ class PostgresBrowserLocalAccountRepository(PostgresBrowserIdentityReader):
                 if result!=account.model_copy(update={'revision':command.expected_revision+1}):raise ValueError()
             return result
         except Exception:raise IdentityUnavailable('identity service is unavailable') from None
+
+
+def _source_bytes(source_digest):
+    if source_digest is None:return None
+    if hasattr(source_digest,'get_secret_value'):source_digest=source_digest.get_secret_value()
+    if type(source_digest) is not bytes or len(source_digest)!=32:raise ValueError('source digest must be 32 bytes')
+    return source_digest
+
+
+class PostgresBrowserAccountSourceLockout:
+    """Failure state of one account from one request source (0469): 5 failures lock only this source for this account; a much
+    looser account-wide ceiling (50 in 15 minutes) stays in SQL. The source is the API's HMAC digest, never the address."""
+
+    def __init__(self,repository,source_digest,*,operator):
+        from eios.identity.ports import TrustedIdentityOperator
+        if not isinstance(repository,PostgresBrowserLocalAccountRepository) or type(operator) is not TrustedIdentityOperator:raise ValueError('trusted repository and operator required')
+        self._repository=repository;self._source=_source_bytes(source_digest);self._operator=TrustedIdentityOperator.model_validate(operator)
+        if self._operator.operator_principal_id!='nexloop_identity':raise ValueError('trusted repository and operator required')
+
+    def _call(self,function,account,*,read_only):
+        repo=self._repository
+        try:
+            if type(account) is not LocalAccount or account.tenant_id!=repo.tenant_id:raise ValueError()
+            with repo.pool.connection() as c,c.transaction():
+                if read_only:c.execute('set transaction read only')
+                verify_identity_role(c)
+                return c.execute(f'select control.{function}(%s,%s,%s,%s,%s)',
+                    (repo.tenant_id,repo.application_id,self._operator.operator_principal_id,account.local_account_id,self._source)).fetchone()[0]
+        except Exception:raise IdentityUnavailable('identity service is unavailable') from None
+
+    def locked(self,account):
+        return self._call('nexloop_browser_account_source_locked',account,read_only=True) is True
+
+    def clear(self,account):
+        self._call('nexloop_clear_browser_account_source_lockout',account,read_only=False)
+
+    def record_failure(self,command,*,operator):
+        return self._repository.record_authentication_failure(command,operator=operator,source_digest=self._source)

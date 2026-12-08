@@ -801,7 +801,7 @@ uv run --frozen python scripts/community_test.py run --output .ci-results/my-com
 - **模拟世界隔离（AT-046）的未覆盖面**：simulation world 中仍能记录效应意图（安全依赖派发与执行时的拒绝和凭据不能跨 world）；只读查询 Action `nexloop.service.query` 不受 world 检查；配置者若在 simulation world 把某 Action 声明为非外部效应，开关不再判定它（只有 configurator 能写）；Agent Host 的模型凭据不区分 world；Twin 本身不存在，只覆盖了服务端入口的拒绝（[AT-046 说明](implementation/AT-046-simulation-credential-guard.md) §3）。
 - **其他**：消息读取投影中的 `accepted_at` 不是严格 RFC 3339；渠道签名顺序只用合成渠道验证；WebChat 界面暂无引用按钮（API 已支持）；Agent 外发首版不含“处理中”占位与撤回（ADR-021）。
 - **机器客户端 ID 是全部署共用的命名空间**：`machine_client.register` 在 client_id 已被**任何**租户使用时返回 `client_exists`（0435 `authz.nexloop_machine_clients` 按 client_id 全局唯一），所以一个租户的 owner 能用它探测某个名字是否已被其他租户占用。泄露的只有“名字已被占用”这一位，不含租户、显示名、用途或密钥；client_id 本身也不是凭据。负责人 2026-12-05 决定不改，作为已知限制记录。给 client_id 起名时不要放客户名称等敏感信息。
-- **账户失败锁定不分来源**：本地账户的失败锁定沿用冻结的 EIOS 语义（vendored `eios/identity/local_accounts.py`，0022 `record_browser_account_failure`）：同一账户连续 5 次密码错误即锁定 15 / 30 / 60 分钟（逐级升高），锁定期间正确密码也被拒绝，且不区分来源地址。因此任何知道用户名的人都可以从任意地址故意输错，把这个账户锁住（影响只到这一个账户，到期自动恢复）。0465 的按“用户名 + 来源”限速只减缓这种尝试，不能阻止锁定。是否改动锁定语义尚待负责人决定，目前未改（[登录限速的键](implementation/login-rate-limit-keys.md)）。
+- **账户失败锁定按账户 + 来源（0469）**：同一账户从同一来源地址连续 5 次密码错误，只锁定这个来源对这个账户的登录（15 / 30 / 60 分钟逐级升高），锁定期间这个来源用正确密码也被拒绝；账户主人从其他地址仍可登录，成功登录只清除自己来源的计数。账户本身只在 15 分钟内累计 50 次失败（来自任意来源，已被锁定的来源不再计数）时才锁定，锁定期间所有来源都被拒绝。因此仍然存在的限制是：控制 10 个以上来源地址的人可以在 15 分钟内把一个账户整体锁住（影响只到这一个账户，到期自动恢复；0465 的仅按用户名上限会进一步减缓）。来源只以 HMAC 摘要保存，不保存地址；密码重置或修改（`session_epoch` 加一）后旧的来源锁定失效（[登录限速的键](implementation/login-rate-limit-keys.md)）。
 - **EvoOntology** 尚未安装（`versions.lock.json` 中 `installed: false`），语义只读 adapter 只复用其输出形状。
 
 ### 6.3 许可

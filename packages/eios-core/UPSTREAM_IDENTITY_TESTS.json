@@ -14,9 +14,10 @@
       "source_path": "tests/identity/test_local_accounts.py",
       "destination": "tests/test_upstream_local_accounts.py",
       "upstream_sha256": "fe02bb941c8aa4a512d244679390b1dec60d6ac29c6885a5fa6678884327996c",
-      "nexloop_sha256": "4d1f9d268bb9f9e298efe6ffc6c3050678188819e496545fc7f1c048799b6145",
+      "nexloop_sha256": "1fcc0cfcc34011fd8e15067ad2483212ba96c2fbcb33125ad6568b2604c742b9",
       "adaptations": [
-        "NX-058: cases for the optional check_membership callback (refusal leaves counters, lockout and hash untouched; default behaviour unchanged)"
+        "NX-058: cases for the optional check_membership callback (refusal leaves counters, lockout and hash untouched; default behaviour unchanged)",
+        "Review 2026-12-06 (0469): cases for the optional source_lockout port (locked source refused before verification, failures recorded through the port, cleared only after membership, unreadable state unavailable, verifier required)"
       ]
     },
     {

@@ -47,7 +47,8 @@ def test_no_admin_changes_no_lock_bypass(accounts,admin):
     repo,dsn,account=accounts
     for changes in ({'username':'other'},{'session_epoch':2},{'must_change_password':True},{'status':'disabled'},{'subject_id':'other'},{'verified_email':'other@example.invalid'}):
         with pytest.raises(IdentityUnavailable):save(repo,desired(repo,account,**changes))
-    for _ in range(5):locked=fail(repo,account)
+    for n in range(50):locked=fail(repo,account,bytes([n//5+1])*32)  # 0469: the account itself locks at the ceiling across sources
+    assert locked.locked_until is not None
     with pytest.raises(IdentityUnavailable):save(repo,desired(repo,locked))
     assert repo.get_local_account(account.tenant_id,account.local_account_id)==locked
     assert admin.execute("select count(*) from control.nexloop_browser_login_events where event_type='local_password_state'").fetchone()[0]==0

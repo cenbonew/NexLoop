@@ -2340,6 +2340,11 @@
       "version": "0468",
       "name": "0468_browser_membership_refusal.sql",
       "sha256": "c12094fa222fd1bf17ff99305b1edfd726b7ee7c1843c05438b209276567ad1e"
+    },
+    {
+      "version": "0469",
+      "name": "0469_browser_account_source_lockout.sql",
+      "sha256": "3eade17edaf0387803434ddfc0d9b1c5c864e88770e65a4f23f03783e00f4508"
     }
   ]
 }

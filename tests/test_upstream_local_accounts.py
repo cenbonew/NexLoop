@@ -692,3 +692,98 @@ def test_membership_refusal_precedes_password_rehash_and_lockout_reset():
         _service(store).authenticate("tenant-a", "alice", password, check_membership=refuse)
     assert checked == [account.local_account_id]
     assert store.account == account and store.save_count == 0
+
+
+class SourcePort:
+    """NexLoop review 2026-12-06 (0469): the optional per-request account+source lockout port."""
+
+    def __init__(self, store: AccountStore, *, locked: bool = False, fail_read: bool = False) -> None:
+        self.store = store
+        self.is_locked = locked
+        self.fail_read = fail_read
+        self.calls: list[str] = []
+
+    def locked(self, account: LocalAccount) -> bool:
+        self.calls.append("locked")
+        if self.fail_read:
+            raise RuntimeError("database down")
+        return self.is_locked
+
+    def record_failure(
+        self, command: RecordLocalAccountFailureCommand, *, operator: TrustedIdentityOperator
+    ) -> LocalAccount:
+        self.calls.append("record")
+        assert self.store.account is not None
+        self.store.account = self.store.account.model_copy(
+            update={"updated_at": command.failed_at, "revision": self.store.account.revision + 1}
+        )
+        return self.store.account
+
+    def clear(self, account: LocalAccount) -> None:
+        self.calls.append("clear")
+
+
+def _source_service(store: AccountStore, port: SourcePort, hasher: object | None = None) -> LocalAccountService:
+    return LocalAccountService(
+        store,
+        AuthenticationEvidenceAuthority(store=InMemoryAuthenticationEvidenceStore(clock=MutableClock())),
+        subject_repository=store,
+        tenant_id="tenant-a",
+        application_id="portal",
+        operator=_operator(),
+        password_hasher=hasher or _hasher(),
+        source_lockout=port,
+        failure_result_verifier=lambda before, after, failed_at, operator: after.revision == before.revision + 1,
+    )
+
+
+def test_a_locked_source_refuses_the_right_password_without_verifying_it():
+    hasher = CountingHasher()
+    store = AccountStore(_account(password_hash=EncodedPasswordHash(hasher.hash(VALID_PASSWORD))))
+    port = SourcePort(store, locked=True)
+    with pytest.raises(CredentialInvalid, match="^credentials are invalid$"):
+        _source_service(store, port, hasher).authenticate("tenant-a", "alice", VALID_PASSWORD)
+    assert port.calls == ["locked"] and store.save_count == 0 and store.failure_calls == 0
+    assert hasher.verify_count == 1  # the dummy verification only, as for an account-wide lock
+
+
+def test_source_failures_go_through_the_port_and_success_clears_it_after_membership():
+    hasher = _hasher()
+    store = AccountStore(_account(password_hash=EncodedPasswordHash(hasher.hash(VALID_PASSWORD))))
+    port = SourcePort(store)
+    service = _source_service(store, port, hasher)
+    with pytest.raises(CredentialInvalid):
+        service.authenticate("tenant-a", "alice", "wrong-password")
+    assert port.calls == ["locked", "record"] and store.failure_calls == 0
+
+    def refuse(candidate: LocalAccount) -> None:
+        raise CredentialInvalid("invalid login")
+
+    port.calls.clear()
+    with pytest.raises(CredentialInvalid):
+        service.authenticate("tenant-a", "alice", VALID_PASSWORD, check_membership=refuse)
+    assert port.calls == ["locked"]  # a membership refusal leaves the source state alone
+    port.calls.clear()
+    assert service.authenticate("tenant-a", "alice", VALID_PASSWORD).local_account_id == "account-1"
+    assert port.calls == ["locked", "clear"]
+
+
+def test_an_unreadable_source_state_is_unavailable_not_a_login():
+    hasher = _hasher()
+    store = AccountStore(_account(password_hash=EncodedPasswordHash(hasher.hash(VALID_PASSWORD))))
+    with pytest.raises(IdentityUnavailable):
+        _source_service(store, SourcePort(store, fail_read=True), hasher).authenticate("tenant-a", "alice", VALID_PASSWORD)
+
+
+def test_a_source_port_requires_a_durable_failure_verifier():
+    store = AccountStore(None)
+    with pytest.raises(ValueError, match="source_lockout requires failure_result_verifier"):
+        LocalAccountService(
+            store,
+            AuthenticationEvidenceAuthority(store=InMemoryAuthenticationEvidenceStore(clock=MutableClock())),
+            subject_repository=store,
+            tenant_id="tenant-a",
+            application_id="portal",
+            operator=_operator(),
+            source_lockout=SourcePort(store),
+        )
