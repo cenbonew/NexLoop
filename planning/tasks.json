@@ -5697,6 +5697,18 @@
         "ref": "4d1cc6793a7034cb132d9d26307cf5ae51c8de00",
         "summary": "ADR-049（派发时复用授权推导，已接受）与步骤 0：0960e4d4、4d1cc679，效果请求路径的分阶段计时。只加观测，不改授权判定。",
         "recorded_at": "2026-12-08T23:48:20+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "ac13c3f0af32b1883c36b4133887d38aa4c231d1",
+        "summary": "ADR-049 步骤 0 开发机剖析（3 个独立 Run：每次 effect_submit 客户端 SQL 90 条，intent 55 条，墙钟中位 193 ms）与步骤 1 首片：Run 证明输入请求内复用，开关默认关，实测 90→88 条。intent 目录信封复用实测 90→45 条后撤回：策略时间谓词只在 Python 侧评估，SQL 不重算。执行：Codex 写代码，调度在沙箱外跑 PG 测试（四文件 52 passed；74 文件宽回归 908 passed）；判定：L6 条件 PASS（2026-12-08T23:53:49Z）。stage 未测，门槛未达，任务仍 in_progress。",
+        "recorded_at": "2026-12-09T07:56:39+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "5b8971f1b8cb4a09346e6c49a5968720fe331f8c",
+        "summary": "按 L6 条件补 ADR-049 §9：策略中的 TrustedTimeRef 谓词不受 SQL 复核，A/B1 仅在规则不含时间谓词时可复用；ADR-028 末尾补注同步。开关保持默认关，stage 不开。",
+        "recorded_at": "2026-12-09T07:56:39+08:00"
       }
     ]
   },
