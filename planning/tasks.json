@@ -5218,6 +5218,12 @@
         "ref": "docs/implementation/browser-account-failure-progress.md",
         "summary": "补缺口：口令正确但租户内没有唯一有效成员资格的登录原先返回 401 而不留事件；现记录 local_authentication/membership_refused（原因、账号、修订），迁移 0468；记录失败时 503。本机红→绿：先 6 failed，后 49 passed；守卫 482 + 17 passed。执行者 Codex，判定者 L6（NX058-MEMBERSHIP-REFUSED PASS）。stage 尚未部署。",
         "recorded_at": "2026-12-08T09:51:04Z"
+      },
+      {
+        "type": "commit",
+        "ref": "bd3ac34301ba88a61cb07d49520f1fea6413b503",
+        "summary": "批 226e 合入 main 的哈希（check 第二次尝试 10141 passed / 0 failed / 0 skipped；第一次尝试有 1 项运行时回收测试失败，已保留记录），含本任务在该批的提交：成员口令登录拒绝事件与迁移 0468。本地、origin、控制器三端一致，origin/main..main 为 0。",
+        "recorded_at": "2026-12-08T23:48:20+08:00"
       }
     ]
   },
@@ -5673,6 +5679,12 @@
         "ref": "913a03cebbabedbd980e5d0aba611c41499d79bb",
         "summary": "批 225 合入 main 的哈希，含本任务在该批的提交。",
         "recorded_at": "2026-12-08T09:51:04Z"
+      },
+      {
+        "type": "commit",
+        "ref": "4d1cc6793a7034cb132d9d26307cf5ae51c8de00",
+        "summary": "ADR-049（派发时复用授权推导，已接受）与步骤 0：0960e4d4、4d1cc679，效果请求路径的分阶段计时。只加观测，不改授权判定。",
+        "recorded_at": "2026-12-08T23:48:20+08:00"
       }
     ]
   },
@@ -5706,6 +5718,12 @@
         "ref": "scripts/acceptance/nx065_oidc_acceptance.py",
         "summary": "验收驱动的组声明名改为可配置（缺省 groups，格式同产品的 group_claim 规则），以适配保留 groups 声明名的托管 IdP。执行者 Codex，判定者 L6（NX065-GROUP-CLAIM PASS）。托管 IdP 的 stage 验收仍待执行。",
         "recorded_at": "2026-12-08T09:51:04Z"
+      },
+      {
+        "type": "commit",
+        "ref": "867c0c22edcbafa5bf8db19e4948c34418ea7b38",
+        "summary": "工作台 SSO 的 stage 部署准备四个提交：cdb01dc5、d6d16f16、909f1953、867c0c22：应用命名空间的可选 OIDC 提供方出口白名单（拒绝非全局地址，规则缺失时计数读取失败）、stage compose 的私有环境开关、SSO 文件的专用 secrets 目录（与部署门兼容）。本机相关测试通过；stage 启用仍待负责人确认部署步骤后执行。",
+        "recorded_at": "2026-12-08T23:48:20+08:00"
       }
     ]
   },
