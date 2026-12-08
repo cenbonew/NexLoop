@@ -6,9 +6,9 @@
 
 `scripts/ci/check` 改为依次调用 `scripts/ci/stages/` 下的阶段脚本。各阶段共用 `lib.sh`：严格模式、切换到仓库根目录，以及 `WORKSPACE_BUILD_TESTS` 列表。
 
-| 阶段脚本 | 内容（与原脚本逐行相同） | JUnit |
+| 阶段脚本 | 内容 | JUnit |
 |---|---|---|
-| `dependency-python.sh` | `uv sync --frozen`、预热构建后端与索引 | — |
+| `dependency-python.sh` | `uv sync --frozen`、构建 wheel、按哈希安装依赖：各步先读缓存，离线失败才联网执行该步一次。导出锁定依赖和创建临时环境全程离线 | — |
 | `static.sh` | publication、pi_source、definer、contracts、handoff、ci_isolation、public_files | — |
 | `dependency-node.sh` | Node 24 检查、`pnpm install --frozen-lockfile` | — |
 | `licenses.sh` | `check_licenses.py --check` | — |
