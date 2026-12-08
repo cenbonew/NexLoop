@@ -1,7 +1,10 @@
 """NX-031 slice 2 on clean catalog PostgreSQL: manifest consumers set up and enrolled on the actual multi-consumer relay chain,
 small scale. The production MessageRelay (run profile mode) claims every customer's message with that customer's own profile."""
+import hashlib
 import importlib.util
 import json
+import sys
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -45,6 +48,22 @@ def test_manifest_consumers_enroll_and_the_relay_routes_each_with_its_own_profil
             assert props['consumer_id']==consumer and props['control_id']==people[consumer]['control']
 
 
+def _context_sql_site(frame):
+    """Innermost project caller and the part of the v6 assembly that requested it."""
+    caller = None
+    while frame:
+        module = frame.f_globals.get('__name__', '')
+        name = frame.f_code.co_name
+        if module.startswith(('nexloop_eios.', 'eios.')):
+            if caller is None:
+                caller = f'{module}.{frame.f_code.co_qualname}:{frame.f_lineno}'
+            if name in ('_read_catalog', '_run_proofs', 'collect', 'put_artifact', '_snapshot',
+                        'bind', '_finalize', '_claim_request', '_semantic_read', 'lane_choice'):
+                return f'{name} / {caller}'
+        frame = frame.f_back
+    return caller or 'driver'
+
+
 def profile_message(relay,monkeypatch):
     """Count client SQL executions (excluding implicit transaction control and nested SQL) during one queued message."""
     from threading import Lock
@@ -52,22 +71,36 @@ def profile_message(relay,monkeypatch):
     import psycopg
 
     steps = {}
+    profiling_context = False
+    context_calls, repeats = Counter(), Counter()
+    occurrences = {}
     sql_count = previous_count = 0
     lock = Lock()
     original_execute = psycopg.Cursor.execute
     original_mark = relay._mark
 
-    def execute(cursor, *args, **kwargs):
+    def execute(cursor, query, params=None, **kwargs):
         nonlocal sql_count
         with lock:
             sql_count += 1
-        return original_execute(cursor, *args, **kwargs)
+            if profiling_context:
+                site = _context_sql_site(sys._getframe(1))
+                # Adapt locally using this connection. Only counts and code locations leave the profiler.
+                rendered = psycopg.ClientCursor(cursor.connection).mogrify(query, params)
+                key = (str(query), hashlib.sha256(rendered.encode()).digest())
+                context_calls[site] += 1
+                sites = occurrences.setdefault(key, Counter())
+                if sites:
+                    repeats[site] += 1
+                sites[site] += 1
+        return original_execute(cursor, query, params, **kwargs)
 
     def mark(step):
-        nonlocal last, previous_count
+        nonlocal last, previous_count, profiling_context
         now = perf_counter()
         with lock:
             current = sql_count
+            profiling_context = step == 'effect_bind'
         steps[step] = {'ms': round((now - last) * 1000, 3), 'sql': current - previous_count}
         previous_count, last = current, now
         original_mark(step)
@@ -80,8 +113,17 @@ def profile_message(relay,monkeypatch):
         elapsed = perf_counter() - started
     assert steps['context_prepare']['sql'] > 0
     assert list(steps)[-4:] == ['route_authorize', 'runtime_accept', 'ack', 'release']
-    print(json.dumps({'total_ms': round(elapsed * 1000, 3), 'client_sql': sql_count,
+    assert sum(context_calls.values()) == steps['context_prepare']['sql']
+    breakdown = {site: {'sql': count, 'same_statement_and_params_again': repeats[site]}
+                 for site, count in context_calls.most_common()}
+    repeated_groups = [sites for sites in occurrences.values() if sites.total() > 1]
+    print(json.dumps({'context_sql_by_caller': breakdown, 'identical_call_groups': repeated_groups,
+                      'total_ms': round(elapsed * 1000, 3), 'client_sql': sql_count,
                       'steps_by_time': dict(sorted(steps.items(), key=lambda item: -item[1]['ms']))}))
+
+    # Task 19 measured 238. Two catalog projections remove 38 checkout probes, 38 role
+    # checks and 19 unit openings. This structural budget awaits a new PG profile.
+    assert steps['context_prepare']['sql'] <= 143
 
 
 def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy(assembled_message,admin,tmp_path,monkeypatch):
@@ -103,6 +145,40 @@ def test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strate
             assert relay.run_once()=='queued'
     versions=[r[0] for r in admin.execute("select pack_text::jsonb->>'schema_version' from runtime.nexloop_context_artifact_bindings where tenant_id=%s",(f['original']['tenant'],)).fetchall()]
     assert versions==['nexloop.context-pack.v6']*2,versions
+
+
+def test_next_message_refuses_a_changed_offering_revision(assembled_message, admin, tmp_path):
+    import pytest
+    from nexloop_eios.message_relay import MessageRelayUnavailable
+    from test_context_v6_pg import STRATEGY, owner, seed_strategy
+
+    record, _ = (json.loads(line) for line in S.lines(31, 1))
+    conversation = record['conversations'][0]
+    conversation['messages'] = [conversation['messages'][0], {'body': 'Second message'}]
+    with chain_tenant(assembled_message, tmp_path) as (api, uow):
+        chain = LoadChain(assembled_message, admin, api, uow)
+        loaded = chain.load([record])
+        assert loaded['messages'] == 2
+        offering = loaded['people'][0][1]['offering']
+        seed_strategy(admin, chain.tenant, STRATEGY)
+        vault_dir = tmp_path / 'vault'
+        vault_dir.mkdir(mode=0o700)
+        with RunCredentialVault(vault_dir) as vault:
+            relay = _relay(api, chain, vault, context_strategy='recent_plus_required')
+            assert relay.run_once() == 'queued'
+            with admin.transaction():
+                owner(admin, chain.tenant)
+                updated = admin.execute(
+                    "update ontology.objects set properties=jsonb_set(properties,'{title}',to_jsonb(%s::text)), "
+                    "nexloop_revision=nexloop_revision+1 "
+                    "where tenant_id=%s and world='real' and object_id=%s returning nexloop_revision",
+                    ('Revised offering', chain.tenant, offering)).fetchone()
+                assert updated == (2,)
+            with pytest.raises(MessageRelayUnavailable):
+                relay.run_once()
+            assert relay._context_diagnostic == ('ValueError', 'offering_revision_conflict')
+    assert admin.execute('select count(*) from runtime.nexloop_context_artifact_bindings').fetchone() == (1,)
+    assert admin.execute('select count(*) from runtime.jobs').fetchone() == (1,)
 
 
 def test_the_relay_records_each_step_of_a_queued_message(assembled_message,admin,tmp_path,monkeypatch):
@@ -133,9 +209,9 @@ def test_the_relay_records_each_step_of_a_queued_message(assembled_message,admin
     assert abs(first['total']['max_ms']-steps)<=1.0+0.001*steps  # the steps add up to the total (rounding only)
 
 
-def _relay(api,chain,vault):
+def _relay(api,chain,vault,**options):
     return MessageRelay(route=api.authenticate(chain.route_token,world='real'),source=api.authenticate(chain.source_token,world='real'),
-                        planner=api.authenticate(chain.planner_token,world='real'),executor_token=chain.executor_token,vault=vault,run_profile=chain.run_profile)
+                        planner=api.authenticate(chain.planner_token,world='real'),executor_token=chain.executor_token,vault=vault,run_profile=chain.run_profile,**options)
 
 
 @contextmanager
