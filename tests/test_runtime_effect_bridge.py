@@ -115,3 +115,64 @@ def test_actual_https_bridge_maps_conflict_409_and_denial_without_private_output
             for response in (first,conflict,denied):
                 assert all(run.token not in response.text for run in fixture['runs'])
                 assert '_run_digest' not in response.text and 'parameters' not in response.json()
+
+
+def test_profiled_guard_matches_plain_sql_receipt_rows_and_public_conflict(runtime_effect_plan, admin, tmp_path, monkeypatch, caplog):
+    """Count the driver independently on equivalent warm replays of the same committed request."""
+    import json
+    import psycopg
+    from nexloop_eios.backend import open_backend
+    from nexloop_eios.effect_profile import ProfileConnection
+
+    f = runtime_effect_plan
+    plain = f['worker']
+    assert plain._backend._pool.connection_class is not ProfileConnection
+    config = dict(f['worker_spawn'])
+    token, world = config.pop('token'), config.pop('world')
+    config['artifact_root'] = tmp_path / 'profile-artifacts'
+    body = dict(activation_ref=f['activations'][0], command=f['commands'][0], parameters={'message': 'service'})
+    def submit(worker):
+        return worker.runtime_effect_tool(tool_operation='submit', **body)
+
+    receipt = submit(plain)
+    def written():
+        tables = ('runtime.nexloop_effect_intents', 'runtime.nexloop_effect_outbox', 'runtime.nexloop_effect_submissions',
+                  'runtime.nexloop_effect_control_reservations')
+        return [admin.execute('select * from ' + table).fetchall() for table in tables], ledger(admin)
+
+    rows = written()
+    monkeypatch.setenv('NEXLOOP_EFFECT_PROFILE', '1')
+    with open_backend(**config) as backend:
+        observed = backend.authenticate(token, world=world)
+        assert observed._backend._pool.connection_class is ProfileConnection
+        assert submit(observed) == receipt
+        trips = []
+        original_execute = psycopg.Cursor.execute
+        original_command = psycopg.Connection._exec_command
+
+        def execute(cursor, *args, **kwargs):
+            trips.append('execute')
+            return original_execute(cursor, *args, **kwargs)
+
+        def command(db, *args, **kwargs):
+            trips.append('command')
+            return original_command(db, *args, **kwargs)
+
+        monkeypatch.setattr(psycopg.Cursor, 'execute', execute)
+        monkeypatch.setattr(psycopg.Connection, '_exec_command', command)
+        caplog.clear()
+        assert submit(plain) == receipt
+        baseline = len(trips)
+        assert baseline > 0 and not any(r.name == 'nexloop_eios.effect_profile' for r in caplog.records)
+        trips.clear()
+        assert submit(observed) == receipt
+        messages = [r.getMessage() for r in caplog.records if r.name == 'nexloop_eios.effect_profile']
+        assert len(messages) == 1
+        stages = json.loads(messages[0].removeprefix('effect_submit_profile '))['stages']
+        assert sum(v['sql_count'] for v in stages.values()) == len(trips) == baseline
+        assert written() == rows
+        for worker in (plain, observed):
+            with pytest.raises(EffectIntentConflict) as error:
+                worker.runtime_effect_tool(tool_operation='submit', **{**body, 'parameters': {'message': 'changed'}})
+            assert (error.value.http_status, error.value.code) == (409, 'intent_payload_conflict')
+            assert written() == rows

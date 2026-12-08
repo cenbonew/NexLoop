@@ -182,3 +182,39 @@ from c, unnest(array[0.5,0.95,0.99]) q where cum >= q*tot group by q order by q;
    - `tool_error` 只在 `toolCode` 从工具结果的文字里找不到任何错误码时出现，例如返回的 isError 结果不是 `{code}` JSON。
 
    两种情况都不会带出任何文字。三方用的字面值由 `tests/test_effect_request_metrics_pg.py` 钉住。部署单：`docs/release/run-nx064-effect-request-metrics.md`。
+
+### ADR-049 步骤 0 · guard 分段剖析
+
+在 guard 进程启动前设置 `NEXLOOP_EFFECT_PROFILE=1`；默认关闭。每次效应请求由 `_FreshGuard` 重新认证并进入
+`RuntimeActivationPort.effect_tool` 时，运维日志产生一条 `effect_submit_profile`
+或 `effect_find_profile` 消息，参数校验失败且操作未知时标作 `effect_invalid_profile`。
+样本表和 Host 门槛仍沿用原口径。按环境分别保存日志并执行：
+
+```sh
+PYTHONPATH=packages/eios-core/src python scripts/acceptance/nx064_effect_profile.py guard.log
+```
+
+输出中每个阶段一行数据。成功 submit 参与时延统计，失败请求单独计数。
+`count` 是到达该阶段的成功样本数，`p50_ms` 为中位数，`p99_bucket` 和
+`p99_upper_ms` 沿用 NX-064 直方图边界（溢出桶上界为 null）。
+`share_pct` 以成功请求各阶段累计墙钟时间之和为分母，
+`sql_per_request` 和 `connection_setup_ms_per_request` 为对应阶段的均值。
+没有成功样本时表为空，退出码为 2。
+
+`authenticate` 包含 guard 读取当前凭据与认证（直接调用已认证端口时无此阶段），
+`validate` 从工具入口开始，`connect` 涵盖首次取连接及开启事务，
+`resolve` 涵盖角色核验、hint、resolve 与 Run 身份，`run_lock` 为 Run 锁，
+`guard_before` 涵盖首轮证明、信封、执行锁与 authorize，`intent` 涵盖写入或查询，
+`guard_after` 涵盖末轮证明、执行锁与 authorize，`receipt` 检查回执，`commit` 涵盖事务提交。
+失败时的事务清理计入当时的阶段，回滚后写入范围拒绝记录单列为 `record_denial`。
+
+`sql_count` 计入客户端 execute、取连接探活与驱动发出的事务命令，含失败尝试。
+SQL 函数内部的派生次数须另测。请求通过池复用空闲连接；物理建连由池工作线程完成。
+`connection_setup_ms` 单列该物理连接在请求期间建立、首次交给本请求时的重叠耗时；
+池中原有连接计零。它是归因字段，不能与阶段墙钟相加。后台未交付的连接尝试、
+HTTP 请求解析及 Host 发起的 TLS 握手均在此计时范围之外。
+
+`guard_after_refusals` 汇总全部 submit，包括回滚的请求。能由服务端明确区分的拒绝按
+证明到期、目录摘要变化、事实摘要变化、租约或 Run 时限到期计数。共用一条 SQL 拒绝消息的
+租约或绑定失败归入 `lease_or_binding_denied`，其他不明确的拒绝归入 `other`。
+数据库连接错误与锁超时计作请求失败。此表用于定位开销，门槛判定仍使用 Host 样本。

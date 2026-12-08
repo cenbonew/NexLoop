@@ -62,8 +62,18 @@ def verify_application_role(connection):
 @contextmanager
 def open_core(database_url: str, pool_max_size: int = 4):
     # pool_max_size is explicit (NX-049): LifecycleLock admits pool_max_size // 2 requests.
-    pool: ConnectionPool = create_pool(StorageSettings(database_url=database_url, pool_max_size=pool_max_size), open_pool=True)
+    settings = StorageSettings(database_url=database_url, pool_max_size=pool_max_size)
+    from nexloop_eios.effect_profile import enabled
+    profile = enabled()
+    pool: ConnectionPool = create_pool(settings, open_pool=not profile)
     try:
+        if profile:
+            from nexloop_eios.effect_profile import ProfileConnection
+            pool.connection_class = ProfileConnection
+            try:
+                pool.open(wait=True, timeout=settings.connect_timeout_seconds)
+            except Exception:
+                raise StorageUnavailable("PostgreSQL storage is unavailable") from None
         pool.wait(timeout=10)
         with pool.connection() as connection:
             verify_application_role(connection)
