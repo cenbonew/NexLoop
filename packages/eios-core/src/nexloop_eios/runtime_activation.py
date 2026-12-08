@@ -116,21 +116,59 @@ class RuntimeActivationPort:
         if session.run_context is not None:raise AuthorizationUnavailable('runtime activation unavailable')
         self.pool,self.session,self.signer=pool,session,signer
 
-    def _proof(self,session,target):
-        entries=[];query=session.query(resource_id=target,resource_type=ResourceType.ACTION,operation=Operation.EXECUTE)
-        decision=AuthorizationDecisionService().decide_resolved(resolve_authority(self.pool,session,query,entries))
-        if not decision.allowed or not decision.authoritative or decision.obligations:raise AuthorizationUnavailable('runtime activation unavailable')
-        return {'tenant_id':session.authentication.tenant_id,'principal_id':session.authentication.subject_principal_id,'credential_id':session.authentication.credential_id,
-            'directory_hash':session.directory_hash,'world':session.world,'resource_id':target,'action_resource':target,'operation':'execute',
-            'expires_at':min(decision.expires_at,datetime.now(UTC)+SIGNED_COMMAND_TTL).isoformat(),'facts':sorted(entries,key=lambda r:(r['kind'],r['key']))}
+    def _proof(self, session, target):
+        proof, _ = self._proof_and_context(session, target)
+        return proof
 
-    def _run_proofs(self,run):
+    def _proof_and_context(self, session, target):
+        entries = []
+        query = session.query(resource_id=target, resource_type=ResourceType.ACTION, operation=Operation.EXECUTE)
+        context = resolve_authority(self.pool, session, query, entries)
+        decision = AuthorizationDecisionService().decide_resolved(context)
+        if not decision.allowed or not decision.authoritative or decision.obligations:
+            raise AuthorizationUnavailable('runtime activation unavailable')
+        proof = {
+            'tenant_id': session.authentication.tenant_id,
+            'principal_id': session.authentication.subject_principal_id,
+            'credential_id': session.authentication.credential_id,
+            'directory_hash': session.directory_hash,
+            'world': session.world,
+            'resource_id': target,
+            'action_resource': target,
+            'operation': 'execute',
+            'expires_at': min(decision.expires_at, datetime.now(UTC) + SIGNED_COMMAND_TTL).isoformat(),
+            'facts': sorted(entries, key=lambda r: (r['kind'], r['key'])),
+        }
+
+        return proof, context
+
+    def _build_run_input(self, reader, run, target, *, capture=None):
+        name, version = target.removeprefix('eios:action:').rsplit(':', 1)
+        definition = reader.get(name, int(version))
+        if capture is None:
+            return definition, self._proof(run, target)
+        proof, context = self._proof_and_context(run, target)
+        # A time predicate can change before either the policy hash or proof expiry.
+        # The resolver has already verified the exact canonical bytes of every AST.
+        try:
+            reusable = all(b'"trusted_time"' not in rule.canonical_ast_utf8 for rule in context.policies.rules)
+        except Exception:
+            reusable = False  # Missing eligibility evidence takes the counted individual path.
+        if reusable:
+            capture.proofs[target] = proof
+            capture.definitions[target] = definition
+        return definition, proof
+
+    def _run_proofs(self, run, *, capture=None):
         from nexloop_eios.action_definitions import PostgresActionDefinitionReader
-        if run.run_context is None:raise AuthorizationUnavailable('runtime activation unavailable')
-        reader=PostgresActionDefinitionReader(self.pool,run,self.signer);proofs=[]
+
+        if run.run_context is None:
+            raise AuthorizationUnavailable('runtime activation unavailable')
+        reader = PostgresActionDefinitionReader(self.pool, run, self.signer)
+        proofs = []
         for target in sorted(run.run_context.allowed_resources):
-            name,version=target.removeprefix('eios:action:').rsplit(':',1);reader.get(name,int(version))
-            proofs.append(self._proof(run,target))
+            _, proof = self._build_run_input(reader, run, target, capture=capture)
+            proofs.append(proof)
         return proofs
 
     def _signed(self,queue,verb,*,proof=None,protocol='nexloop-runtime-activation-v1',limit=1048576,context_artifact_proof=None,context_catalog_envelope=None,context_role_envelope=None,context_relationship_envelopes=None,context_formal_reads=None,**parameters):
@@ -333,7 +371,7 @@ class RuntimeActivationPort:
         from nexloop_eios.effect_intents import EffectIntentPort,EffectIntentConflict,unavailable
         # Operator-only diagnosis of a fail-closed outcome (never on the wire): which
         # step failed, how long the request ran, and whether the Run deadline passed.
-        started=time.monotonic();stage='validate';run=None
+        started=time.monotonic();stage='validate';run=None;inputs=None
         try:
             if tool_operation not in ('submit','find'):raise ValueError()
             from nexloop_eios.effect_contexts import EFFECT_ACTIONS
@@ -366,8 +404,13 @@ class RuntimeActivationPort:
                 # removes the 0039 execution-marker / row-lock cycle between concurrent guards.
                 stage=effect_profile.stage('run_lock')
                 db.execute('select pg_advisory_xact_lock(hashtextextended(%s,0))',('nexloop-role-effect:'+run.run_context.run_id,))
+                from nexloop_eios.effect_request_inputs import RequestInputs
+
+                inputs = RequestInputs.configured() if tool_operation == 'submit' else None
+
                 def guard():
-                    envelope=self._signed(queue,'authorize',**binding,run_proofs=self._run_proofs(run),context_artifact_proof=self._context_read_proof(resolved),context_catalog_envelope=self._context_catalog_envelope(resolved),context_role_envelope=__import__('nexloop_eios.role_runs',fromlist=['role_envelope_for_run']).role_envelope_for_run(self.pool,self.signer,self.session.world,resolved['_run_digest']),context_relationship_envelopes=self._context_relationship_envelopes(resolved),context_formal_reads=self._context_formal_envelopes(resolved))
+                    proofs = self._run_proofs(run, capture=inputs) if inputs else self._run_proofs(run)
+                    envelope=self._signed(queue,'authorize',**binding,run_proofs=proofs,context_artifact_proof=self._context_read_proof(resolved),context_catalog_envelope=self._context_catalog_envelope(resolved),context_role_envelope=__import__('nexloop_eios.role_runs',fromlist=['role_envelope_for_run']).role_envelope_for_run(self.pool,self.signer,self.session.world,resolved['_run_digest']),context_relationship_envelopes=self._context_relationship_envelopes(resolved),context_formal_reads=self._context_formal_envelopes(resolved))
                     # Built before the lock; the execution lock comes before any row lock of the guard.
                     _execution_lock(db,run.run_context.run_id)
                     result=self._execute(db,envelope)
@@ -382,34 +425,56 @@ class RuntimeActivationPort:
                         if reused:forget_run_envelopes(resolved['_run_digest'])
                         raise
                 stage=effect_profile.stage('intent')
-                receipt=EffectIntentPort(self.pool,run,self.signer,action=action)._execute_in_transaction(
-                    db,tool_operation,action_version=effect_version,runtime_refs={'consumer_ref':command['consumer_ref'],
-                        'goal_version_ref':command['goal_version_ref']},**arguments)
+                port = EffectIntentPort(self.pool, run, self.signer, action=action)
+
+                def intent(reuse=None):
+                    options = {'inputs': reuse} if reuse is not None else {}
+                    return port._execute_in_transaction(
+                        db,
+                        tool_operation,
+                        action_version=effect_version,
+                        runtime_refs={'consumer_ref': command['consumer_ref'], 'goal_version_ref': command['goal_version_ref']},
+                        **arguments,
+                        **options,
+                    )
+
+                receipt = inputs.attempt(db, lambda: intent(inputs), intent) if inputs else intent()
                 stage=effect_profile.stage('guard_after')
-                # ADR-028 (0173): the final recheck after the intent is the activation core only (credential, Run proofs and
-                # source authority, lease and fencing, binding, not_after); the Context was fully verified by guard_before
-                # in this transaction. No Context envelope is built or sent.
-                final=self._signed(queue,'authorize',**binding,final_recheck=True,run_proofs=self._run_proofs(run))
-                _execution_lock(db,run.run_context.run_id)
-                checked=self._execute(db,final)
-                if checked.get('authorized') is not True or checked.get('ever_execution_authorized') is not True or 'context_artifact' in checked:raise ValueError()
+
+                def final_guard(proofs):
+                    final = self._signed(queue, 'authorize', **binding, final_recheck=True, run_proofs=proofs)
+                    _execution_lock(db, run.run_context.run_id)
+                    checked = self._execute(db, final)
+                    if checked.get('authorized') is not True or checked.get('ever_execution_authorized') is not True or 'context_artifact' in checked:
+                        raise ValueError()
+
+                def original_guard():
+                    return final_guard(self._run_proofs(run))
+
+                if inputs:
+                    inputs.attempt(db, lambda: final_guard(inputs.final_proofs(self, run)), original_guard)
+                else:
+                    original_guard()
                 stage=effect_profile.stage('receipt')
                 keys={'intent_id','receipt_id','state','payload_digest','provider_payload_digest','scope','business_action_success'}
                 if type(receipt) is not dict or set(receipt)!=keys or receipt['scope']!='effect_intent' or receipt['business_action_success'] is not False:raise ValueError()
                 response={'run_id':command['run_id'],'receipt':receipt}
                 stage=effect_profile.stage('commit')
             return response
-        except EffectIntentConflict:raise
+        except EffectIntentConflict:
+            raise
         except CatalogScopeDenied:
             # Original attempted submission transaction has already rolled back.
             # Recompute independent current Source record EXECUTE + catalog READ
             # and original opaque Run guard before committing an operational fact.
             from nexloop_eios.scope_denials import record_runtime_scope_denial
+
             effect_profile.stage('record_denial')
-            denial=record_runtime_scope_denial(self,activation_ref=activation_ref,command=command,
-                parameters=parameters,request_scope=request_scope)
+            denial = record_runtime_scope_denial(self, activation_ref=activation_ref, command=command, parameters=parameters, request_scope=request_scope)
             raise CatalogScopeDenied(denial['scope']) from None
         except Exception as error:
             if stage == 'guard_after':
                 effect_profile.guard_after_error(error)
-            raise unavailable(error,stage=stage,deadline=None if run is None else run.expires_at,started=started) from None
+            raise unavailable(error, stage=stage, deadline=None if run is None else run.expires_at, started=started) from None
+        finally:
+            if inputs is not None: inputs.report()

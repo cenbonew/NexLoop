@@ -218,3 +218,145 @@ HTTP 请求解析及 Host 发起的 TLS 握手均在此计时范围之外。
 证明到期、目录摘要变化、事实摘要变化、租约或 Run 时限到期计数。共用一条 SQL 拒绝消息的
 租约或绑定失败归入 `lease_or_binding_denied`，其他不明确的拒绝归入 `other`。
 数据库连接错误与锁超时计作请求失败。此表用于定位开销，门槛判定仍使用 Host 样本。
+
+### Development machine（开发机）采样
+
+`tests/test_nx064_request_profile_pg.py` 使用真实 PostgreSQL 的目录与消息夹具，
+为三个独立 Run 分别采集首次 submit。入口为已认证的 worker，计时从 `validate` 开始。
+在项目虚拟环境中，从仓库根目录运行：
+
+```sh
+export LC_ALL=C.UTF-8 PYTHONPATH=$PWD/packages/eios-core/src NEXLOOP_EFFECT_PROFILE=1
+set -o pipefail
+python -m pytest -x -q -s tests/test_nx064_request_profile_pg.py | tee /tmp/c37-effect-profile.log
+python scripts/acceptance/nx064_effect_profile.py /tmp/c37-effect-profile.log
+```
+
+#### Development machine，三个独立 Run（n=3）
+
+三个 Run 的首次 submit 均已提交。每个 Run 的 SQL 条数逐阶段相同。总耗时先按请求求和，再取中位数及范围。
+
+| 阶段 | 墙钟中位数 ms | 墙钟最小–最大 ms | 客户端 SQL 中位数［最小–最大］ |
+|---|---:|---:|---:|
+| validate | 0.0581 | 0.0532–0.0590 | 0［0–0］ |
+| connect | 0.0657 | 0.0596–0.0733 | 2［2–2］ |
+| resolve | 10.8484 | 10.6472–11.7329 | 9［9–9］ |
+| run_lock | 0.0672 | 0.0528–0.0850 | 1［1–1］ |
+| guard_before | 59.3954 | 57.1123–60.6088 | 17［17–17］ |
+| intent | 113.7481 | 112.8960–115.1442 | 55［55–55］ |
+| guard_after | 8.9869 | 8.9014–9.1109 | 5［5–5］ |
+| receipt | 0.0041 | 0.0041–0.0044 | 0［0–0］ |
+| commit | 0.5834 | 0.5600–0.6316 | 1［1–1］ |
+| 合计 | 193.0786 | 191.1387–197.2766 | 90［90–90］ |
+
+每请求各阶段的 Python 调用次数如下。三次请求均只含一个 Action 版本。
+
+| 计数项 | guard_before | intent | guard_after |
+|---|---:|---:|---:|
+| `_run_proofs` | 1 | 0 | 1 |
+| `nexloop_read_action_bundle`，`nexloop.service.request:1` | 1 | 1 | 1 |
+| `_context_catalog_envelope` 取信封 | 1 | 0 | 0 |
+| `catalog_envelope_from_hint` / 内层 `_catalog_envelope` 实际构造（各自） | 0 | 1 | 0 |
+
+创建 activation 时的 start 授权已预热 Run 的目录信封。三个请求的
+`guard_after_refusals` 在 proof_expired、directory_hash_changed、fact_digest_changed、
+lease_or_run_expired、lease_or_binding_denied 和 other 六个原因上均为 0。
+stage 环境的阶段数字和 SQL 函数内部的派生次数尚未测量。
+
+#### 步骤 1 的开关与验证
+
+`NEXLOOP_EFFECT_RUN_INPUT_REUSE=1` 捕获本次首轮守卫成功构造的 Action 定义和 Run
+EXECUTE 证明。intent 按 Action 版本取用，末次守卫按 Run 允许列表逐个取用；剩余寿命
+不足 5 秒时走原构造路径。若已验证的策略 AST 含 trusted_time，两个阶段均走原路径，
+重新读取定义和构造证明。该开关默认关闭，仅适用于 submit。目录项因下述 SQL 复查缺口撤回；
+设置原候选开关 `NEXLOOP_EFFECT_INTENT_CATALOG_REUSE` 也会执行原有目录读取，含显式范围。
+前后守卫、preflight 和 intent SQL 仍执行。
+
+启用复用的 intent 和末次守卫各有自己的保存点。复用输入遭 SQL 拒绝时先回滚该次
+尝试，再用原路径执行一次。SQL 提交结果不明、连接故障或死锁不能据此重发请求。
+请求内累计的数字按 `action_definition`、`run_proof` 输出；
+启用步骤 0 时在 profile 的 `reuse`，否则为 `effect_reuse_counts`。字段包括
+`reuse_hits`、`reuse_misses`、`short_lifetime_rebuilds`、`fallback_targets`、
+`reuse_refused_then_rebuilt`、`rebuilt_allowed`。计数为零的字段可省略。
+出现关闭时拒绝、开启时放行的样本，按 ADR-049 §7.5 立即关闭对应开关。
+
+开发机 run2 的候选实现历史实测。无显式范围，两臂均返回 200。目录及组合两行记录撤回前的实现，当前版本只保留符合条件的 Run 复用。
+
+| 开启项 | intent 关→开 | guard_after 关→开 | 正常提交重放总数 关→开 | 首写夹具总数 关→开 | 业务净省 |
+|---|---:|---:|---:|---:|---:|
+| Run | 55→54 | 5→4 | 90→88 | 91→88 | 2 |
+| 目录 | 55→10 | 5→5 | 90→45 | 91→45 | 45 |
+| 两项 | 55→7 | 5→4 | 90→41 | 91→41 | 49 |
+
+首写对照的关闭臂强制回滚，为开启臂留下相同的初始状态。其收尾实测 2 条，正常提交为 1 条。
+psycopg 在外层 ROLLBACK 后清空已准备语句的缓存，有已准备语句时再发 DEALLOCATE ALL。
+首写原始差 3、46、50 各包含一次夹具清理。对照测试单独记录收尾命令，并逐阶段验证差值。
+Run 项去掉 intent 的定义读取 3 条和末次守卫的证明构造 3 条；每个启用复用的阶段支付一对
+SAVEPOINT / RELEASE。两项同时启用时共用 intent 的保存点。
+
+##### 无显式范围的 intent 目录读取逐项核对
+
+三份 profile 均将 47 条归到 `catalog_envelope_from_hint`，其中 44 条归到嵌套的
+`_catalog_envelope`。下表按该夹具的 configured READ 路径和驱动调用拆开这 47 条。
+其中只有 3 条是读取身份或事实的 SELECT；其余 44 条用于事务和保存点。复用新增 intent
+保存点的两条命令，净省 45。源码与采样的 helper 总数相符，本轮日志没有记录逐条 SQL 文本。复跑的 `NX064_BASELINE.catalog_statements` 按语句类别独立计数，校验三条 SELECT、三对 BEGIN/COMMIT 和十九对 SAVEPOINT/RELEASE。连接角色已在本请求中核验，这 47 条中没有额外的角色查询。
+
+| 构造位置 | 消失的客户端命令（每请求） | 同一写事务中的复查 |
+|---|---|---|
+| `_catalog_source → _identity` | BEGIN、一次 `nexloop_service_identity_snapshot` SELECT、COMMIT，共 3 条 | 0453 的 `nexloop_effect_catalog_hint` / `nexloop_effect_catalog_metadata_v0401` 从活跃 Run 取 Source，重新取身份。0178 的 `nexloop_service_catalog_scope` 再用该摘要调用 `nexloop_service_identity_snapshot`，核对 real world、非 Run、service 身份并取得租户和主体。 |
+| ServiceOffering 的对象及 12 个属性 | 一次只读 REPEATABLE READ 的 BEGIN、一条合并 SELECT、13 对 SAVEPOINT / RELEASE、COMMIT，共 29 条 | 0178 的 `nexloop_service_catalog_scope` 检查对象 ID 和精确字段集。0191 的 `nexloop_read_object` 验对象 READ 签名、锁当前对象、匹配每个字段自己的 PROPERTY READ，并再次断言 OBJECT READ。 |
+| ConsumerServiceOffering 的对象及 5 个属性 | 同样的 BEGIN、一条合并 SELECT、6 对 SAVEPOINT / RELEASE、COMMIT，共 15 条 | 同一组 0178 / 0191 函数逐一验证绑定对象及其字段。0178 的 `nexloop_assert_service_offering` 还核对 Consumer、Source、offering、绑定版本、有效期及请求范围。 |
+
+两条合并 SELECT 各包含 `nexloop_service_identity_snapshot`、`clock_timestamp()` 和
+`nexloop_load_authority_facts`（0192）。加载器按缺少的键批取快照。对每个对象或属性，
+授权输入包括 subject、membership、actor、authentication、application、subject_authority、
+revision、resource_graph、grants、scope、controls、policies；已在请求内取得的身份事实可复用。
+0178 要求 offering 字段为 active、allowed_discounts、allowed_guarantees、content_kind、
+currency、delivery_action、eligibility、evidence_kind、price_amount、service_code、title、
+valid_until；绑定字段为 active、consumer_id、offering_id、offering_revision、source_principal。
+
+两个对象共 19 份 READ 权威输入。0191 对每个对应目标调用 `nexloop_assert_read_authority`。
+该夹具走 configured 分支，其实际核对函数体是 0192 的
+`nexloop_assert_read_authority_inner_before_erasure_v0142`：锁凭据，比对当前
+tenant、principal、credential、world、directory_hash、目标及操作；0033 的
+`nexloop_fact_coverage` 检查事实种类；随后按 kind/key 锁行，经
+`nexloop_load_authority_fact_snapshot_with_identity` 重算并逐一比对 record_hash。
+SQL 在入口和尾部用数据库时钟检查证明期限，尾部重取身份和租户版本。0107 的语句内
+memo 仅在相同断言和可见快照等条件满足时接受本语句的先前检查，命中仍核对时钟和目录摘要。
+
+复用还省去 Python 对两个对象 READ 信封及外层目录信封的重新序列化和签名。
+0178 验外层 HMAC、有效 key 和 payload 摘要，0191 验两个内层 HMAC。
+写事务的入口是 0461 的 `nexloop_effect_intent_command`；0053 函数体
+（0063 改名 `nexloop_effect_intent_command_before_roles_v0062`）使用当前 hint
+执行目录检查、比对 supply 和 Consumer，并在写入后再次执行目录检查。一旦拒绝，写入随事务回滚。
+独立短事务的 `preflight_scope` 在这个样本中仍为 3 条，它与上述写事务内的核对分别执行。
+
+**停止结论。** 两条合并 SELECT 中的 `clock_timestamp()` 还提供 Python 策略求值的
+`trusted_now`。`policy/evaluator.py` 的 `TrustedTimeRef` 可与时间字面量比较；
+`intersection.py` 根据事实有效期和决定寿命计算到期时间，未将策略表达式中的任意
+时间边界纳入该期限。0192 复查事实摘要和证明期限，不重算该表达式。因此，即使策略事实
+完全相同，越过策略时间边界也可能改变新求值结果。该夹具使用 world 策略，三次成功
+样本没有覆盖这个边界。目录项整体撤回，恢复两个投影各自的新时钟和逐目标决策；
+上表的 45 条节省不可用于当前版本。Run 输入在捕获处排除含该操作数的规范策略，
+未捕获的目标重新走各阶段的原路径。
+
+#### ADR-049 §7.3 辅助函数复核（步骤 1）
+
+下表各函数均不直接读联系限制表，均不写入 Run 证明或目录 READ 证明所覆盖的授权事实。
+“时间”列区分读取签名里的到期边界和接受 Python 对新鲜度的判定。
+
+| authz 函数（省略 nexloop_ 前缀） | 现行函数体 | 核对的输入、时间与写入 |
+|---|---|---|
+| assert_effect_plan | 0178 | 锁台账、上下文、Goal、PlanStep 和 EffectControl，比当前版本，用数据库时钟检查期限。只读与加锁。 |
+| role_formal_current | 0179 | 锁 Run 绑定、Context 和计划，匹配正式事实引用，再交 context_formal_current 核验签名 READ。没有 Python 构造时间。 |
+| role_run_current | 0064 → 0063 | 与数据库绑定及 Role 定义版本逐项比较，检查签名 READ 的到期边界，用数据库时钟复查绑定期限。 |
+| role_policy_current | 0081 | 校验策略签名和 READ，锁策略绑定，比较绑定内容，用数据库时钟复查期限。 |
+| effect_scope_successor_proof | 0449 替换 0446 | 读取现行定义、继任版本和发布证据，可写 effect_scope_proofs；该行不属于复用的证明摘要。没有 Python 时间。 |
+| effect_catalog_metadata_v0401 | 0453 | 由当前 Run、Source、计划和绑定选择供给，用数据库时钟判定有效期。可经计划检查取得行锁。 |
+| lock_credential | 0034 | 锁 Run 和 Source 凭据，核对目标允许列表，再取当前身份快照。没有 Python 时间。 |
+| fact_coverage | 0033 | 只比身份类别和证明里事实种类的完整集合，不访问表或时钟。 |
+
+另核对 read_action_bundle（0275）的定义与 schema 读取、0034/0045/0107 的 Action 断言、
+0312 的 Run 证明循环，以及 0178 的 service_catalog_scope 对 READ 的首尾复查。
+SQL 使用签名到期时刻作为限制，并用自己的时钟与当前行判定。现有迁移未发现通过
+动态 SQL 重写上表函数体；0098 动态调整 search_path，0442 读取另一个函数的定义做校验。

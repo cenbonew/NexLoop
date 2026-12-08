@@ -26,7 +26,7 @@ CAUSES = {
 
 STAGES = ('authenticate', 'validate', 'connect', 'resolve', 'run_lock', 'guard_before', 'intent',
           'guard_after', 'receipt', 'commit', 'record_denial')
-EVENTS = {'effect_submit_profile', 'effect_find_profile', 'effect_invalid_profile'}
+EVENTS = {'effect_submit_profile', 'effect_find_profile', 'effect_invalid_profile', 'effect_reuse_counts'}
 
 
 def enabled():
@@ -44,7 +44,12 @@ def numeric_detail(detail):
     stages = detail.get('stages')
     if not isinstance(stages, dict):
         return {}
-    return {**numbers(detail, ('completed',)),
+    reuse = detail.get('reuse', {})
+    counters = ('reuse_hits', 'reuse_misses', 'fallback_targets', 'short_lifetime_rebuilds', 'reuse_refused_then_rebuilt', 'rebuilt_allowed')
+    retained = {
+        item: numbers(reuse[item], counters) for item in ('action_definition', 'run_proof') if isinstance(reuse, dict) and item in reuse
+    }
+    return {**({'reuse':retained} if retained else {}), **numbers(detail, ('completed',)),
             'stages': {s: numbers(stages[s], ('wall_ms', 'sql_count', 'connection_setup_ms')) for s in STAGES if s in stages},
             'guard_after_refusals': numbers(detail.get('guard_after_refusals'), (*CAUSES.values(), 'other'))}
 
@@ -54,6 +59,7 @@ class Profile:
         self.started = self.since = monotonic_ns()
         self.stage = initial
         self.stages = {}
+        self.reuse = {}
         self.refusals = dict.fromkeys((*CAUSES.values(), 'other'), 0)
         self.enter(initial)
 
@@ -67,7 +73,7 @@ class Profile:
     def finish(self, operation, completed):
         self.stages[self.stage]['wall_ms'] += (monotonic_ns() - self.since) / 1e6
         _log.warning(f'effect_{operation}_profile %s', json.dumps(dict(
-            completed=int(completed), stages=self.stages, guard_after_refusals=self.refusals),
+            completed=int(completed), stages=self.stages, guard_after_refusals=self.refusals, **({'reuse': self.reuse} if self.reuse else {})),
             separators=(',', ':')))
 
 
