@@ -201,9 +201,9 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
                 nonlocal principal_id
                 now = store.current_time()
                 members = [
-                    m for m in store.list_memberships(account.subject_id)
-                    if m.tenant_id == config.tenant_id and m.status == 'active'
-                    and m.valid_from <= now and (m.valid_until is None or now < m.valid_until)
+                    m
+                    for m in store.list_memberships(account.subject_id)
+                    if m.tenant_id == config.tenant_id and m.status == 'active' and m.valid_from <= now and (m.valid_until is None or now < m.valid_until)
                 ]
                 if len(members) != 1:
                     reason = 'multiple_active_memberships' if members else 'no_active_membership'
@@ -212,9 +212,7 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
                 principal_id = members[0].principal_id
 
             auth = passwords.authenticate(config.tenant_id, body['username'], body['password'], check_membership=check_membership)
-            issued = sessions.create(
-                config.tenant_id, auth.subject_id, principal_id, auth.evidence, replaced_session_token=request.cookies.get(COOKIE)
-            )
+            issued = sessions.create(config.tenant_id, auth.subject_id, principal_id, auth.evidence, replaced_session_token=request.cookies.get(COOKIE))
             result = JSONResponse(
                 {**view(issued.session), 'csrf_token': issued.csrf_token.get_secret_value()},
                 headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
