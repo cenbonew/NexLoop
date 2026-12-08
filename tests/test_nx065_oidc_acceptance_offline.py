@@ -327,3 +327,33 @@ def test_reviewer_restored_from_verified_initial_absence():
     run.change_group('synthetic-reviewer', True)
     assert run.restore_idp()
     assert calls == [True, False]
+
+
+@pytest.fixture
+def mapping_config(monkeypatch):
+    mapping = GroupRun().config['group_mapping']
+    config = dict(SessionRun().config, group_mapping=mapping, schema=A.SCHEMA, owner_username_file='unused')
+    monkeypatch.setattr(A, 'read_private', lambda path: A.json.dumps(config))
+    return mapping
+
+
+@pytest.mark.parametrize('fields', [
+    {'group_claim': value} for value in ('', '2groups', 'g' * 129, 'two words', 'groups?', 'groups\n', None, 7)
+] + [{'group_claim': 'groups', 'extra': True}])
+def test_invalid_mapping_claim_refused_at_load(mapping_config, fields):
+    mapping_config.update(fields)
+    with pytest.raises(A.InputRefused, match='configuration: (group_mapping|invalid group_claim)'):
+        A.load_config('unused')
+
+
+@pytest.mark.parametrize('fields,expected', [({}, 'groups'), ({'group_claim': 'https://example.org/claims/groups'}, 'https://example.org/claims/groups')])
+def test_mapping_action_claim(mapping_config, fields, expected, monkeypatch):
+    mapping_config.update(fields)
+    run = SessionRun()
+    run.config = A.load_config('unused')
+    calls = []
+    monkeypatch.setattr(run, 'act', lambda *args: calls.append(args))
+    mappings = {'synthetic-ops': 'operator'}
+    run.set_mapping(None, None, mappings, 0)
+    assert calls == [(None, None, 'set_sso_group_mapping', {'provider_id': run.config['provider_id'], 'group_claim': expected,
+                                                            'mappings': mappings, 'expected_revision': 0})]

@@ -35,7 +35,8 @@ class MockAdapter:
     """The synthetic IdP's admin console and sign-in page, played by the mock: disabled users cannot sign in, groups land in the ID token,
     and with a back-channel the disable posts a logout token for the user (as an IdP ending the user's sessions does)."""
 
-    def __init__(self, idp, *, honour_disable=True, backchannel=None):
+    def __init__(self, idp, *, honour_disable=True, backchannel=None, group_claim="groups"):
+        self.group_claim = group_claim
         self.idp, self.honour_disable, self.backchannel = idp, honour_disable, backchannel
         self.disabled, self.groups, self.calls, self.logouts = set(), {}, [], []
 
@@ -45,7 +46,7 @@ class MockAdapter:
     def authorize(self, location, user):
         if user in self.disabled and self.honour_disable:
             raise A.IdpRefused(user)
-        self.idp.tamper = {'groups': sorted(self.groups.get(user, ()))}
+        self.idp.tamper = {self.group_claim: sorted(self.groups.get(user, ()))}
         return self.idp.authorize(location, SUBJECTS[user])
 
     def set_group(self, user, group, member):
@@ -104,10 +105,12 @@ def enable_everything(c, admin):
     c['providers'].write_text(json.dumps(document))
 
 
-def test_with_every_mechanism_configured_the_acceptance_exits_0(sso, admin, tmp_path, capsys):
+@pytest.mark.parametrize('claim', [None, 'https://example.org/claims/groups'])
+def test_with_every_mechanism_configured_the_acceptance_exits_0(sso, admin, tmp_path, capsys, claim):
     enable_everything(sso, admin)
-    adapter = MockAdapter(sso['idp'], backchannel=True)
-    code, checks, lines = run(sso, tmp_path, adapter, capsys, admin, group_mapping=MAPPING, backchannel=True)
+    adapter = MockAdapter(sso['idp'], backchannel=True, group_claim=claim or 'groups')
+    mapping = MAPPING if claim is None else dict(MAPPING, group_claim=claim)
+    code, checks, lines = run(sso, tmp_path, adapter, capsys, admin, group_mapping=mapping, backchannel=True)
     assert code == 0, lines
     assert set(checks) == A.REQUIRED | {'login.linked_signs_in.link', 'cleanup'} and {v['status'] for v in checks.values()} == {'passed'}
     assert checks['groups.mapping']['operator_action_http'][1] == 403 and checks['groups.mapping']['narrowed'] is True
@@ -118,7 +121,10 @@ def test_with_every_mechanism_configured_the_acceptance_exits_0(sso, admin, tmp_
     assert admin.execute('select mappings from control.nexloop_workbench_oidc_group_mappings order by revision desc limit 1').fetchone() == ({},)
     assert adapter.disabled == set() and all(not g for g in adapter.groups.values())
     assert admin.execute('select count(*) from control.nexloop_workbench_external_identities').fetchone() == (0,)
+    assert admin.execute('select group_claim from control.nexloop_workbench_oidc_group_mappings order by revision').fetchall() == [(adapter.group_claim,)] * 2
     printed = json.dumps(lines)
+    if claim is not None:
+        assert claim not in printed
     for secret in (*SUBJECTS.values(), sso['owner_member']['password'], sso['owner_member']['username'], sso['idp'].client_secret, 'nexloop-ops'):
         assert secret not in printed
 
