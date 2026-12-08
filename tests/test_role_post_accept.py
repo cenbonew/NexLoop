@@ -1,5 +1,4 @@
 """Actual POST acceptance→governed role.end→QUERY evidence, no blind resend."""
-import time
 import pytest
 from psycopg.conninfo import make_conninfo
 from role_run_fixture import role_runtime_plan
@@ -7,6 +6,7 @@ from runtime_effect_fixture import runtime_effect_plan
 from nexloop_eios.backend import open_backend
 from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
 from nexloop_eios.effect_dispatch import EffectDispatcher
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 
 def _post_accept_evidence(provider, admin, intent):
@@ -35,11 +35,12 @@ def test_actual_provider_accept_role_end_preserves_current_query_evidence(role_r
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'postaccept-worker',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         executor=backend.authenticate(plan['executor_token'],world='real')
         with effect_provider(tmp_path/'postaccept-provider.sqlite') as provider:
-            dispatcher=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3)
+            dispatcher=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10)))
             first=dispatcher.run_once();assert first['provider_state']=='accepted'
             assert provider.control('snapshot')['requests']==[('POST',intent,202)]
             plan['end_role'](plan['runs'][0].run_id)
-            provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             reconciled=dispatcher.run_once()
             # Preserve the dispatcher's first result: a failed query and an observed
             # fulfillment awaiting governed finalization both report no business success.
@@ -63,7 +64,8 @@ def test_actual_provider_accept_role_end_preserves_current_query_evidence(role_r
             assert executor.read_effect_receipt(intent_id=intent)['business_action_success'] is True
 
             observed=provider.control('snapshot');assert observed['effects']==1 and observed['requests']==[('POST',intent,202),('GET',intent,200)]
-            time.sleep(3.1);again=dispatcher.run_once();assert again=={'claimed':False}
+            assert admin.execute('select state,lease_until from runtime.nexloop_effect_outbox where intent_id=%s',(intent,)).fetchone()==('fulfilled',None)
+            again=dispatcher.run_once();assert again=={'claimed':False}
             observed=provider.control('snapshot');assert observed['effects']==1 and len([r for r in observed['requests'] if r[0]=='POST'])==1
 
 
@@ -81,7 +83,7 @@ def test_recovery_current_authority_and_atomicity(role_runtime_plan,admin,tmp_pa
     with open_backend(**config) as backend:
         worker=backend.authenticate(plan['executor_token'],world='real')
         with effect_provider(tmp_path/'boundary-provider.sqlite') as provider:
-            dispatcher=EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3)
+            dispatcher=EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10)))
             first_dispatch=dispatcher.run_once()
             if 'provider_state' not in first_dispatch:
                 # Preserve the first result: this is diagnosis, never a retry or a synthesized acceptance.
@@ -101,7 +103,8 @@ def test_recovery_current_authority_and_atomicity(role_runtime_plan,admin,tmp_pa
                     diagnostic['provider_error_type']=type(exc).__name__
                 pytest.fail('initial dispatch was not accepted: '+repr(diagnostic))
             assert first_dispatch['provider_state']=='accepted',first_dispatch
-            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             # Withhold independent recovery only; GET observation must still persist.
             original=EffectExecutionPort.reconcile_effect_receipt
             def unavailable(*args,**kwargs):raise EffectExecutionUnavailable()
@@ -139,9 +142,10 @@ def test_active_role_query_keeps_original_governed_finalize(role_runtime_plan,ad
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'normal-worker',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         with effect_provider(tmp_path/'normal-provider.sqlite') as provider:
             worker=backend.authenticate(plan['executor_token'],world='real')
-            dispatcher=EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3)
+            dispatcher=EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10)))
             assert dispatcher.run_once()['provider_state']=='accepted'
-            provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             assert dispatcher.run_once()['business_action_success'] is True
             assert admin.execute('select count(*) from runtime.nexloop_effect_recovery_audits where intent_id=%s',(intent,)).fetchone()==(0,)
             assert worker.read_effect_receipt(intent_id=intent)['business_action_success'] is True

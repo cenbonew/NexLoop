@@ -27,7 +27,7 @@
 | 1 | 新建一个应用（OIDC，Web，授权码 + PKCE S256），ID token 签名 RS256。登录回调地址填 `<工作台 origin>/api/v1/workbench/auth/oidc/callback`，必须完全一致 | 负责人 | — |
 | 2 | client secret 生成后直接存进 Keychain：`nexloop/stage/oidc/<provider_id>/client-secret`；vault-index 只记条目名 | 负责人 | — |
 | 3 | 打开 back-channel logout（产品里常叫 Back-Channel Logout 或 Logout URI），地址填 `<工作台 origin>/api/v1/workbench/auth/oidc/backchannel/<provider_id>`，并要求 logout token 带 `sub`。产品不支持 back-channel 的话跳过这一步，配置里写 `backchannel: false`，验收会报 not_configured | 负责人 | — |
-| 4 | 让 ID token 带上组 claim，claim 名用 `groups`，值是用户所在组的名字数组 | 负责人 | — |
+| 4 | 让 ID token 带上组 claim，名称须与 `group_mapping.group_claim` 一致，默认 `groups`。若 IdP 保留该名称，可使用命名空间名称，值是用户所在组的名字数组 | 负责人 | — |
 | 5 | 建三个组：一个映射到 operator，一个映射到 reviewer，一个表示 owner（用来证明组不会给出角色）。先都不放人 | 负责人 | — |
 | 6 | 建合成用户 A、B、C。口令用独立的脚本文件生成，直接管道交给 `security add-generic-password`，不在终端显示。在管理端记下各自的 `sub`，只写进私有配置，不写进证据 | 负责人 | — |
 | 7 | 只读核实 api 容器能访问 IdP 的 token 和 jwks 地址（要出网） | 调度员 | — |
@@ -53,9 +53,11 @@
  "member": {"principal_id": "<M1 的 principal_id>", "username_file": "<M1 用户名的 0600 文件>"},
  "users": {"A": {"subject": "<A 的 sub>"}, "B": {"subject": "<B 的 sub>"}},
  "owner_group": "<owner 组名>",
- "group_mapping": {"operator_group": "<operator 组名>", "reviewer_group": "<reviewer 组名>", "expected_revision": 0},
+ "group_mapping": {"group_claim": "groups", "operator_group": "<operator 组名>", "reviewer_group": "<reviewer 组名>", "expected_revision": 0},
  "backchannel": true, "backchannel_wait_seconds": 60, "max_session_seconds": 900}
 ```
+
+`group_claim` 可省略，默认 `groups`。若 IdP 保留 `groups`，填入 ID token 中实际使用的命名空间名称。
 
 先核对既有托管测试租户的非秘密配置和托管人，再按需准备 §1 的测试资源。使用此次专用 provider：从既有受治理记录确认当前映射为空及其 revision、provider 下没有其他绑定、M1 未绑定；在 IdP 控制台确认 A 已启用且不在三个测试组。设置非空映射会结束该 provider 所有绑定成员的会话。任一前置无从核对，停止在首次变更之前。控制台回调、组名、账号和私有配置原件均不进验收证据。
 

@@ -674,3 +674,21 @@ def test_legacy_short_password_still_authenticates_but_must_change_to_policy() -
         PasswordPolicyViolation, match="^password does not satisfy policy$"
     ):
         service.hash_password_for_account(store.account, "elevenchars")
+
+
+def test_membership_refusal_precedes_password_rehash_and_lockout_reset():
+    import secrets
+
+    password = secrets.token_urlsafe(32)
+    account = _account(password_hash=_legacy_hash(password), failed_attempts=3, lockout_level=2)
+    store = AccountStore(account)
+    checked = []
+
+    def refuse(candidate):
+        checked.append(candidate.local_account_id)
+        raise CredentialInvalid("invalid login")
+
+    with pytest.raises(CredentialInvalid, match="invalid login"):
+        _service(store).authenticate("tenant-a", "alice", password, check_membership=refuse)
+    assert checked == [account.local_account_id]
+    assert store.account == account and store.save_count == 0

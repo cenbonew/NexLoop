@@ -1,6 +1,7 @@
 # ADR-048｜合成 persona 的 Run 进专用队列，由独立领取者在零费档和默认拒绝出口下运行
 
 - **状态**：已接受（负责人 2026-12-03 批准："按推荐，批准 ADR-048"）。2026-12-02 由 L4 起草，方案经 L6 审过。
+  - 2026-12-07 修订 §2.1 末句（负责人："ADR-048 按建议改文字，不补实现"）：文字改为与在役代码一致，行为不变。
 - **依据**：
   - 任务 NX-038（S6 演进验收，AT-048 段 B 的合成采样）。
   - ADR-045（合成模型故障开关）；ADR-020 §3（服务主体的最小 Action/队列授权）；ADR-023（回复保证与 reply_unknown 对账）。
@@ -43,7 +44,10 @@ AT-048 段 B 要在 real 世界里用合成顾客（persona `simulated_agent` / 
   - `check`：不一致只记事件；
   - `enforce`：按 SQL 判定入队，传入值不一致即拒绝。
 
-  run profile 的 `queue` 键在 `enforce` 下拒绝加载。
+  run profile 的 `queue` 键保留，relay 加载 profile 时仍要求它（2026-12-07 修订）。车道提示不是 `synthetic` 时沿用它，包括 `check` 模式（提示恒为 operations）、`enforce` 下的真实 Consumer、取不到提示这三种情况：
+  调用方先按 `authz.nexloop_lane_queue_hint` 选队列，合成车道同时改用 `deterministic-test`（`lane_queue.lane_choice`）；
+  登记时 SQL 按 Run 的绑定行重新判定车道，`enforce` 下队列与车道不一致即拒绝。
+  原文是“`queue` 键在 `enforce` 下拒绝加载”，这一条没有实现，也不再要求实现。
 
 ### 2.2 领取者排他
 - 新表 `control.nexloop_queue_claimants`（tenant, world, queue, principal, 登记与撤销记录）。lease 要同时满足三条：

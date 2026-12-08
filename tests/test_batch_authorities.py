@@ -18,7 +18,7 @@ from eios.authz.service import AuthorizationDecisionService
 import nexloop_eios.authorization as A
 from nexloop_eios.authorization import authenticate_service,authority_request_scope,resolve_authorities,resolve_authority
 from nexloop_eios.object_actions import GovernedObjectCreator
-from nexloop_eios.object_reads import AuthorizedObjectReader
+from nexloop_eios.object_reads import AuthorizedObjectReader, projection_counts
 from authority_fixture import replace_fact
 from multi_authority_fixture import seed_multi_authority
 from test_action_definitions import published_action  # noqa: F401
@@ -50,15 +50,19 @@ def batched(pool,session,targets):
 
 @pytest.fixture
 def trips(monkeypatch):
-    calls={'batch':0,'single':0}
-    original_prefetch=A.PostgresAuthorityUnitOfWork.prefetch
-    def prefetch(self,keys):
-        calls['batch']+=1;return original_prefetch(self,keys)
+    calls={'batch':0,'single':0,'batch_with_identity':0}
+    original_execute=psycopg.Cursor.execute
+    def execute(cursor,query,*args,**kwargs):
+        if isinstance(query,str) and 'authz.nexloop_load_authority_facts(' in query:
+            calls['batch']+=1
+            if 'authz.nexloop_service_identity_snapshot(' in query:
+                calls['batch_with_identity']+=1
+        return original_execute(cursor,query,*args,**kwargs)
     original_fetch=A.PostgresAuthorityUnitOfWork._fetch
     def fetch(self,kind,key):
         if self._prefetched.get((kind,tuple(key)),False) is False:calls['single']+=1
         return original_fetch(self,kind,key)
-    monkeypatch.setattr(A.PostgresAuthorityUnitOfWork,'prefetch',prefetch)
+    monkeypatch.setattr(psycopg.Cursor,'execute',execute)
     monkeypatch.setattr(A.PostgresAuthorityUnitOfWork,'_fetch',fetch)
     return calls
 
@@ -66,11 +70,12 @@ def trips(monkeypatch):
 def test_batch_equals_single_outcome_hashes_expiry_and_isolates_failures(varied,trips):
     reader,session,_=varied
     plain=[single(reader.pool,session,t) for t in TARGETS]
-    trips.update(batch=0,single=0)
+    trips.update(batch=0,single=0,batch_with_identity=0)
     together=batched(reader.pool,session,TARGETS)
     assert together==plain  # allow/deny/error per target, authoritative, expiry, proof hashes
     assert [x[0] for x in together[:2]]==[True,True]  # denied/missing targets do not affect the others
     assert trips['batch']==1  # one round trip for the predictable facts
+    assert trips['batch_with_identity']==1
 
 
 def test_sql_batch_equals_single_snapshots_and_rejects_like_single(varied,admin):
@@ -168,3 +173,145 @@ def test_object_projection_claims_match_single_path(published_action,admin):
     from nexloop_eios.postgres_action_claims import ActionAuthorizationDenied
     with pytest.raises((ActionAuthorizationDenied,AuthorizationUnavailable,F.AuthorizationFactDenied)):
         projection.authorities(pairs+[(ResourceType.PROPERTY,'Consumer/'+object_id+'/missing_field')])
+
+
+@pytest.fixture
+def recording_catalog():
+    """Absent configured facts and synthetic relay-derived bases, with checked-out connections counted."""
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from authority_fixture import authority_records
+
+    binding, expiry, _ = authority_records(TENANT_A, 'eios:artifact:local_real')
+    session = A.ServiceSession(binding, 'real', expiry, 'synthetic-digest', 'synthetic-directory')
+    identity = {'binding': binding.model_dump(mode='json'), 'expires_at': expiry.isoformat(),
+                'directory_hash': session.directory_hash}
+    statements = []
+
+    def execute(sql, params=()):
+        if 'from pg_roles' in sql:
+            statements.append('role')
+            row = ('nexloop_api', 'nexloop_api', False, False, False, False, False, False)
+        elif 'authz.nexloop_property_access_basis(' in sql:
+            assert connection.read_only is None  # FOR SHARE is legal after the unit restores the checkout
+            statements.append(params[2])
+            row = ({'mode': 'derived', 'derivation': 'relay-source-v1', 'rule_valid_until': expiry.isoformat(),
+                    'rule_hash': '1'*64, 'restriction_hash': '2'*64, 'consumer_id': '3'*64,
+                    'type_name': params[2].split(':')[-1].split('/')[0], 'enrollment_revision': 1},)
+        else:
+            row = ()
+            parts = []
+            if 'authz.nexloop_service_identity_snapshot(' in sql:
+                assert connection.read_only is True
+                parts.append('identity+clock')
+                row += (identity, datetime.now(UTC))
+            if 'authz.nexloop_load_authority_facts(' in sql:
+                parts.append('facts')
+                row += ([{'status': 'missing'} for _ in json.loads(params[-1])],)
+            assert parts
+            statements.append('+'.join(parts))
+        return Mock(fetchone=lambda: row)
+
+    connection = Mock(isolation_level=None, read_only=None, closed=False, execute=execute,
+                      transaction=lambda: nullcontext())
+    pool = Mock()
+    pool.connection.side_effect = lambda: nullcontext(connection)
+    return pool, session, statements
+
+
+def test_catalog_batch_openings_with_a_recording_connection(recording_catalog):
+    from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS
+    pool, session, statements = recording_catalog
+    for name, fields in [('ConsumerServiceOffering', BINDING_FIELDS), ('ServiceOffering', OFFERING_FIELDS)]:
+        ref = name + '/' + '0' * 64
+        queries = [query(session, 'eios:object:' + ref, ResourceType.OBJECT, Operation.READ)]
+        queries.extend(query(session, 'eios:property:' + ref + '/' + field, ResourceType.PROPERTY, Operation.READ)
+                       for field in fields)
+        results = resolve_authorities(pool, session, queries)
+        assert len(results) == len(queries)
+        assert all(context is None and error is not None for context, _, error in results)
+    print('Catalog batch statements (recording connection):', statements)
+    assert statements == ['role', 'identity+clock+facts'] * 2
+
+@pytest.mark.parametrize('retry', [False, True])
+def test_catalog_projection_connections_and_per_target_retry(recording_catalog, monkeypatch, retry):
+    from nexloop_eios import property_access
+    from nexloop_eios.service_offerings import BINDING_FIELDS, OFFERING_FIELDS
+    pool, session, statements = recording_catalog
+    reader = AuthorizedObjectReader(pool, session, None)
+    original = property_access.property_access_basis_on_connection
+    failed = []
+
+    def basis(db, session, target, operation):
+        result = original(db, session, target, operation)
+        if retry and target.endswith('/consumer_id') and not failed:
+            failed.append(target)
+            raise RuntimeError('synthetic basis read failure')
+        return result
+
+    monkeypatch.setattr(property_access, 'property_access_basis_on_connection', basis)
+    for name, fields in [('ConsumerServiceOffering', BINDING_FIELDS), ('ServiceOffering', OFFERING_FIELDS)]:
+        ref = name + '/' + '0'*64
+        before = projection_counts['fallback_targets']
+        claims = reader.projection_authorities(name, '0'*64, fields)
+        assert projection_counts['fallback_targets'] - before == int(retry and name == 'ConsumerServiceOffering')
+        targets = ['eios:object:' + ref] + ['eios:property:' + ref + '/' + field for field in fields]
+        assert [c['target_resource'] for c in claims] == targets
+        assert all(c['derivation'] == 'relay-source-v1' for c in claims)
+        expected = ['role', 'identity+clock+facts', *targets]
+        count = 1
+        if retry and name == 'ConsumerServiceOffering':
+            assert failed == [targets[1]]
+            expected += ['role', 'identity+clock+facts', 'role', targets[1]]
+            count += 2
+        assert pool.connection.call_count == count
+        assert statements == expected
+        pool.connection.reset_mock()
+        statements.clear()
+        if not retry:
+            pairs = [(ResourceType.OBJECT, ref)] + [(ResourceType.PROPERTY, ref + '/' + field) for field in fields]
+            original_claims = reader.authorities(pairs)
+            assert [c['target_resource'] for c in original_claims] == targets
+            assert pool.connection.call_count == 1 + 2*len(targets)
+            assert statements.count('role') == pool.connection.call_count
+            assert statements.count('identity+clock+facts') == 1 + len(targets)
+            assert [sql for sql in statements if sql.startswith('eios:')] == targets
+            pool.connection.reset_mock()
+            statements.clear()
+
+
+def test_catalog_batch_open_failure_uses_checked_single_connections(recording_catalog, monkeypatch):
+    pool, session, statements = recording_catalog
+    original = A.PostgresAuthorityProvider.open_unit_of_work
+    attempts = []
+
+    def open_unit(provider, query):
+        attempts.append(query.target.resource_id)
+        if len(attempts) == 1:
+            raise AuthorizationUnavailable('synthetic batch unavailable')
+        return original(provider, query)
+
+    monkeypatch.setattr(A.PostgresAuthorityProvider, 'open_unit_of_work', open_unit)
+    claims = AuthorizedObjectReader(pool, session, None).projection_authorities('ServiceOffering', '0'*64, ('title',))
+    targets = [claim['target_resource'] for claim in claims]
+    assert attempts == [targets[0], *targets]
+    assert pool.connection.call_count == 5
+    assert statements == ['role', 'identity+clock+facts', 'role', targets[0],
+                          'role', 'identity+clock+facts', 'role', targets[1]]
+
+
+def test_catalog_unavailable_target_retries_configured_read_before_derivation(recording_catalog, monkeypatch):
+    pool, session, statements = recording_catalog
+    resolve = F.AuthorizationFactsResolver.resolve_in_unit_of_work
+
+    def unavailable(resolver, query, unit):
+        if query.target.resource_id.endswith('/title'):
+            raise AuthorizationUnavailable('synthetic fact read failure')
+        return resolve(resolver, query, unit)
+
+    monkeypatch.setattr(F.AuthorizationFactsResolver, 'resolve_in_unit_of_work', unavailable)
+    claims = AuthorizedObjectReader(pool, session, None).projection_authorities('ServiceOffering', '0'*64, ('title', 'active'))
+    obj, title, active = [claim['target_resource'] for claim in claims]
+    assert pool.connection.call_count == 3
+    assert statements == ['role', 'identity+clock+facts', obj, active,
+                          'role', 'identity+clock+facts', 'role', title]

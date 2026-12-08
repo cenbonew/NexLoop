@@ -76,8 +76,13 @@ def property_access_basis(pool,session,resource_id,operation):
     """Which path applies: {'mode':'configured'} or {'mode':'derived',...basis}. Grants nothing."""
     with pool.connection() as db,db.transaction():
         verify_application_role(db)
-        return db.execute('select authz.nexloop_property_access_basis(%s,%s,%s,%s)',
-            (session.token_digest,session.world,resource_id,operation)).fetchone()[0]
+        return property_access_basis_on_connection(db, session, resource_id, operation)
+
+
+def property_access_basis_on_connection(db, session, resource_id, operation):
+    """Read this target's basis on the caller's role-verified connection."""
+    return db.execute('select authz.nexloop_property_access_basis(%s,%s,%s,%s)',
+        (session.token_digest,session.world,resource_id,operation)).fetchone()[0]
 
 
 def derived_claims(session,resource_id,operation,basis,type_read):

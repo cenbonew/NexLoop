@@ -12,6 +12,7 @@ from nexloop_eios.effect_execution import EffectExecutionPort,EffectExecutionUna
 from nexloop_eios.effect_dispatch import EffectDispatcher,EffectDispatchUnavailable
 from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
 from nexloop_eios.postgres_artifacts import canonical_payload
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 
 
@@ -38,10 +39,12 @@ def test_current_recovery_definition_and_nested_tail(role_runtime_plan,admin,tmp
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'tail-worker',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         worker=backend.authenticate(plan['executor_token'],world='real')
         with effect_provider(tmp_path/'tail-provider.sqlite') as provider:
-            http=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1))
-            dispatcher=EffectDispatcher(worker,http,lease_seconds=3)
-            assert dispatcher.run_once()['provider_state']=='accepted'
-            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            http=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))
+            dispatcher=EffectDispatcher(worker,http)
+            first = dispatcher.run_once()
+            assert first.get('provider_state') == 'accepted', first
+            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             # Get actual durable QUERY evidence with a long current effect lease.
             job=worker.claim_effect(lease_seconds=30);args=dict(intent_id=intent,fence=job['fence'])
             admission=worker.authorize_effect_query(**args,provider_profile_digest=http.profile_digest)
@@ -128,15 +131,18 @@ def test_query_admission_expiry_after_actual_original_claim_lock_wait(role_runti
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'lock-worker',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         worker=backend.authenticate(plan['executor_token'],world='real')
         with effect_provider(tmp_path/'lock-provider.sqlite') as provider:
-            http=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1))
-            assert EffectDispatcher(worker,http,lease_seconds=3).run_once()['provider_state']=='accepted'
-            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            http=HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))
+            first = EffectDispatcher(worker,http).run_once()
+            assert first.get('provider_state') == 'accepted', first
+            plan['end_role'](plan['runs'][0].run_id);provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             job=worker.claim_effect(lease_seconds=30);identity=dict(intent_id=intent,effect_fence=job['fence'])
             port=EffectExecutionPort(backend._pool,worker._session,backend._signer)
             signed=EffectExecutionPort._signed
             def short_admission(self,verb,*,target,**parameters):
                 value=signed(self,verb,target=target,**parameters)
-                return _shorten(self,value,1.5) if verb=='admit_query' else value
+                # Shorter than the worker's lock timeout: the blocked observer must outlive the admission, not the lock wait.
+                return _shorten(self,value,2) if verb=='admit_query' else value
             monkeypatch.setattr(EffectExecutionPort,'_signed',short_admission)
             admission=worker.authorize_effect_query(intent_id=intent,fence=job['fence'],provider_profile_digest=http.profile_digest)
             query=http.query(intent_id=intent,payload_digest=admission['provider_payload_digest'])
@@ -147,16 +153,28 @@ def test_query_admission_expiry_after_actual_original_claim_lock_wait(role_runti
                 with backend._pool.connection() as db,db.transaction():
                     return port._recovery_execute(db,'observe_query',QUERY,**identity,query_id=admission['query_id'],
                         observation_envelope=dict(text=text,signature=signature,payload=payload))
-            with psycopg.connect(plan['pg']) as blocker,ThreadPoolExecutor(max_workers=1) as executor:
+            with ThreadPoolExecutor(max_workers=1) as executor, psycopg.connect(plan['pg']) as blocker:
                 blocker.execute("select claim from runtime.nexloop_action_claims where action_name='nexloop.service.request' and intent_id=%s for update",(intent,))
                 future=executor.submit(observe)
-                deadline=time.monotonic()+1
-                while time.monotonic()<deadline:
-                    waiting=admin.execute("select count(*) from pg_stat_activity where usename='nexloop_action_worker' and wait_event_type='Lock' and query like 'select authz.nexloop_receipt_reconcile_command%'").fetchone()[0]
-                    if waiting:break
+                deadline = time.monotonic() + 10
+                while True:
+                    waiting = admin.execute("""
+                        select exists(select 1 from pg_stat_activity
+                            where %s = any(pg_blocking_pids(pid)) and wait_event_type='Lock'
+                            and query like 'select authz.nexloop_receipt_reconcile_command%%')
+                        """, (blocker.info.backend_pid,)).fetchone()[0]
+                    if waiting:
+                        break
+                    assert time.monotonic() < deadline, 'observer did not reach the original claim lock'
                     time.sleep(.02)
                 assert waiting
-                time.sleep(1.6);blocker.commit()
+                while not admin.execute("""
+                    select expires_at <= clock_timestamp() from runtime.nexloop_effect_query_admissions
+                    where query_id=%s
+                    """, (admission['query_id'],)).fetchone()[0]:
+                    assert time.monotonic() < deadline, 'query admission did not expire during lock wait'
+                    time.sleep(.02)
+                blocker.commit()
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):future.result(timeout=5)
             assert admin.execute('select observation_id from runtime.nexloop_effect_query_admissions where query_id=%s',(admission['query_id'],)).fetchone()==(None,)
             assert admin.execute("select count(*) from runtime.nexloop_effect_observations where intent_id=%s and provider_state='fulfilled'",(intent,)).fetchone()==(0,)
@@ -180,7 +198,7 @@ def test_initial_constrained_query_publication_rejects_entry_without_fake_lineag
             except psycopg.Error as error:errors.append(error.diag.message_primary);raise
         monkeypatch.setattr(EffectExecutionPort,'_execute',capture)
         with effect_provider(tmp_path/'constrained-provider.sqlite') as provider:
-            with pytest.raises(EffectDispatchUnavailable):EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3).run_once()
+            with pytest.raises(EffectDispatchUnavailable):EffectDispatcher(worker,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10))).run_once()
             assert ('effect published Action stale' if constraint=='precondition' else 'effect published query unavailable') in errors
             assert provider.control('snapshot')['requests']==[]
             assert admin.execute('select count(*) from runtime.nexloop_effect_query_admissions where intent_id=%s',(intent,)).fetchone()==(0,)

@@ -645,9 +645,10 @@
       "source_path": "src/eios/identity/local_accounts.py",
       "destination": "packages/eios-core/src/eios/identity/local_accounts.py",
       "upstream_sha256": "de0c5d9cd50244ebf872fb9b89d0e927574386344b8a5b720f81631c7c23bb48",
-      "nexloop_sha256": "71c0c586be2065817b4d193218d7de49ebcc65aadebd88b887ca53486edecd7f",
+      "nexloop_sha256": "78b773d700e2367d2aed8fb5c578038bbc61ba31c1b78dfac15276727c7e604b",
       "adaptations": [
-        "Optional explicit durable failure-result verifier port; no timestamp fabrication or retry after an unverified committed outcome; default frozen in-package contract retained for upstream unit conformance"
+        "Optional explicit durable failure-result verifier port; no timestamp fabrication or retry after an unverified committed outcome; default frozen in-package contract retained for upstream unit conformance",
+        "Optional check_membership callback run after the password is verified and before the success state is saved (NX-058): a refusal raised there leaves failure counters, lockout state and password hash untouched; default None keeps the frozen behaviour"
       ]
     },
     {

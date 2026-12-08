@@ -2330,6 +2330,16 @@
       "version": "0466",
       "name": "0466_machine_unknown_prefix_denials.sql",
       "sha256": "1ed00327c46f5dbf3beb2a38206d5558d619670a33d744b0e4c3dd4ac9b0cea4"
+    },
+    {
+      "version": "0467",
+      "name": "0467_hmac_hex_equal.sql",
+      "sha256": "7466b336fa364850cb1cd199d646045e923a4d7386a7e34d2385b037748eb98c"
+    },
+    {
+      "version": "0468",
+      "name": "0468_browser_membership_refusal.sql",
+      "sha256": "c12094fa222fd1bf17ff99305b1edfd726b7ee7c1843c05438b209276567ad1e"
     }
   ]
 }

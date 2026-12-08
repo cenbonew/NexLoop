@@ -37,7 +37,10 @@ def stubs(tmp_path):
 if [ -n "$NEXLOOP_TEST_GUARD_WORKERS" ]; then echo "GUARD=$NEXLOOP_TEST_GUARD_WORKERS {tool} $*" >> "$TRACE"; else echo "{tool} $*" >> "$TRACE"; fi
 if [ "{tool}" = node ] && [ "$1" = -p ]; then echo 24; fi
 n=$(grep -c . "$TRACE")
-if [ -n "$FAIL_AT" ] && [ "$n" = "$FAIL_AT" ]; then exit "${{FAIL_RC:-3}}"; fi
+case " $FAIL_AT " in
+  *" $n "*) if [ "$1" = --offline ]; then echo "No solution found" >&2; else echo "Failed to fetch" >&2; fi
+            exit "${{FAIL_RC:-3}}" ;;
+esac
 exit 0
 ''')
         (bin_dir / tool).chmod(0o755)
@@ -50,12 +53,51 @@ exit 0
 
     def run(argv, fail_at='', fail_rc=3, trace=None, root=ROOT, web=web_root):
         trace = trace or tmp_path / f'trace-{os.urandom(4).hex()}'
-        env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'TRACE': str(trace), 'FAIL_AT': str(fail_at), 'FAIL_RC': str(fail_rc), 'HOME': str(tmp_path),
-               'NEXLOOP_WEB_ROOT': str(web)}
+        env = {
+            'PATH': f'{bin_dir}:/usr/bin:/bin',
+            'TRACE': str(trace),
+            'FAIL_AT': str(fail_at),
+            'FAIL_RC': str(fail_rc),
+            'HOME': str(tmp_path),
+            'NEXLOOP_WEB_ROOT': str(web),
+        }
         done = subprocess.run(['bash', *argv], cwd=root, env=env, capture_output=True, text=True)
         lines = re.sub(r'/[^ \n]*/tmp\.[A-Za-z0-9]+', '<tmp>', trace.read_text()).splitlines() if trace.exists() else []
+        if argv == ['scripts/ci/stages/dependency-python.sh']:
+            assert done.stdout == ''
         return done.returncode, lines, done.stderr + done.stdout
+
     return run
+
+
+DEPENDENCY_COMMANDS = [
+    'uv --offline sync --frozen',
+    'uv --offline build --package nexloop-eios-core --wheel --out-dir <tmp>/wheels',
+    'uv export --offline --frozen --no-dev --no-emit-workspace --format requirements-txt --output-file <tmp>/requirements.txt',
+    'uv venv --offline --python .venv/bin/python <tmp>/venv',
+    'uv --offline pip install --python <tmp>/venv/bin/python --no-deps --require-hashes -r <tmp>/requirements.txt',
+]
+
+
+def test_dependency_cache_hit(stubs):
+    rc, calls, output = stubs(['scripts/ci/stages/dependency-python.sh'])
+    assert (rc, calls, output) == (0, DEPENDENCY_COMMANDS, '')
+
+
+@pytest.mark.parametrize('position', [1, 2, 5])
+@pytest.mark.parametrize('online_fails', [False, True])
+def test_dependency_cache_miss(stubs, position, online_fails):
+    offline = DEPENDENCY_COMMANDS[position - 1]
+    online = offline.replace(' --offline', '', 1)
+    failures = f'{position} {position + 1}' if online_fails else position
+    rc, calls, output = stubs(['scripts/ci/stages/dependency-python.sh'], failures, 23)
+    expected = [*DEPENDENCY_COMMANDS[:position], online]
+    notice = f'uv {online.split()[1]}: falling back to the network\n'
+    if online_fails:
+        assert (rc, calls, output) == (23, expected, notice + 'Failed to fetch\n')
+        assert ci.dependency_failure_class(rc, output) == 'unavailable'
+    else:
+        assert (rc, calls, output) == (0, expected + DEPENDENCY_COMMANDS[position:], notice)
 
 
 def test_v2_is_unchanged_and_still_names_its_own_scripts():
@@ -184,8 +226,13 @@ def test_preparation_stops_at_its_first_failure_and_test_stages_all_run(stubs):
     probe = next(i + 1 for i, line in enumerate(whole) if line.startswith('node -p'))
     for position in (1, 6, probe + 1, span['build-artifacts'][1]):
         for rc in (1, 2, 5):
-            code, lines, _ = stubs(['scripts/ci/check'], position, rc)
-            assert code == rc and lines == whole[:position], (position, rc)
+            expected = whole[:position]
+            failures = position
+            if position == 1:
+                failures = '1 2'
+                expected = [*expected, 'uv sync --frozen']
+            code, lines, _ = stubs(['scripts/ci/check'], failures, rc)
+            assert code == rc and lines == expected, (position, rc)
     for name in ('unit-contract', 'serial-build', 'integration-parallel', 'integration-heavy', 'pi-runtime'):
         first, last = span[name]
         for position in (first, last):

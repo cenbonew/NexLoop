@@ -14,6 +14,7 @@ from test_runtime_effect_tools import effect_configuration,tool_evidence
 from nexloop_eios.backend import open_backend
 from nexloop_eios.effect_provider import HttpEffectProvider,EffectProviderConfiguration
 from nexloop_eios.effect_dispatch import EffectDispatcher
+from support.effect_lease import expire_effect_leases
 from support.effect_provider import effect_provider
 
 def test_actual_two_pi_role_runs_one_shared_intent_one_real_loopback_effect(role_runtime_plan,admin,tmp_path,monkeypatch):
@@ -66,11 +67,12 @@ def test_actual_two_pi_role_runs_one_shared_intent_one_real_loopback_effect(role
     with open_backend(database_url=make_conninfo(plan['pg'],user='nexloop_action_worker'),artifact_root=tmp_path/'effect-worker-artifacts',signing_key_file=plan['signing_key'],signing_key_id=plan['signing_key_id']) as backend:
         executor=backend.authenticate(plan['executor_token'],world='real')
         with effect_provider(tmp_path/'role-provider.sqlite') as provider:
-            dispatcher=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=1)),lease_seconds=3)
+            dispatcher=EffectDispatcher(executor,HttpEffectProvider(EffectProviderConfiguration(provider.origin,test_loopback_http=True,timeout=10)))
             dispatched=dispatcher.run_once()
             assert dispatched['claimed'] is True and dispatched['provider_state']=='accepted' and dispatched['business_action_success'] is False
             snapshot=provider.control('snapshot');assert snapshot['effects']==1 and snapshot['requests']==[('POST',intent,202)]
-            provider.control('fulfill',intent_id=intent);time.sleep(3.1)
+            provider.control('fulfill',intent_id=intent)
+            expire_effect_leases(admin, intent)
             settled=dispatcher.run_once()
             assert settled['status']=='fulfilled' and settled['business_action_success'] is True
             assert provider.control('snapshot')['requests']==[('POST',intent,202),('GET',intent,200)]

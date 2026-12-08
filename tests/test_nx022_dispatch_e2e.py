@@ -61,10 +61,10 @@ def dispatch_once(fixture,provider):
 
 
 def wait_for_reclaim(admin,intent):
-    # The refused worker's outbox lease and Action claim lease (3 s worker lease) expire
+    # The refused worker's outbox lease and Action claim lease expire
     # naturally; nothing is reset by hand, so the next Worker reclaims as in production.
     import time
-    deadline=time.monotonic()+30
+    deadline=time.monotonic()+45
     while time.monotonic()<deadline:
         row=admin.execute('''select o.lease_until<=clock_timestamp() and coalesce((a.claim->>'lease_expires_at')::timestamptz<=clock_timestamp(),true)
             from runtime.nexloop_effect_outbox o left join runtime.nexloop_action_claims a on a.intent_id=o.intent_id::text
