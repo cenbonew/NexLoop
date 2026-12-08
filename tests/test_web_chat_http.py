@@ -52,7 +52,9 @@ def test_actual_cookie_csrf_and_current_session_required(chat, identity, admin):
     assert client.post('/api/v1/conversations', headers=headers, json={}).status_code == 401
     headers['X-CSRF-Token'] = logged.json()['csrf_token']
     accepted_boundary = client.post('/api/v1/conversations', headers=headers, json={})
-    assert accepted_boundary.status_code == 503
+    # A port that raises a plain RuntimeError is a defect: 500, not retryable, nothing of it in the answer.
+    assert accepted_boundary.status_code == 500 and accepted_boundary.json()['code'] == 'internal_error'
+    assert accepted_boundary.json()['retryable'] is False
     assert seen == [identity[2].principal_id]
     assert 'synthetic-sensitive-detail' not in accepted_boundary.text
     admin.execute('update control.nexloop_browser_applications set active=false')

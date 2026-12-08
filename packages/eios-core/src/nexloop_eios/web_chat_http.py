@@ -20,7 +20,7 @@ from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
 from nexloop_eios.conversation_messages import ConversationConflict
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure, log_unavailable
 
 
 STREAM_FAILURES = 3
@@ -53,7 +53,7 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
             raise PermissionError()
         store = getattr(request.app.state, 'browser_store', None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(COOKIE, ''))
@@ -88,7 +88,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
         except PermissionError:
             return error('forbidden', 403)
         except Exception as failure:
-            log_unavailable('nexloop.webchat', 'webchat request', failure, method=method)
+            if log_failure('nexloop.webchat', 'webchat request', failure, method=method) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 
     async def body(request, fields):
@@ -223,7 +224,8 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
         except PermissionError:
             return error('forbidden', 403)
         except Exception as failure:
-            log_unavailable('nexloop.webchat', 'webchat events', failure)
+            if log_failure('nexloop.webchat', 'webchat events', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 
         async def committed():

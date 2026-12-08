@@ -14,7 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _EXPORT = re.compile(r'[A-Za-z0-9._:-]{1,190}')
 
@@ -27,7 +27,7 @@ def _inspect(config, request):
 
     store = getattr(request.app.state, 'workbench_store', None)
     if store is None:
-        raise RuntimeError()
+        raise DependencyUnavailable()
     op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
     return BrowserSessionService(store, store, application_id=config.application_id, operator=op).inspect(request.cookies.get(WORKBENCH_COOKIE, ''))
 
@@ -75,7 +75,8 @@ def router(config, *, ports_for_browser, inspect=_inspect):
         except (ExportUnavailable, PermissionError):
             return error('not_found', 404)
         except Exception as failure:
-            log_unavailable('nexloop.workbench', 'data export', failure)
+            if log_failure('nexloop.workbench', 'data export', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
         return Response(
             json.dumps(value, ensure_ascii=False, separators=(',', ':')),

@@ -9,7 +9,7 @@ subject, the registry and every fence. Only the workbench login realm is accepte
 ``__Host-nexloop_workbench`` cookie, slice 1); a WebChat customer cookie is never a workbench session (401), and a member
 acts only within the grants of their role (an operator calling an owner-only operation is 403). The Idempotency-Key header is the governed request id (replays are answered from
 the terminal outcome). Fixed error codes: unauthenticated 401, forbidden 403, not_found 404 (no Action published for it),
-invalid_request 422, not_allowed_in_state 409, conflict 409, unavailable 503 (authority or a dependency cannot be verified).
+invalid_request 422, not_allowed_in_state 409, conflict 409, unavailable 503 (authority or a dependency cannot be verified), internal_error 500 (a defect, not retryable; nexloop_eios.unavailable_log).
 """
 
 import asyncio
@@ -30,7 +30,7 @@ from eios.identity.sessions import BrowserSessionService
 from nexloop_eios import consumer_twins
 from nexloop_eios.browser_http import WORKBENCH_COOKIE
 from nexloop_eios.goal_controls import ACTION_DEFINITION_RESOURCE, CAPABILITIES
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _HEX = re.compile(r'[0-9a-f]{64}')
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -683,7 +683,7 @@ def router(config, *, ports_for_browser):
             raise PermissionError()
         store = getattr(request.app.state, 'workbench_store', None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(WORKBENCH_COOKIE, ''))
@@ -731,7 +731,8 @@ def router(config, *, ports_for_browser):
                 try:
                     secret_key = W.load_key(config.identity_token_key_file)
                 except Exception as failure:
-                    log_unavailable('nexloop.workbench', 'member secret key', failure)
+                    if log_failure('nexloop.workbench', 'member secret key', failure) == 500:
+                        return error('internal_error', 500)
                     return error('unavailable', 503)
                 code = W.new_token()
                 fields = {
@@ -747,7 +748,8 @@ def router(config, *, ports_for_browser):
                 try:
                     secret_key = W.load_key(config.identity_token_key_file)
                 except Exception as failure:
-                    log_unavailable('nexloop.workbench', 'member secret key', failure)
+                    if log_failure('nexloop.workbench', 'member secret key', failure) == 500:
+                        return error('internal_error', 500)
                     return error('unavailable', 503)
                 code = W.new_code()
                 fields = {
@@ -764,7 +766,8 @@ def router(config, *, ports_for_browser):
                 try:
                     secret_key = W.load_key(config.identity_token_key_file)
                 except Exception as failure:
-                    log_unavailable('nexloop.workbench', 'member secret key', failure)
+                    if log_failure('nexloop.workbench', 'member secret key', failure) == 500:
+                        return error('internal_error', 500)
                     return error('unavailable', 503)
                 invite = operation == 'invite_workbench_owner'
                 code = W.new_token() if invite else W.new_code()
@@ -796,7 +799,8 @@ def router(config, *, ports_for_browser):
                         client = OidcClient(load_providers(config.oidc_providers_file))
                         request.app.state.workbench_oidc = client
                 except Exception as failure:
-                    log_unavailable('nexloop.workbench', 'sso providers', failure)
+                    if log_failure('nexloop.workbench', 'sso providers', failure) == 500:
+                        return error('internal_error', 500)
                     return error('unavailable', 503)
                 provider = None if client is None else client.providers.get(fields.get('provider_id', fields.get('sso_provider')))
                 if provider is None:
@@ -853,7 +857,8 @@ def router(config, *, ports_for_browser):
             if type(failure).__name__ == 'ActionGovernanceError' and 'conflicts with immutable binding' in str(failure):
                 return error('conflict', 409)
             # AuthorizationUnavailable and dependencies: cannot be verified now (same label as NX-046), never a silent success.
-            log_unavailable('nexloop.workbench', 'workbench action', failure)
+            if log_failure('nexloop.workbench', 'workbench action', failure) == 500:
+                return error('internal_error', 500)
             return error('unavailable', 503)
 
     return routes

@@ -19,7 +19,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _RUN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _DENIED = ('ContextDenied', 'ActionAuthorizationDenied', 'AuthorizationUnavailable', 'AuthorizationFactDenied')
@@ -60,7 +60,7 @@ def router(config, *, ports_for_browser):
             raise PermissionError()
         store = getattr(request.app.state, 'browser_store', None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         session = BrowserSessionService(store, store, application_id=config.application_id, operator=op).inspect(request.cookies.get(COOKIE, ''))
         if session.restricted:
@@ -80,7 +80,8 @@ def router(config, *, ports_for_browser):
         except Exception as failure:
             if type(failure).__name__ in _DENIED:
                 return error('forbidden', 403)
-            log_unavailable('nexloop.workbench', 'context audit', failure)
+            if log_failure('nexloop.workbench', 'context audit', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
         if value is None:
             return error('not_found', 404)
