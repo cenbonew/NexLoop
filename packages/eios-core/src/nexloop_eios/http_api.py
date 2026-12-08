@@ -522,7 +522,7 @@ def parse(argv=None, environ=None):
     p.add_argument(
         '--machine-key-peppers-file', type=Path, help='NX-062: private pepper file of machine keys (issuing and rotating them is unavailable without it)'
     )
-    p.add_argument('--workbench-oidc-providers-file', type=Path, help='NX-058 slice F: private provider file of workbench single sign-on (off without it)')
+    p.add_argument('--workbench-oidc-providers-file', help='NX-058 slice F: private provider file of workbench single sign-on (off without it)')
     # L6 C11: the gateway peers (address or CIDR, repeatable) whose X-NexLoop-Client-IP the login rate limit trusts; none = the socket peer.
     p.add_argument('--trusted-proxy-peer', action='append', default=[])
     # NX-032: the browser identity pool of this process (connection budget entry api-browser-identity, 4 per process).
@@ -588,7 +588,7 @@ def parse(argv=None, environ=None):
                 a.browser_origin,
                 trusted_proxy_peers=tuple(a.trusted_proxy_peer),
                 identity_token_key_file=a.identity_token_key_file,
-                oidc_providers_file=a.workbench_oidc_providers_file,
+                oidc_providers_file=Path(a.workbench_oidc_providers_file) if a.workbench_oidc_providers_file else None,
                 machine_key_peppers_file=a.machine_key_peppers_file,
                 reference_endpoint_staff_url=a.reference_endpoint_staff_url or None,
                 entry_tickets=entry,

@@ -596,3 +596,31 @@ def test_oidc_refuses_overlapping_global_address(env, key):
     values = {**render.load_env(env), key: address, 'OIDC_PROVIDER_ALLOWLIST': address}
     with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST overlaps'):
         render.render('__OIDC_PROVIDER_ALLOWLIST__', values)
+
+
+@pytest.mark.parametrize('setting', [None, '', '/run/workbench-oidc/oidc-providers.json'])
+def test_workbench_oidc_switch_on_both_replicas(setting, tmp_path):
+    from nexloop_eios import http_api
+
+    template = (STAGE / 'compose.app.example.yaml').read_text()
+    env = tmp_path / 'compose.app.env'
+    key = 'WORKBENCH_OIDC_PROVIDERS_FILE'
+    example = (STAGE / 'compose.app.env.example').read_text()
+    assert f'{key}=\n' in example
+    env.write_text(example.replace(f'{key}=\n', '' if setting is None else f'{key}={setting}\n'))
+    compose = yaml.safe_load(interpolate(template, env))
+    mount = '/srv/nexloop/secrets/api/oidc:/run/workbench-oidc:ro'
+    assert {name for name, service in compose['services'].items() if mount in service.get('volumes', [])} == {'api-1', 'api-2'}
+    assert all('/secrets/api/oidc/' not in secret['file'] for secret in compose['secrets'].values())
+    # Stand in for Compose's existing file secrets. Leave the optional OIDC files absent.
+    for secret in compose['services']['api-1']['secrets']:
+        path = tmp_path / secret
+        path.write_bytes(b'x' * 32)
+        path.chmod(0o600)
+    for name in ('api-1', 'api-2'):
+        command = compose['services'][name]['command']
+        flags = [arg for arg in command if arg.startswith('--workbench-oidc-providers-file')]
+        assert flags == ['--workbench-oidc-providers-file=' + (setting or '')]
+        argv = [arg.replace('/run/secrets/', str(tmp_path) + '/') for arg in command]
+        config, _, _ = http_api.parse(argv, environ={})
+        assert config.workbench.oidc_providers_file == (Path(setting) if setting else None)

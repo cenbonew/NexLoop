@@ -107,3 +107,20 @@ def test_counter_readback(monkeypatch, capsys, allowed, loaded, expected, status
     monkeypatch.setattr(oidc, 'output', output)
     assert oidc.main() == status
     assert json.loads(capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        [],
+        ['--workbench-oidc-providers-file', ''],
+        ['--workbench-oidc-providers-file='],
+    ],
+)
+def test_disabled_replica_only_inspects_command(command, monkeypatch):
+    def inspect(*args):
+        assert args == ('docker', 'inspect', '--format', '{{json .Config.Cmd}}', 'api')
+        return json.dumps(command)
+
+    monkeypatch.setattr(oidc, 'output', inspect)
+    assert oidc.read_document('api') is None

@@ -49,7 +49,7 @@
 ## 5. 撤除
 
 1. 跑完验收脚本后，M1 已经是未绑定状态（脚本在 `finally` 里解绑）。如果手工绑定过 C 或别的成员，由负责人逐个解绑，或者撤销这些合成成员。
-2. 关闭 SSO：按 run-nx058 第 5 节，去掉 `--workbench-oidc-providers-file`，重建 api-1 和 api-2。
+2. 关闭 SSO：按 run-nx058 第 5 节，清空私有 `compose.app.env` 中的 `WORKBENCH_OIDC_PROVIDERS_FILE`，重建 api-1 和 api-2。
 3. 删除 APP_HOST 上的两个 secrets 文件。
 4. IdP 侧：作废 client secret，删除 client 和合成用户。方案 A 删除测试租户；方案 B 停掉并删除那个 compose project 和它的数据卷（这是专门为验收起的、可以丢弃的环境）。
 5. 在 Keychain 里把条目标记为作废，或者直接删除，并更新 vault-index。

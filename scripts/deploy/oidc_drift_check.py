@@ -113,7 +113,7 @@ def api_container(project, service):
 def read_document(container):
     command = json.loads(output('docker', 'inspect', '--format', '{{json .Config.Cmd}}', container))
     path = provider_file(command)
-    if path is None:
+    if not path:
         return None
     document = json.loads(output('docker', 'exec', container, 'cat', '--', path))
     if not isinstance(document, dict) or not isinstance(document.get('providers'), list) or not document['providers']:

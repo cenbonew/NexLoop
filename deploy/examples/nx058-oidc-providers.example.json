@@ -10,7 +10,7 @@
       "token_endpoint": "https://<IDP_HOST>/<TOKEN_PATH>",
       "jwks_uri": "https://<IDP_HOST>/<JWKS_PATH>",
       "token_endpoint_auth": "client_secret_basic",
-      "client_secret_file": "/run/secrets/api_oidc_client_secret"
+      "client_secret_file": "/run/workbench-oidc/oidc-client-secret"
     }
   ]
 }

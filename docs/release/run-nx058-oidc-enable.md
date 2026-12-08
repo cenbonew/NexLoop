@@ -1,14 +1,14 @@
 # 运行单：工作台单点登录（OIDC）启用与合成 IdP 验收（NX-058 片 F，stage）
 
 - 依据：`docs/implementation/NX-058-slice-F.md`（实现、测试、L6 复核），迁移 0365（OIDC）和 0371（邀请时指定仅限 SSO），代码 `nexloop_eios/workbench_oidc.py`。
-- 本单只写启用步骤和验收，**写成时没有启用**：不改迁移，不改代码。compose 的改动见第 3 步，需要单独提交。
+- 本单只写启用步骤和验收，**写成时没有启用**：发布含开关的版本后，默认保持关闭。
 - 执行者：调度员。判定者：L6。决定者：负责人（见第 0 节）。
 - 只支持 RS256（负责人 2026-10-28）。IdP 如果只能签 ES256 或 PS256，就不能接入，需要另议。
 - client secret、测试用户口令、IdP 管理口令只放在 Keychain 和 APP_HOST 的 secrets（0600），不写进文档、证据、命令行、截图或提交。
 
 ## 0. 负责人要做的决定（启用前）
 
-1. **是否在 stage 启用**：不启用时什么都不用做。没有 provider 文件时，`oidc/start` 和 `oidc/callback` 都返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，登录卡上不显示 SSO 按钮。
+1. **是否在 stage 启用**：不启用时什么都不用做。开关未设置或为空时，`oidc/start` 和 `oidc/callback` 都返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，登录卡上不显示 SSO 按钮。
 2. **接哪个 IdP**：先接一个**合成 IdP**做验收，例如自建的测试 realm，或托管 IdP 的独立测试租户。合成 IdP 里只建合成测试用户，不导入真实员工。确定验收通过后，再决定是否接真实 IdP（另起一单）。
 3. **登录方式**：被绑定成员用 `sso_or_password`（密码仍可用）还是 `sso_only`。负责人本人不能绑定 SSO：owner 的绑定按设计 S5 需要审批，目前没有实现。
 
@@ -23,9 +23,9 @@ IdP 侧需要满足的条件：
 
 | 项 | 位置 | 说明 |
 |---|---|---|
-| 开关 | api 的参数 `--workbench-oidc-providers-file <路径>` | 带上这个参数即启用，去掉即关闭；没有单独的布尔开关 |
-| provider 文件 | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc-providers.json`，在容器里挂成 `/run/secrets/api_oidc_providers` | 0600，属主 10001。格式见 `deploy/examples/nx058-oidc-providers.example.json`，只有占位值；最多 8 个 provider。字段以 `workbench_oidc.FIELDS` 为准，多一个字段就拒绝启动 |
-| client secret | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc-client-secret`，在容器里挂成 `/run/secrets/api_oidc_client_secret` | 0600，属主 10001。provider 文件里用 `client_secret_file` 引用它；每次换取令牌时读取，不进日志、库或审计。不要用 `client_secret_env`：环境变量会出现在容器的 inspect 输出里 |
+| 开关 | `$NEXLOOP_ROOT/config/compose.app.env` 中的 `WORKBENCH_OIDC_PROVIDERS_FILE` | 填容器内 provider 文件路径即启用；未设置或空值即关闭，API 启动无需 OIDC 文件，也不会读取 provider 文件 |
+| provider 文件 | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc/oidc-providers.json`，在容器里挂成 `/run/workbench-oidc/oidc-providers.json` | 0600，属主 10001。格式见 `deploy/examples/nx058-oidc-providers.example.json`，只有占位值；最多 8 个 provider。字段以 `workbench_oidc.FIELDS` 为准，读取时拒绝未知字段 |
+| client secret | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc/oidc-client-secret`，在容器里挂成 `/run/workbench-oidc/oidc-client-secret` | 0600，属主 10001。provider 文件里用 `client_secret_file` 引用它；每次换取令牌时读取，不进日志、库或审计。不要用 `client_secret_env`：环境变量会出现在容器的 inspect 输出里 |
 | 原始值 | Keychain：`nexloop/stage/oidc/<provider_id>/client-secret`，测试用户口令 `nexloop/stage/oidc/<provider_id>/user-<n>` | 值不进仓库；值索引 `~/.nexloop/vault-index.md` 只记条目名 |
 | state、nonce、PKCE 的 HMAC 密钥 | 复用已有的 `identity-token.key` | 不需要新密钥。轮换它时（片 B 的步骤），进行中的 SSO 流程会失败，重新点登录即可；已有绑定不受影响 |
 | 限速 | `oidc_start` 策略 | `stage_secrets.py browser` 已注册（`OIDC_RATE`：每个来源 300 秒 20 次）。配置了 provider 却缺这条策略时，两个端点都返回 503（fail closed） |
@@ -48,14 +48,15 @@ IdP 侧需要满足的条件：
    ```bash
    PYTHONPATH=<检出>/packages/eios-core/src python3 -c 'import json,sys; from nexloop_eios.workbench_oidc import parse_providers; print(sorted(parse_providers(json.load(sys.stdin))))' < <provider 文件>
    ```
-4. **安装两个 secrets 文件**到 APP_HOST（第 1 节表格），核对摘要。
+4. **安装两个 secrets 文件**到 APP_HOST（第 1 节表格）。先将专用目录设为 UID 10001、0700，再安装两个 UID 10001、0600 的文件并核对摘要。
    应用命名空间默认仅可访问 DATA_HOST 的 PostgreSQL 和 Valkey。非空名单是限时例外，启用前须取得所有者注明期限的书面批准。Agent Host、effect、claim 和 synth 命名空间均不受影响。在私有 stage env 设置 `OIDC_PROVIDER_ALLOWLIST`，用逗号分隔 token 与 JWKS 主机的全球可路由 IPv4 地址。重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。Gateway、API 和共享应用命名空间的所有 worker 均可访问这些地址的 TCP 443；使用 CDN 的提供方可能与其他站点共用地址。
-5. **compose 改动（单独提交，走 feature 分支和 PR，部署配置需要负责人 ack-policy）**：api-1 和 api-2 各加
-   - `command` 末尾：`--workbench-oidc-providers-file, /run/secrets/api_oidc_providers`；
-   - `secrets`：`api_oidc_providers`、`api_oidc_client_secret`，并在顶层 `secrets` 里声明对应文件。
+5. **启用开关**。在私有 `$NEXLOOP_ROOT/config/compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/workbench-oidc/oidc-providers.json`。两个 API 只读挂载同一个 OIDC 专用目录。首次发布可以没有该目录，Compose 的短格式绑定会创建空目录。
+6. **重建并核对两个 API**。使用部署时相同的项目、compose 文件及 env 文件执行 `up -d --no-deps --force-recreate api-1 api-2`。分别取两个副本的容器 ID，在主机上对每个 ID 执行下面的只读计数。当前模板总有该参数，非空值计数应各为 1，关闭时应各为 0。再核对 `oidc/providers` 返回预期的 `provider_id` 和 `display_name`，登录卡显示 SSO 按钮。
 
-   改完要跑所有读取 compose 的测试（包括 `test_stage_compose`、`deploy_render`、`connection_budget_live`）。如果要保留"一个变量就能关"的能力，可以把参数写成由私有 env 控制，但要在那个 PR 里一并设计和测试。
-6. **重建 api-1、api-2**，然后核对：`oidc/providers` 返回刚配置的 `provider_id` 和 `display_name`，工作台登录卡出现"用 SSO 登录"按钮。
+   ```sh
+   docker inspect --format '{{json .Config.Cmd}}' "$container_id" |
+     jq -e '[.[] | select(startswith("--workbench-oidc-providers-file="))] | if length == 1 then map(select(. != "--workbench-oidc-providers-file=")) | length else error("unexpected argument count") end'
+   ```
 7. 运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV"`，确认结果为 `oidc_no_drift` 后再启用 back-channel logout，该端点需要出站获取 JWKS。每小时运行的 `nexloop-oidc-drift.timer` 未接入主机健康检查，也没有告警规则。名单非空期间，运维人员须每日手动运行上述漂移检查并记录结果，再手动运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，记录 packets 和 bytes。两次检查的输出分别留作证据。计数器汇总整个应用命名空间匹配该规则的流量，无法区分 API 和 worker。比较增量时须结合规则重载时间。若 API 登录与 JWKS 刷新无法解释观察到的流量，立即清空名单、重新渲染并重载防火墙。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。漂移时核实地址，更新私有配置后重新渲染并重载规则。
 
 ## 4. 合成 IdP 验收（逐条，只用合成成员和合成 IdP 用户）
@@ -87,7 +88,7 @@ select mode,count(*) from control.nexloop_workbench_external_identity_events gro
 
 ## 5. 回退
 
-- **关闭 SSO**：从 api-1、api-2 的 `command` 去掉 `--workbench-oidc-providers-file`（或者回退第 3 步第 5 条的 compose 提交），重建两个 api。之后两个端点返回 404，按钮消失。已经用 SSO 建立的会话**不会因为关闭而失效**；要踢掉它们，就逐个解绑（解绑会让会话失效），或者走改密码或重置。
+- **关闭 SSO**：清空或移除私有 `compose.app.env` 的 `WORKBENCH_OIDC_PROVIDERS_FILE`，按 §3 第 6 步重建两个 API 并核对计数。确认 `oidc/start` 和 `oidc/callback` 均返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，按钮消失。已经用 SSO 建立的会话**不会因为关闭而失效**；要踢掉它们，就逐个解绑（解绑会让会话失效），或者走改密码或重置。
 - **`sso_only` 成员**：关闭 SSO 之后，这些成员既不能用 SSO，也不能用密码登录，重置码也签不出来。关闭之前，先由负责人把他们解绑；解绑后签发重置码，成员用重置码设密码。待绑定（仅 SSO 邀请）的成员同理：撤销后重新用普通邀请。
 - **收回出站权限**：停用提供方时清空 `OIDC_PROVIDER_ALLOWLIST`、重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。两个副本移除 provider 配置后，漂移检查应返回 `oidc_not_configured`。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。
 - **绑定数据**：关闭不会删除绑定。重新启用时，绑定照常生效。要彻底清理，就逐个解绑，不要直接删表。
@@ -106,7 +107,7 @@ select mode,count(*) from control.nexloop_workbench_external_identity_events gro
 
 - 第 0 节负责人的三项决定（日期、结论）；
 - 第 2 节前提核对的结果；
-- 第 3 步 compose 提交的 hash 和部署后 `origin/main` 的 hash；
+- 含该开关的 compose 提交 hash 和部署后 `origin/main` 的 hash；
 - 第 4 节 13 条逐条通过或未通过，加上锁定与 SSO 交互那一条的结果；
 - 计数结果（只有数字）；
 - 回退是否演练过（建议在合成 IdP 上演练一次关闭再启用）。

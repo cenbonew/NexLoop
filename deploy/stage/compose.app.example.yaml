@@ -120,9 +120,11 @@ services:
               --browser-origin, "${BROWSER_ORIGIN:?https origin}", --web-root, /opt/nexloop/web,
               --reference-endpoint-staff-url, "${REFERENCE_ENDPOINT_STAFF_URL:-}",
               --entry-test-webchat-principal, "${ENTRY_TEST_WEBCHAT_PRINCIPAL:-}", --entry-ticket-key-file, /run/secrets/api_entry_ticket_key,
-              --machine-key-peppers-file, /run/secrets/api_machine_key_peppers]
+              --machine-key-peppers-file, /run/secrets/api_machine_key_peppers,
+              "--workbench-oidc-providers-file=${WORKBENCH_OIDC_PROVIDERS_FILE:-}"]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
+      - ${NEXLOOP_ROOT:?root}/secrets/api/oidc:/run/workbench-oidc:ro
     secrets: [api_dsn, api_pg_client_cert, api_pg_client_key, api_identity_dsn, api_identity_pg_client_cert, api_identity_pg_client_key, api_browser_rate_key, api_identity_token_key, api_entry_ticket_key, api_machine_key_peppers, signing_key, pg_ca, host_ca, host_control_key, api_loopback_cert, api_loopback_key]
     # S81 / ADR-043: entry tickets only when the host's private compose env sets this to stage (default off).
     environment:
@@ -144,9 +146,11 @@ services:
               --workbench-application-id, "${WORKBENCH_APPLICATION_ID:?workbench application}", --browser-origin, "${BROWSER_ORIGIN:?https origin}",
               --web-root, /opt/nexloop/web, --reference-endpoint-staff-url, "${REFERENCE_ENDPOINT_STAFF_URL:-}",
               --entry-test-webchat-principal, "${ENTRY_TEST_WEBCHAT_PRINCIPAL:-}", --entry-ticket-key-file, /run/secrets/api_entry_ticket_key,
-              --machine-key-peppers-file, /run/secrets/api_machine_key_peppers]
+              --machine-key-peppers-file, /run/secrets/api_machine_key_peppers,
+              "--workbench-oidc-providers-file=${WORKBENCH_OIDC_PROVIDERS_FILE:-}"]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
+      - ${NEXLOOP_ROOT:?root}/secrets/api/oidc:/run/workbench-oidc:ro
     secrets: [api_dsn, api_pg_client_cert, api_pg_client_key, api_identity_dsn, api_identity_pg_client_cert, api_identity_pg_client_key, api_browser_rate_key, api_identity_token_key, api_entry_ticket_key, api_machine_key_peppers, signing_key, pg_ca, host_ca, host_control_key, api_loopback_cert, api_loopback_key]
     # S81 / ADR-043: entry tickets only when the host's private compose env sets this to stage (default off).
     environment:

@@ -40,8 +40,8 @@
 |---|---|---|---|
 | 10 | 核对该次测试发布的 manifest、已部署版本及现场迁移回执；从对应 Migration Catalog 核对 0365、0371、`0445_nx067_oidc_gaps.sql`。若尚需部署或迁移，按批准的部署单和已验证备份执行；已应用的迁移不重复执行。用 `stage_secrets.py publish` 指定 `--out` 和 `--tenant`；无 DSN 的 `--dry-run` 只核编译计数，有 DSN 才能比对现场。随后按部署单正式发布 business-actions：新增的 `nexloop.workbench_member.set_sso_group_mapping` 发布之前会是 404。再按本版本的角色清单 v57 应用成员和授权 | 调度员 | **B 类** |
 | 11 | 安装两个 secrets 文件到 APP_HOST（run-nx058 第 1 节和第 3 节第 4 步）：值从 Keychain 用管道传入，只比较摘要 | 调度员 | **B 类** |
-| 12 | compose 改动走 feature 分支和 PR（run-nx058 第 3 节第 5 步），需要负责人 ack-policy | 调度员 | **B 类** |
-| 13 | 重建 api-1、api-2。`oidc/providers` 返回刚配置的 provider；`POST .../oidc/backchannel/<provider_id>` 走登记的工作台 origin（正确 Host），显式带 `Content-Type: application/x-www-form-urlencoded`、空请求体时返回 400（已启用）或 404（未启用）。裸 POST 会在检查 provider 前被返回 400；429/503 等保留为未判定 | 调度员 | **B 类** |
+| 12 | 确认两个文件均在 `$NEXLOOP_ROOT/secrets/api/oidc/`，UID 10001、0600，provider 中的 `client_secret_file` 为 `/run/workbench-oidc/oidc-client-secret`。在私有 `compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/workbench-oidc/oidc-providers.json`（run-nx058 §3） | 调度员 | **B 类** |
+| 13 | 重建 api-1、api-2，按 run-nx058 §3 第 6 步核对两者非空参数计数各为 1。回退时清空该变量并重建两者，计数应各为 0，`oidc/providers` 为空，`oidc/start` 与 `oidc/callback` 均返回 404 `sso_unavailable`。启用时，`oidc/providers` 返回刚配置的 provider；`POST .../oidc/backchannel/<provider_id>` 走登记的工作台 origin（正确 Host），显式带 `Content-Type: application/x-www-form-urlencoded`、空请求体时返回 400（已启用）或 404（未启用）。裸 POST 会在检查 provider 前被返回 400；429/503 等保留为未判定 | 调度员 | **B 类** |
 
 ## 3. 跑验收脚本
 
@@ -110,7 +110,7 @@ run-nx058 第 4 节表里的第 6、7、8、10、11、12、13 条（负责人不
 按 NX-065 设计稿第 5 节。另外：
 - 脚本持有本次映射版本且写入结果明确时才尝试清空。核受治理返回的 provider、revision 恰为原版本加一及 `cleared=true`，另从受治理记录独立核对映射为空、相应上限为 null。未核实记 `unknown`，先对账，不直接重发。手工设置过的映射，在核实当前版本并获准后，用 `set_sso_group_mapping` 携该版本传 `{}`，再独立读回。
 - 出现非预期 HTTP、回包不可读、超时或中断时，保留首份结果，核对已知的绑定、mapping revision、A 的启用与三个组、owner 会话。映射提交返回 503、响应不明或关键前置未成立时直接收尾，禁止继续业务登录、最长时长等待和再次提交；未执行项列入 `run.incomplete`。保留首个 HTTP 状态和原 `request_id`，据此从既有受治理记录查证；IdP 侧在管理端回读。仅处置确由本次变更且仍需恢复的项。终端中断不会自动清理。
-- 关闭 SSO 是 **B 类**（改 compose、重建 api），做之前也要负责人确认。
+- 关闭 SSO 是 **B 类**（清空或移除私有 compose.app.env 的 WORKBENCH_OIDC_PROVIDERS_FILE，重建两个 API），做之前也要负责人确认。确认两个非空参数计数各为 0、oidc/providers 为空、oidc/start 与 oidc/callback 均为 404 sso_unavailable。
 - 关闭前先按 run-nx058 §5 处置测试成员（含仅 SSO 和待绑定成员）及其会话。阶段性复用已有应用、租户、账号、组或文件时，逐项回到已登记初态；删除专属临时资源须核实归属和撤除授权。仅关 API 参数不会吊销已有会话。
 - 迁移 `nx067_oidc_gaps` 不回退。没有映射、没开 back-channel 时，它只把 SSO 会话限定在 `max_session_seconds` 之内。
 
