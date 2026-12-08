@@ -88,3 +88,18 @@ def test_prepare_only_cli_starts_nothing(tmp_path):
     (tmp_path / 'reports').mkdir()
     again = subprocess.run([sys.executable, '-I', str(SIM / 'run.py'), '--out', str(tmp_path / 'reports')], capture_output=True, text=True, timeout=60)
     assert again.returncode == 2 and json.loads(again.stdout)['error'] == 'out directory exists'
+
+
+def test_oidc_kernel_probe_matrix_uses_every_namespace_in_both_modes():
+    import oidc
+
+    env = {'MODEL_PROVIDER_ALLOWLIST': '203.0.113.5', 'CLAIM_MODEL_PROVIDER_ALLOWLIST': '203.0.113.6'}
+    probes = {(lane, address, port) for lane, address, port, _ in oidc.cases(env, False)}
+    assert probes == {
+        *((lane, oidc.PROVIDER, 443) for lane in ('app', 'agent', 'claim', 'effect', 'synth')),
+        ('app', oidc.PROVIDER, 8443), ('app', '203.0.113.5', 443), ('app', '203.0.113.6', 443),
+        ('app', oidc.OTHER, 443),
+    }
+    for enabled in (False, True):
+        expected = {('app', oidc.PROVIDER, 443)} if enabled else set()
+        assert {(lane, addr, port) for lane, addr, port, accept in oidc.cases(env, enabled) if accept} == expected

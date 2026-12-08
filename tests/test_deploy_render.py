@@ -535,3 +535,30 @@ def test_the_ci_account_and_its_subordinate_uids_reach_no_internal_network(env, 
         with pytest.raises(render.Refused, match='CI_SUBUID_RANGE'):
             render.load_env(env)
     env.write_text(good)
+
+
+def test_oidc_rule_is_the_only_change_to_baseline(env):
+    import hashlib
+
+    values = render.load_env(env)
+    assert values.pop('OIDC_PROVIDER_ALLOWLIST') == ''
+    template = (STAGE / 'firewall/app-host.nft.template').read_text()
+    baseline, _ = render.render(template, values)
+    # SHA-256 of the example render at 45bcadd3, including comments and final newline.
+    assert hashlib.sha256(baseline.encode()).hexdigest() == '8b57fe11a67e7199a94ae6f8c90991599dded7526d1420cad580779da87b9e0d'
+    assert render.render(template, {**values, 'OIDC_PROVIDER_ALLOWLIST': ''})[0] == baseline
+    addresses = '192.0.2.110,192.0.2.111'
+    prefix = f"    ip saddr {values['APP_CONTAINER_CIDR']} "
+    deny = prefix + 'ct state new drop'
+    rule = prefix + f'ip daddr {{ {addresses} }} tcp dport 443 counter accept'
+    assert render.render(template, {**values, 'OIDC_PROVIDER_ALLOWLIST': addresses})[0] == baseline.replace(deny, rule + '\n' + deny)
+
+
+def test_oidc_refuses_malformed_or_reserved_addresses(env):
+    original = env.read_text()
+    values = render.load_env(env)
+    reserved = [values['APP_HOST_ADDR'], values['DATA_HOST_ADDR'], *values['CLAIM_MODEL_PROVIDER_ALLOWLIST'].split(',')]
+    for address in ['::1', 'provider.invalid', '192.0.2.1/32', '192.0.2.110,', *reserved]:
+        env.write_text(original.replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={address}\n'))
+        with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+            render.render((STAGE / 'firewall/app-host.nft.template').read_text(), render.load_env(env))

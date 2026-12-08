@@ -49,12 +49,14 @@ IdP 侧需要满足的条件：
    PYTHONPATH=<检出>/packages/eios-core/src python3 -c 'import json,sys; from nexloop_eios.workbench_oidc import parse_providers; print(sorted(parse_providers(json.load(sys.stdin))))' < <provider 文件>
    ```
 4. **安装两个 secrets 文件**到 APP_HOST（第 1 节表格），核对摘要。
+   应用命名空间默认仅可访问 DATA_HOST 的 PostgreSQL 和 Valkey。非空名单是限时例外，启用前须取得所有者注明期限的书面批准。Agent Host、effect、claim 和 synth 命名空间均不受影响。在私有 stage env 设置 `OIDC_PROVIDER_ALLOWLIST`，用逗号分隔 token 与 JWKS 主机的 IPv4 地址。重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。Gateway、API 和共享应用命名空间的所有 worker 均可访问这些地址的 TCP 443；使用 CDN 的提供方可能与其他站点共用地址。
 5. **compose 改动（单独提交，走 feature 分支和 PR，部署配置需要负责人 ack-policy）**：api-1 和 api-2 各加
    - `command` 末尾：`--workbench-oidc-providers-file, /run/secrets/api_oidc_providers`；
    - `secrets`：`api_oidc_providers`、`api_oidc_client_secret`，并在顶层 `secrets` 里声明对应文件。
 
    改完要跑所有读取 compose 的测试（包括 `test_stage_compose`、`deploy_render`、`connection_budget_live`）。如果要保留"一个变量就能关"的能力，可以把参数写成由私有 env 控制，但要在那个 PR 里一并设计和测试。
 6. **重建 api-1、api-2**，然后核对：`oidc/providers` 返回刚配置的 `provider_id` 和 `display_name`，工作台登录卡出现"用 SSO 登录"按钮。
+7. 运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV"`，确认结果为 `oidc_no_drift` 后再启用 back-channel logout，该端点需要出站获取 JWKS。也可安装每小时运行的 `nexloop-oidc-drift.timer` 示例。名单非空期间，每日运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，记录 packets 和 bytes，并结合重载时间比较增量。若 API 登录与 JWKS 刷新无法解释观察到的流量，立即清空名单、重新渲染并重载防火墙。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。漂移时核实地址，更新私有配置后重新渲染并重载规则。
 
 ## 4. 合成 IdP 验收（逐条，只用合成成员和合成 IdP 用户）
 
@@ -87,6 +89,7 @@ select mode,count(*) from control.nexloop_workbench_external_identity_events gro
 
 - **关闭 SSO**：从 api-1、api-2 的 `command` 去掉 `--workbench-oidc-providers-file`（或者回退第 3 步第 5 条的 compose 提交），重建两个 api。之后两个端点返回 404，按钮消失。已经用 SSO 建立的会话**不会因为关闭而失效**；要踢掉它们，就逐个解绑（解绑会让会话失效），或者走改密码或重置。
 - **`sso_only` 成员**：关闭 SSO 之后，这些成员既不能用 SSO，也不能用密码登录，重置码也签不出来。关闭之前，先由负责人把他们解绑；解绑后签发重置码，成员用重置码设密码。待绑定（仅 SSO 邀请）的成员同理：撤销后重新用普通邀请。
+- **收回出站权限**：停用提供方时清空 `OIDC_PROVIDER_ALLOWLIST`、重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。两个副本移除 provider 配置后，漂移检查应返回 `oidc_not_configured`。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。
 - **绑定数据**：关闭不会删除绑定。重新启用时，绑定照常生效。要彻底清理，就逐个解绑，不要直接删表。
 - **secrets 文件**：关闭后可以删除两个文件，并在 IdP 上作废 client secret；Keychain 里的条目标记为作废。
 - 不回退迁移 0365 和 0371：没有 provider 时，它们的表、函数和触发器不改变任何行为。

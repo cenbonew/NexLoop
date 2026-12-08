@@ -50,3 +50,9 @@ python3 -I scripts/deploy/netns_sim/run.py --out "$HOME/nexloop-sim-reports/$(da
 - 各容器的地址是 RFC 5737 文档保留段（192.0.2.0/24、198.51.100.0/24），只存在于模拟自建的 bridge 中。
 - CI 用户本身的探测会向 192.0.2.20 发起 TCP 连接，预期为不可达（超时或无路由）。这个地址是保留段，不对应任何真实主机，最多会有一个 SYN 走到默认路由。
 - 不连接任何其他主机，不改任何系统设置，不拉取镜像。
+
+On a disposable Linux runner with nft, iproute2 and network namespace privileges, run
+`unshare --net python3 -I scripts/deploy/netns_sim/oidc.py`. The probe first connects all five namespaces to
+working TCP listeners, then loads the rendered application-host rules, checks OIDC and model destinations,
+empties the OIDC list and repeats the probes. Only the application namespace may reach the configured address on TCP 443.
+The probe checks that only the accepted connection increases the OIDC packet and byte counts and that clearing the list removes the counter.

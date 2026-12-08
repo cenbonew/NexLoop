@@ -68,4 +68,6 @@ def test_the_nft_host_check_is_outside_the_default_collection():
     assert default.returncode == 5 and 'nft_check' not in default.stdout, default.stdout  # 5 = nothing collected
     explicit = subprocess.run([sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', 'tests/host_checks/nft_check.py'],
                               cwd=ROOT, capture_output=True, text=True, env=env)
-    assert explicit.returncode == 0 and explicit.stdout.count('nft_check.py::') == 2, explicit.stdout
+    assert explicit.returncode == 0 and explicit.stdout.count('nft_check.py::') == 3, explicit.stdout
+    for case in ('app-default', 'app-oidc', 'data-default'):
+        assert f'[{case}]' in explicit.stdout
