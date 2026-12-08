@@ -99,7 +99,7 @@ def test_roles_have_no_superpowers_and_bootstrap_identities_are_disabled(admin):
 
 
 def secret_tree(root):
-    for service, files in {'api': ['dsn', 'pg-client.key', 'pg-client.crt'], 'runtime-worker': ['dsn', 'guard.key'],
+    for service, files in {'api-oidc': [], 'api': ['dsn', 'pg-client.key', 'pg-client.crt'], 'runtime-worker': ['dsn', 'guard.key'],
                            'agent-host': ['server.crt', 'server.key', 'transport.key', 'guard-ca.crt'], 'shared': ['signing.key']}.items():
         d = root / service
         d.mkdir(mode=0o700, parents=True)
@@ -130,6 +130,40 @@ def delivery_profile_files(compose, root):
 
 def app_compose():
     return yaml.safe_load(interpolate((ROOT / 'deploy/stage/compose.app.example.yaml').read_text(), ROOT / 'deploy/stage/compose.app.env.example'))
+
+
+@pytest.mark.parametrize(
+    ('state', 'problem'),
+    [
+        ('empty', None),
+        ('installed', None),
+        ('0755', 'directory_permissions:api-oidc'),
+        ('nested', 'not_regular_file:api-oidc'),
+        ('0644', 'file_permissions:api-oidc'),
+        ('missing', 'directory_missing:api-oidc'),
+        ('wrong_owner', 'directory_owner:api-oidc'),
+    ],
+)
+def test_api_oidc_secret_directory(tmp_path, state, problem):
+    root = secret_tree(tmp_path / 'secrets')
+    directory = root / 'api-oidc'
+    uid = (root / 'api').stat().st_uid
+    if state in ('installed', '0644'):
+        for name in ('oidc-providers.json', 'oidc-client-secret'):
+            file = directory / name
+            file.touch(mode=0o600)
+            assert file.stat().st_uid == uid
+        if state == '0644':
+            file.chmod(0o644)
+    elif state == '0755':
+        directory.chmod(0o755)
+    elif state == 'nested':
+        (directory / 'nested').mkdir()
+    elif state == 'missing':
+        directory.rmdir()
+    result = deploy_checks.secret_distribution(root, compose=app_compose(), uids={'api': uid, 'api-oidc': uid + (state == 'wrong_owner')})
+    assert result['checks']['secret_distribution'] is (problem is None)
+    assert result['details']['secrets']['problems'] == ([problem] if problem else [])
 
 
 def test_secret_distribution_and_the_rendered_compose(tmp_path):

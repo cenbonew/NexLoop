@@ -333,10 +333,16 @@ def secret_distribution(secret_root, *, compose=None, uids=None):
     services = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
     if not services:
         problems.append('secret_root_empty_or_missing')
+    app_services = (compose or {}).get('services') or {}
+    if 'api-1' in app_services or 'api-oidc' in (uids or {}):
+        if 'api-oidc' not in services:
+            problems.append('directory_missing:api-oidc')
+        if uids is not None and 'api-oidc' not in uids:
+            problems.append('directory_uid_missing:api-oidc')
     for name in services:
         d = root / name
         info = os.lstat(d)
-        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or (name == 'api-oidc' and stat.S_IMODE(info.st_mode) != 0o700):
             problems.append(f'directory_permissions:{name}')
             continue
         if uids and name in uids and info.st_uid != uids[name]:
@@ -345,7 +351,7 @@ def secret_distribution(secret_root, *, compose=None, uids=None):
             fi = os.lstat(f)
             if stat.S_ISLNK(fi.st_mode) or not stat.S_ISREG(fi.st_mode):
                 problems.append(f'not_regular_file:{name}')
-            elif fi.st_mode & 0o077:
+            elif fi.st_mode & 0o077 or (name == 'api-oidc' and stat.S_IMODE(fi.st_mode) != 0o600):
                 problems.append(f'file_permissions:{name}')
             elif fi.st_nlink != 1:
                 problems.append(f'hard_linked:{name}')

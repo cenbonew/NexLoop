@@ -40,7 +40,7 @@
 |---|---|---|---|
 | 10 | 核对该次测试发布的 manifest、已部署版本及现场迁移回执；从对应 Migration Catalog 核对 0365、0371、`0445_nx067_oidc_gaps.sql`。若尚需部署或迁移，按批准的部署单和已验证备份执行；已应用的迁移不重复执行。用 `stage_secrets.py publish` 指定 `--out` 和 `--tenant`；无 DSN 的 `--dry-run` 只核编译计数，有 DSN 才能比对现场。随后按部署单正式发布 business-actions：新增的 `nexloop.workbench_member.set_sso_group_mapping` 发布之前会是 404。再按本版本的角色清单 v57 应用成员和授权 | 调度员 | **B 类** |
 | 11 | 安装两个 secrets 文件到 APP_HOST（run-nx058 第 1 节和第 3 节第 4 步）：值从 Keychain 用管道传入，只比较摘要 | 调度员 | **B 类** |
-| 12 | 确认两个文件均在 `$NEXLOOP_ROOT/secrets/api/oidc/`，UID 10001、0600，provider 中的 `client_secret_file` 为 `/run/workbench-oidc/oidc-client-secret`。在私有 `compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/workbench-oidc/oidc-providers.json`（run-nx058 §3） | 调度员 | **B 类** |
+| 12 | 确认两个文件均在 `$NEXLOOP_ROOT/secrets/api-oidc/`，UID 10001、0600，provider 中的 `client_secret_file` 为 `/run/api-oidc/oidc-client-secret`。在私有 `compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/api-oidc/oidc-providers.json`（run-nx058 §3） | 调度员 | **B 类** |
 | 13 | 重建 api-1、api-2，按 run-nx058 §3 第 6 步核对两者非空参数计数各为 1。回退时清空该变量并重建两者，计数应各为 0，`oidc/providers` 为空，`oidc/start` 与 `oidc/callback` 均返回 404 `sso_unavailable`。启用时，`oidc/providers` 返回刚配置的 provider；`POST .../oidc/backchannel/<provider_id>` 走登记的工作台 origin（正确 Host），显式带 `Content-Type: application/x-www-form-urlencoded`、空请求体时返回 400（已启用）或 404（未启用）。裸 POST 会在检查 provider 前被返回 400；429/503 等保留为未判定 | 调度员 | **B 类** |
 
 ## 3. 跑验收脚本

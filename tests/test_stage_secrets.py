@@ -86,6 +86,24 @@ def test_the_generated_tree_passes_the_distribution_check_and_holds_no_value_in_
         S.generate(out, tree['ca'], tree['params'])
 
 
+def test_api_oidc_directory_in_new_and_existing_trees(tree, tmp_path):
+    generated = tree['out'] / 'app' / 'secrets' / 'api-oidc'
+    assert stat.S_IMODE(generated.stat().st_mode) == 0o700 and list(generated.iterdir()) == []
+    out = tmp_path / 'old'
+    shutil.copytree(tree['out'], out)
+    directory = out / 'app' / 'secrets' / 'api-oidc'
+    directory.rmdir()
+    assert 'app:directory_missing:api-oidc' in S.check(out)['problems']
+    assert S.main(['add-api-oidc-dir', '--out', str(out)]) == 0
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert directory.stat().st_uid == directory.with_name('api').stat().st_uid
+    for name in ('oidc-providers.json', 'oidc-client-secret'):
+        (directory / name).touch(mode=0o600)
+    assert S.main(['add-api-oidc-dir', '--out', str(out)]) == 0
+    assert sorted(p.name for p in directory.iterdir()) == ['oidc-client-secret', 'oidc-providers.json']
+    assert S.check(out)['ok']
+
+
 def test_every_dsn_is_verify_full_and_every_certificate_verifies_against_the_bundle(tree):
     secrets_root = tree['out'] / 'app' / 'secrets'
     for dsn in secrets_root.rglob('*dsn'):

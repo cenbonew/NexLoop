@@ -36,6 +36,12 @@ def test_the_example_names_every_required_app_input_and_only_keys_the_gate_reads
 def test_the_secret_owners_cover_every_stage_secret_directory():
     compose = yaml.safe_load((ROOT / 'deploy/stage/compose.app.example.yaml').read_text())
     dirs = {re.sub(r'^\$\{NEXLOOP_ROOT:\?[^}]*\}/secrets/', '', s['file']).split('/')[0] for s in compose['secrets'].values()}
+    dirs.update(
+        Path(volume['source']).name
+        for service in compose['services'].values()
+        for volume in service.get('volumes', [])
+        if isinstance(volume, dict) and '/secrets/' in volume['source']
+    )
     assert set(EXAMPLE['secret_uids']) == dirs
     assert EXAMPLE['secret_uids']['agent-host'] == EXAMPLE['secret_uids']['agent-host-model'] == EXAMPLE['secret_uids']['agent-host-synthetic'] == 10020 and EXAMPLE['secret_uids']['gateway'] == 0
     assert {v for k, v in EXAMPLE['secret_uids'].items() if k not in ('agent-host', 'agent-host-model', 'agent-host-synthetic', 'gateway')} == {10001}

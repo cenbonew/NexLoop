@@ -141,6 +141,14 @@ def test_compose_examples_render_with_their_env_files_and_docker_compose_config(
                                  cwd=STAGE, capture_output=True, text=True, timeout=60)
             assert run.returncode == 0, run.stderr[-2000:]
             assert {k: v['image'] for k, v in json.loads(run.stdout)['services'].items()} == {k: v['image'] for k, v in rendered['services'].items() if not v.get('profiles')}  # profile services: only with --profile
+            if name == 'app':
+                services = json.loads(run.stdout)['services']
+                for replica in ('api-1', 'api-2'):
+                    mounts = [v for v in services[replica]['volumes'] if v['target'] == '/run/api-oidc']
+                    assert len(mounts) == 1
+                    mount = mounts[0]
+                    assert mount['type'] == 'bind' and mount['source'] == '/srv/nexloop/secrets/api-oidc' and mount['read_only'] is True
+                    assert mount.get('bind', {}).get('create_host_path', False) is False
     # A missing required variable is refused by the same rule docker applies.
     def without(key):
         lines = [l for l in (STAGE / 'compose.data.env.example').read_text().splitlines() if not l.startswith(key + '=')]
@@ -598,7 +606,7 @@ def test_oidc_refuses_overlapping_global_address(env, key):
         render.render('__OIDC_PROVIDER_ALLOWLIST__', values)
 
 
-@pytest.mark.parametrize('setting', [None, '', '/run/workbench-oidc/oidc-providers.json'])
+@pytest.mark.parametrize('setting', [None, '', '/run/api-oidc/oidc-providers.json'])
 def test_workbench_oidc_switch_on_both_replicas(setting, tmp_path):
     from nexloop_eios import http_api
 
@@ -609,9 +617,9 @@ def test_workbench_oidc_switch_on_both_replicas(setting, tmp_path):
     assert f'{key}=\n' in example
     env.write_text(example.replace(f'{key}=\n', '' if setting is None else f'{key}={setting}\n'))
     compose = yaml.safe_load(interpolate(template, env))
-    mount = '/srv/nexloop/secrets/api/oidc:/run/workbench-oidc:ro'
+    mount = {'type': 'bind', 'source': '/srv/nexloop/secrets/api-oidc', 'target': '/run/api-oidc', 'read_only': True, 'bind': {'create_host_path': False}}
     assert {name for name, service in compose['services'].items() if mount in service.get('volumes', [])} == {'api-1', 'api-2'}
-    assert all('/secrets/api/oidc/' not in secret['file'] for secret in compose['secrets'].values())
+    assert all('/secrets/api-oidc/' not in secret['file'] for secret in compose['secrets'].values())
     # Stand in for Compose's existing file secrets. Leave the optional OIDC files absent.
     for secret in compose['services']['api-1']['secrets']:
         path = tmp_path / secret

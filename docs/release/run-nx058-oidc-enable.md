@@ -8,7 +8,7 @@
 
 ## 0. 负责人要做的决定（启用前）
 
-1. **是否在 stage 启用**：不启用时什么都不用做。开关未设置或为空时，`oidc/start` 和 `oidc/callback` 都返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，登录卡上不显示 SSO 按钮。
+1. **是否在 stage 启用**：保持关闭时只需按第 1 节准备空目录。开关未设置或为空时，`oidc/start` 和 `oidc/callback` 都返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，登录卡上不显示 SSO 按钮。
 2. **接哪个 IdP**：先接一个**合成 IdP**做验收，例如自建的测试 realm，或托管 IdP 的独立测试租户。合成 IdP 里只建合成测试用户，不导入真实员工。确定验收通过后，再决定是否接真实 IdP（另起一单）。
 3. **登录方式**：被绑定成员用 `sso_or_password`（密码仍可用）还是 `sso_only`。负责人本人不能绑定 SSO：owner 的绑定按设计 S5 需要审批，目前没有实现。
 
@@ -24,11 +24,13 @@ IdP 侧需要满足的条件：
 | 项 | 位置 | 说明 |
 |---|---|---|
 | 开关 | `$NEXLOOP_ROOT/config/compose.app.env` 中的 `WORKBENCH_OIDC_PROVIDERS_FILE` | 填容器内 provider 文件路径即启用；未设置或空值即关闭，API 启动无需 OIDC 文件，也不会读取 provider 文件 |
-| provider 文件 | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc/oidc-providers.json`，在容器里挂成 `/run/workbench-oidc/oidc-providers.json` | 0600，属主 10001。格式见 `deploy/examples/nx058-oidc-providers.example.json`，只有占位值；最多 8 个 provider。字段以 `workbench_oidc.FIELDS` 为准，读取时拒绝未知字段 |
-| client secret | APP_HOST `$NEXLOOP_ROOT/secrets/api/oidc/oidc-client-secret`，在容器里挂成 `/run/workbench-oidc/oidc-client-secret` | 0600，属主 10001。provider 文件里用 `client_secret_file` 引用它；每次换取令牌时读取，不进日志、库或审计。不要用 `client_secret_env`：环境变量会出现在容器的 inspect 输出里 |
+| provider 文件 | APP_HOST `$NEXLOOP_ROOT/secrets/api-oidc/oidc-providers.json`，在容器里挂成 `/run/api-oidc/oidc-providers.json` | 0600，属主 10001。格式见 `deploy/examples/nx058-oidc-providers.example.json`，只有占位值；最多 8 个 provider。字段以 `workbench_oidc.FIELDS` 为准，读取时拒绝未知字段 |
+| client secret | APP_HOST `$NEXLOOP_ROOT/secrets/api-oidc/oidc-client-secret`，在容器里挂成 `/run/api-oidc/oidc-client-secret` | 0600，属主 10001。provider 文件里用 `client_secret_file` 引用它；每次换取令牌时读取，不进日志、库或审计。不要用 `client_secret_env`：环境变量会出现在容器的 inspect 输出里 |
 | 原始值 | Keychain：`nexloop/stage/oidc/<provider_id>/client-secret`，测试用户口令 `nexloop/stage/oidc/<provider_id>/user-<n>` | 值不进仓库；值索引 `~/.nexloop/vault-index.md` 只记条目名 |
 | state、nonce、PKCE 的 HMAC 密钥 | 复用已有的 `identity-token.key` | 不需要新密钥。轮换它时（片 B 的步骤），进行中的 SSO 流程会失败，重新点登录即可；已有绑定不受影响 |
 | 限速 | `oidc_start` 策略 | `stage_secrets.py browser` 已注册（`OIDC_RATE`：每个来源 300 秒 20 次）。配置了 provider 却缺这条策略时，两个端点都返回 503（fail closed） |
+
+首次发布含此挂载的版本前，先准备目录，即使 SSO 保持关闭也要执行。新管理树由 `stage_secrets.py generate` 创建 `app/secrets/api-oidc/`，旧树运行 `stage_secrets.py add-api-oidc-dir --out <管理树>` 补建。在 APP_HOST 执行 `install -d -o 10001 -g 10001 -m 0700 "$NEXLOOP_ROOT/secrets/api-oidc"`，并按门禁示例将 `api-oidc` 的 UID 登记为 10001。关闭时目录可以为空。
 
 安装 secrets 的做法同 run-i31 第 3.3 条：值从 Keychain 用管道传入，先写临时文件再 `mv -f`，然后 `sudo sha256sum` 只比较摘要，不看内容。
 
@@ -50,8 +52,8 @@ IdP 侧需要满足的条件：
    ```
 4. **安装两个 secrets 文件**到 APP_HOST（第 1 节表格）。先将专用目录设为 UID 10001、0700，再安装两个 UID 10001、0600 的文件并核对摘要。
    应用命名空间默认仅可访问 DATA_HOST 的 PostgreSQL 和 Valkey。非空名单是限时例外，启用前须取得所有者注明期限的书面批准。Agent Host、effect、claim 和 synth 命名空间均不受影响。在私有 stage env 设置 `OIDC_PROVIDER_ALLOWLIST`，用逗号分隔 token 与 JWKS 主机的全球可路由 IPv4 地址。重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。Gateway、API 和共享应用命名空间的所有 worker 均可访问这些地址的 TCP 443；使用 CDN 的提供方可能与其他站点共用地址。
-5. **启用开关**。在私有 `$NEXLOOP_ROOT/config/compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/workbench-oidc/oidc-providers.json`。两个 API 只读挂载同一个 OIDC 专用目录。首次发布可以没有该目录，Compose 的短格式绑定会创建空目录。
-6. **重建并核对两个 API**。使用部署时相同的项目、compose 文件及 env 文件执行 `up -d --no-deps --force-recreate api-1 api-2`。分别取两个副本的容器 ID，在主机上对每个 ID 执行下面的只读计数。当前模板总有该参数，非空值计数应各为 1，关闭时应各为 0。再核对 `oidc/providers` 返回预期的 `provider_id` 和 `display_name`，登录卡显示 SSO 按钮。
+5. **启用开关**。在私有 `$NEXLOOP_ROOT/config/compose.app.env` 设置 `WORKBENCH_OIDC_PROVIDERS_FILE=/run/api-oidc/oidc-providers.json`。两个 API 只读挂载同一个 OIDC 专用目录。目录缺失时部署门禁报错，Compose 也会拒绝启动。
+6. **重建并核对两个 API**。使用部署时相同的项目、compose 文件及 env 文件执行 `up -d --no-deps --force-recreate api-1 api-2`。分别取两个副本的容器 ID，在主机上对每个 ID 执行下面的只读计数。两个 API 的命令始终带有该参数，值非空才表示启用。现场读取必须统计非空值，启用时每个副本为 1，关闭时为 0。旧版按参数出现次数计数，只适用于关闭时省略参数的模板。再核对 `oidc/providers` 返回预期的 `provider_id` 和 `display_name`，登录卡显示 SSO 按钮。
 
    ```sh
    docker inspect --format '{{json .Config.Cmd}}' "$container_id" |

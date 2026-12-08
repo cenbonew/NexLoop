@@ -36,7 +36,7 @@
 
 | 值 | 谁生成 | 存哪 |
 |---|---|---|
-| client secret | IdP 生成（方案 B 也可以由我们生成后填进 IdP） | Keychain `nexloop/stage/oidc/<provider_id>/client-secret`；APP_HOST 的 secrets 文件（0600，见 run-nx058 第 1 节） |
+| client secret | IdP 生成（方案 B 也可以由我们生成后填进 IdP） | Keychain `nexloop/stage/oidc/<provider_id>/client-secret`；APP_HOST 的 `$NEXLOOP_ROOT/secrets/api-oidc/oidc-client-secret`（0600，见 run-nx058 第 1 节） |
 | 合成用户口令 | 本机生成：`python3 -c 'import secrets;print(secrets.token_urlsafe(24))'`，输出直接用管道交给 `security add-generic-password -U -s nexloop/stage/oidc/<provider_id>/user-<A\|B\|C> -a <账号> -w`，不在终端显示 | Keychain |
 | IdP 管理口令（方案 B） | 同上 | Keychain `nexloop/stage/oidc/<provider_id>/idp-admin` |
 | ID token 签名密钥 | IdP 自己生成（RS256，至少 2048 位） | 只在 IdP 内部，不导出 |

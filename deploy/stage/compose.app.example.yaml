@@ -124,7 +124,12 @@ services:
               "--workbench-oidc-providers-file=${WORKBENCH_OIDC_PROVIDERS_FILE:-}"]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
-      - ${NEXLOOP_ROOT:?root}/secrets/api/oidc:/run/workbench-oidc:ro
+      - type: bind
+        source: ${NEXLOOP_ROOT:?root}/secrets/api-oidc
+        target: /run/api-oidc
+        read_only: true
+        bind:
+          create_host_path: false
     secrets: [api_dsn, api_pg_client_cert, api_pg_client_key, api_identity_dsn, api_identity_pg_client_cert, api_identity_pg_client_key, api_browser_rate_key, api_identity_token_key, api_entry_ticket_key, api_machine_key_peppers, signing_key, pg_ca, host_ca, host_control_key, api_loopback_cert, api_loopback_key]
     # S81 / ADR-043: entry tickets only when the host's private compose env sets this to stage (default off).
     environment:
@@ -150,7 +155,12 @@ services:
               "--workbench-oidc-providers-file=${WORKBENCH_OIDC_PROVIDERS_FILE:-}"]
     volumes:
       - ${NEXLOOP_ROOT:?root}/data/artifacts:/var/lib/nexloop/artifacts
-      - ${NEXLOOP_ROOT:?root}/secrets/api/oidc:/run/workbench-oidc:ro
+      - type: bind
+        source: ${NEXLOOP_ROOT:?root}/secrets/api-oidc
+        target: /run/api-oidc
+        read_only: true
+        bind:
+          create_host_path: false
     secrets: [api_dsn, api_pg_client_cert, api_pg_client_key, api_identity_dsn, api_identity_pg_client_cert, api_identity_pg_client_key, api_browser_rate_key, api_identity_token_key, api_entry_ticket_key, api_machine_key_peppers, signing_key, pg_ca, host_ca, host_control_key, api_loopback_cert, api_loopback_key]
     # S81 / ADR-043: entry tickets only when the host's private compose env sets this to stage (default off).
     environment:
