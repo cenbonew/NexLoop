@@ -74,7 +74,7 @@ def test_effect_path_sql_and_written_rows_match_baseline(monkeypatch, caplog, pr
     monkeypatch.setattr(activation, '_command', lambda c: ('text', 'digest'))
     monkeypatch.setattr(activation, 'verify_application_role', lambda db: db.execute('role'))
     monkeypatch.setattr(activation, '_identity', lambda *args: run)
-    monkeypatch.setattr(port, '_run_proofs', lambda run: pool.execute('proof'))
+    monkeypatch.setattr(port, '_run_proofs', lambda run, *, capture=None: pool.execute('proof'))
     monkeypatch.setattr(port, '_context_read_proof', lambda _: None)
     monkeypatch.setattr(role_runs, 'role_envelope_for_run', lambda *args: None)
     monkeypatch.setattr(port, '_signed', lambda queue, verb, **kw: (verb, kw.get('final_recheck')))
