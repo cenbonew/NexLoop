@@ -4,7 +4,7 @@
 
 ## 现状
 
-- 两个依赖阶段是 `.ci-policy/stages.v4.json` 里 `network: "dependency"` 的 `dependency-python`（`scripts/ci/stages/dependency-python.sh`：`uv sync --frozen`，再用 `uv build`、`uv export`、`uv pip install --require-hashes` 预热离线测试要用的缓存）和 `dependency-node`（`scripts/ci/stages/dependency-node.sh`：`pnpm install --frozen-lockfile`）。只有这两个阶段允许访问外网（经代理）。
+- 两个依赖阶段是 `.ci-policy/stages.v4.json` 里 `network: "dependency"` 的 `dependency-python`（`scripts/ci/stages/dependency-python.sh`：`uv sync --frozen`，`uv build` 和 `uv pip install --require-hashes` 各自先离线执行，失败才联网执行该步一次；导出依赖和创建临时环境只用本地资源）和 `dependency-node`（`scripts/ci/stages/dependency-node.sh`：`pnpm install --frozen-lockfile`）。只有这两个阶段允许访问外网（经代理）。
 - 阶段由受信控制器 `scripts/ci/nexloop_ci.py` 的 `run_check` 逐个执行，只执行一次：退出码非 0 就记为 `dependency_unavailable`，准备阶段在第一个失败处停下。
 - 阶段脚本来自候选提交，重试和分类必须放在受信控制器里，不能放在阶段脚本里。
 

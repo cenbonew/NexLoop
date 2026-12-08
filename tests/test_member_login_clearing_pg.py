@@ -87,6 +87,20 @@ def test_only_the_two_keys_of_members_erased_90_days_ago_change_once(db):
     assert snapshots(admin, elsewhere)[0]['username'] == elsewhere['pseudonym']
 
 
+def test_membership_refusal_keeps_its_nonpersonal_details_after_clearing(db):
+    member = erased_member(db, TENANT_A, 'membership-refusal', 91)
+    account_id = db.execute('select local_account_id from control.nexloop_browser_accounts where tenant_id=%s and subject_id=%s',
+                            (TENANT_A, member['subject'])).fetchone()[0]
+    details = {'reason': 'no_active_membership', 'account_id': account_id, 'account_revision': 1}
+    event_id = db.execute("""insert into control.nexloop_browser_login_events
+        (tenant_id,subject_id,event_type,outcome,operator_principal_id,request_id,trace_id,details,created_at)
+        values (%s,%s,'local_authentication','membership_refused','nexloop_identity',%s,%s,%s,now()-interval '92 days')
+        returning event_id""", (TENANT_A, member['subject'], str(uuid.uuid4()), str(uuid.uuid4()), Jsonb(details))).fetchone()[0]
+    assert clear(db) == {'subjects': 1, 'events': 1}  # only the neighboring failure snapshot contains names
+    assert db.execute('select details from control.nexloop_browser_login_events where event_id=%s',
+                      (event_id,)).fetchone() == (details,)
+
+
 def test_a_restore_that_lost_the_clearance_is_redone_by_the_next_run(db):
     """A database restored from before the clearing has the plaintext snapshots back and no clearance row; the erasure ledger (replayed
     with its original time, slice E1) makes the subject due again and the next run clears it again."""

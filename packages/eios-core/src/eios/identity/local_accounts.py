@@ -85,6 +85,8 @@ class LocalAccountService:
         tenant_id: str,
         username: str,
         password: str,
+        *,
+        check_membership: Callable[[LocalAccount], None] | None = None,
     ) -> PasswordAuthentication:
         current_time = self._current_time()
         if tenant_id != self._tenant_id or not _bounded_text(
@@ -124,25 +126,6 @@ class LocalAccountService:
             self._record_failure(account, current_time)
             raise _invalid()
 
-        replacement_hash = (
-            EncodedPasswordHash(self._hasher.hash(password))
-            if requires_rehash
-            else account.password_hash
-        )
-        if (
-            replacement_hash != account.password_hash
-            or account.failed_attempts
-            or account.lockout_level
-            or account.locked_until is not None
-        ):
-            account = self._save(
-                account,
-                now=current_time,
-                password_hash=replacement_hash,
-                failed_attempts=0,
-                lockout_level=0,
-                locked_until=None,
-            )
         try:
             candidate_subject = self._subjects.get_subject(account.subject_id)
         except Exception:
@@ -162,6 +145,27 @@ class LocalAccountService:
             or subject.status != "active"
         ):
             raise _invalid()
+        if check_membership is not None:
+            check_membership(account)
+        replacement_hash = (
+            EncodedPasswordHash(self._hasher.hash(password))
+            if requires_rehash
+            else account.password_hash
+        )
+        if (
+            replacement_hash != account.password_hash
+            or account.failed_attempts
+            or account.lockout_level
+            or account.locked_until is not None
+        ):
+            account = self._save(
+                account,
+                now=current_time,
+                password_hash=replacement_hash,
+                failed_attempts=0,
+                lockout_level=0,
+                locked_until=None,
+            )
         try:
             evidence = self._evidence.issue_password(
                 account,

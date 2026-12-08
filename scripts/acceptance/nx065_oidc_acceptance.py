@@ -17,6 +17,7 @@ Configuration (private JSON, 0600, owned by the runner):
      "group_mapping": null | {"operator_group": "<IdP group mapped to operator>", "reviewer_group": "<IdP group mapped to reviewer>",
                               "expected_revision": <the provider's current mapping revision, 0 before the first>},
      "backchannel": true | false, "backchannel_wait_seconds": 60, "max_session_seconds": <the provider's, 900-43200>}
+Optional group_mapping.group_claim defaults to "groups". If the IdP reserves "groups", use its namespaced ID token claim name.
 With group_mapping the script sets {operator_group: operator, reviewer_group: reviewer} by the owner's governed Action and clears it at
 the end (NX-067); without it groups.mapping is reported not_configured. With backchannel false disable.sync.backchannel is reported
 not_configured. disable.sync.max_session waits max_session_seconds + 60 seconds (use an acceptance provider with 900).
@@ -94,11 +95,15 @@ def load_config(path):
     if type(config['provider_id']) is not str or not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', config['provider_id']):
         raise InputRefused('configuration: invalid provider identifier')
     mapping = config['group_mapping']
-    if mapping is not None and (type(mapping) is not dict or set(mapping) != {'operator_group', 'reviewer_group', 'expected_revision'}
+    if mapping is not None and (type(mapping) is not dict or set(mapping) - {'group_claim'} != {'operator_group', 'reviewer_group', 'expected_revision'}
                                 or not all(type(mapping[k]) is str and mapping[k] for k in ('operator_group', 'reviewer_group'))
                                 or mapping['operator_group'] == mapping['reviewer_group']
                                 or type(mapping['expected_revision']) is not int or mapping['expected_revision'] < 0):
-        raise InputRefused('configuration: group_mapping null or {operator_group, reviewer_group, expected_revision}')
+        raise InputRefused('configuration: group_mapping null or {operator_group, reviewer_group, expected_revision} with optional group_claim')
+    if mapping is not None:
+        claim = mapping.setdefault('group_claim', 'groups')
+        if type(claim) is not str or not re.fullmatch(r'^[A-Za-z][A-Za-z0-9_.:/-]{0,127}$', claim):
+            raise InputRefused('configuration: invalid group_claim')
     if type(config['backchannel']) is not bool or type(config['max_session_seconds']) is not int or not 900 <= config['max_session_seconds'] <= 43200:
         raise InputRefused('configuration: backchannel true or false, max_session_seconds 900-43200')
     wait = config.get('backchannel_wait_seconds', 60)
@@ -213,7 +218,8 @@ class Acceptance:
         return self.act(client, csrf, 'unlink_workbench_external', {'target_principal': self.config['member']['principal_id']})
 
     def set_mapping(self, owner, csrf, mappings, revision):
-        return self.act(owner, csrf, 'set_sso_group_mapping', {'provider_id': self.config['provider_id'], 'group_claim': 'groups',
+        return self.act(owner, csrf, 'set_sso_group_mapping', {'provider_id': self.config['provider_id'],
+                                                                'group_claim': self.config['group_mapping']['group_claim'],
                                                                 'mappings': mappings, 'expected_revision': revision})
 
     def change_link(self, owner, csrf, subject=None):

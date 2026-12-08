@@ -5212,6 +5212,12 @@
         "ref": "docs/release/run-nx058-browser-walkthrough.md",
         "summary": "stage web c58f723e。补齐限速策略后完成走查；再次提交同一邀请链接或重置码均被拒，状态不变，L6 判定通过。SSO 由 NX-065 单独验收。",
         "recorded_at": "2026-11-16T05:37:17+00:00"
+      },
+      {
+        "type": "note",
+        "ref": "docs/implementation/browser-account-failure-progress.md",
+        "summary": "补缺口：口令正确但租户内没有唯一有效成员资格的登录原先返回 401 而不留事件；现记录 local_authentication/membership_refused（原因、账号、修订），迁移 0468；记录失败时 503。本机红→绿：先 6 failed，后 49 passed；守卫 482 + 17 passed。执行者 Codex，判定者 L6（NX058-MEMBERSHIP-REFUSED PASS）。stage 尚未部署。",
+        "recorded_at": "2026-12-08T09:51:04Z"
       }
     ]
   },
@@ -5512,6 +5518,12 @@
         "ref": "sha256:7dee36c3844d757a3f480b29fcc230c0c54244a2ac9682f7aad387f18cc4c8c7",
         "summary": "dec5c85b（release 20261206-dec5c85bd515-1，迁移 0460–0466，告警规则 v42）已于 2026-12-08 在 stage 部署并在役。主窗 02:00Z–05:00Z：迁移前备份与隔离恢复核对（459/459 行一致）后，02:38Z 经迁移通道执行 gate、migrate、definer，账本读回 466 行、七个校验和相符、原有 459 行未变；02:39Z 全量重建，29 个实例均在新镜像上（OCI revision 为 dec5c85b），健康、无重启；02:41Z 应用告警规则 v42（124 条，较 v41 只多 machine_unknown_prefix_denials）。部署门禁第一次失败 4 项：预期内的 real_dispatch_closed，另有 port_bindings 与 planned_ports_nexloop_at_baseline（规划的回环端口被另一项目的转发占用）和 secret_distribution（secrets/backup 目录被加了 ACL）；两处环境改动由负责人确认为其安排，恢复后重拍基线（新旧基线差异为该转发的端口、本次重建的 29 个镜像 id 与已弃用的算法 1 防火墙摘要，算法 2 规则 428 行逐行相同），02:54Z 第二次门禁 30/31，仅 real_dispatch_closed 失败。02:55:12Z 单独发起 promote，发布指针切到本版本，上一版成为回退基准；回退检查拒绝（0460–0466 不向后兼容，只能前滚）。部署登记第 3 条已写入并通过登记链核对。部署后检查：主机侧 7 项通过，时钟偏差通过，数据库项因只读角色权限不足沿用既有替代规则，由 world-glossary 在 promote 之后的一次成功运行替代；firing 的 critical 告警只有已知的 budget_expired。迁移后备份已验证。05:02Z 装入对账窗口件并确认 migrate 已禁用。未验证：登录限流（V2）、机器拒绝计数读回（V3）、带上下文消息的成功作业（V5 作业核对，静态核对已过）、合成顾客消息（V6）。窗口第 0 步曾因数据主机在软件包锁定后新增 7 条安装记录而停，负责人确认为其安排，经补充只读核对（未带入启动时自动执行的文件，通道两阶段加载的模块无一来自新装包）后继续。执行：调度；逐步判定：L6；负责人在场并签四份请求窗口。证据为窗口日志（私有附录，ref 为其 sha256）。",
         "recorded_at": "2026-12-08T13:02:55+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "913a03cebbabedbd980e5d0aba611c41499d79bb",
+        "summary": "批 225 经 LAN CI 合入 main（check 第三次 10109 项全过；前两次各因 valkey 容器端口碰撞与基线 C 类时序抖动失败，已记入 CI 基线）。",
+        "recorded_at": "2026-12-08T09:51:04Z"
       }
     ]
   },
@@ -5655,6 +5667,12 @@
         "ref": "6be5da54818d71fba5b1f2064b5e9cba786c986c",
         "summary": "relay context_prepare 的授权复用三个提交（592b0731、ae7e6481、6be5da54）：目录批量事实并入开场授权语句；每个目录投影只推导一次授权单元，逐目标检查不变；get() 在投影路径上的等价测试与回退计数。本机实测 context_prepare 的 SQL 数 240→143、耗时 384→284 ms（单机、合成数据，不作门禁判定）；相关测试 910 + 171 项通过。编写：Codex；复跑与提交：调度；判定：L6（第二个提交条件通过，第三个提交通过）。无迁移。任务仍为 in_progress：负载矩阵尚未重跑，AT-060 仍为 failed。",
         "recorded_at": "2026-12-08T13:02:55+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "913a03cebbabedbd980e5d0aba611c41499d79bb",
+        "summary": "批 225 合入 main 的哈希，含本任务在该批的提交。",
+        "recorded_at": "2026-12-08T09:51:04Z"
       }
     ]
   },
@@ -5682,6 +5700,12 @@
         "ref": "f122aa34796c67fa6090704271e146a423179424",
         "summary": "修复验收驱动把清理失败计为成功及映射结果未知后继续登录的问题。独立运行 76 项离线与隔离 PG 检查通过。503 已落库场景仅发一次映射请求，后继登录 0 次、等待 0 秒，缺项及残留须对账。托管 IdP 的 stage 验收待执行。",
         "recorded_at": "2026-11-24T18:41:43+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "scripts/acceptance/nx065_oidc_acceptance.py",
+        "summary": "验收驱动的组声明名改为可配置（缺省 groups，格式同产品的 group_claim 规则），以适配保留 groups 声明名的托管 IdP。执行者 Codex，判定者 L6（NX065-GROUP-CLAIM PASS）。托管 IdP 的 stage 验收仍待执行。",
+        "recorded_at": "2026-12-08T09:51:04Z"
       }
     ]
   },

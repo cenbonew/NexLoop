@@ -93,6 +93,21 @@ class PostgresBrowserLocalAccountRepository(PostgresBrowserIdentityReader):
         except Exception:raise IdentityUnavailable('identity service is unavailable') from None
 
 
+    def record_membership_refusal(self, account, reason, *, operator):
+        from eios.identity.ports import TrustedIdentityOperator
+
+        try:
+            operator = TrustedIdentityOperator.model_validate(operator)
+            if account.tenant_id != self.tenant_id:
+                raise ValueError()
+            with self.pool.connection() as c, c.transaction():
+                verify_identity_role(c)
+                c.execute('select control.nexloop_record_membership_refusal(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                          (self.tenant_id, self.application_id, operator.operator_principal_id, account.subject_id,
+                           account.local_account_id, account.revision, reason, operator.request_id, operator.trace_id))
+        except Exception:
+            raise IdentityUnavailable('identity service is unavailable') from None
+
     def verify_failure_result(self,before,after,failed_at,operator):
         from eios.identity.ports import TrustedIdentityOperator
         from psycopg.types.json import Jsonb
