@@ -779,7 +779,8 @@ def test_clearing_outputs_removes_a_link_and_never_follows_it(tmp_path):
         'email',
     ],
 )
-def test_stage_tail_scrubs_private_values_and_preserves_package_context(kind):
+def test_stage_tail_scrubs_private_values_and_preserves_package_context(kind, monkeypatch):
+    monkeypatch.setattr(ci, '_INDEX_HOSTS', {'index.example.org'})
     value = 'synthetic' + '-hidden'
     public = 'https://index.example.org/simple/demo-pkg/'
     private = {
@@ -807,6 +808,72 @@ def test_stage_tail_scrubs_private_values_and_preserves_package_context(kind):
     assert tail.splitlines()[-1] == public
     expected = {'userinfo': 'https://[REDACTED]index.example.org', 'token': 'access_[REDACTED]', 'password': '"[REDACTED]'}
     assert set(tail.splitlines()[:-1]) == {expected.get(kind, '[REDACTED]')}
+
+
+@pytest.mark.parametrize('header', ['Cookie', 'Set-Cookie'])
+@pytest.mark.parametrize('form', ['raw', 'curl', 'json'])
+def test_tail_cookie_values(header, form):
+    value = 'crumb' + '-hidden'
+    prefix, suffix = {
+        'raw': (f'response {header}: ', ''),
+        'curl': (f"curl -H '{header}: ", "' /demo-pkg"),
+        'json': (f'"{header.lower()}": "', '", "package": "demo-pkg"'),
+    }[form]
+    line = prefix + 'first=' + value + '; second=' + value + suffix
+    assert ci.failure_tail(line, '').decode() == prefix + '[REDACTED]' + suffix + '\n'
+
+
+@pytest.mark.parametrize(
+    'name',
+    (
+        'sig signature sign x-amz-signature x-amz-credential x-amz-security-token x-goog-signature '
+        'access_token id_token refresh_token code state key auth session jwt'
+    ).split(),
+)
+def test_tail_query_preserves_request_and_other_fields(name):
+    root = 'https://' + sorted(ci._INDEX_HOSTS)[0] + '/demo-pkg?'
+    prefix = root + 'package=demo&' + name.upper() + '='
+    value = 'short' + '-hidden'
+    assert ci.failure_tail(prefix + value + '&page=2', '').decode() == prefix + '[REDACTED]&page=2\n'
+
+
+def test_tail_sas_scope_is_one_query():
+    fields = ['SE', 'sp', 'sv', 'sr']
+    value = 'short' + '-hidden'
+    plain = '&'.join(name + '=' + value for name in fields)
+    hidden = '&'.join(name + '=[REDACTED]' for name in fields)
+    line = f'/one?{plain}&Sig={value} /two?{plain} /three?SIG={value}&{plain}'
+    assert ci.failure_tail(line, '').decode() == f'/one?{hidden}&Sig=[REDACTED] /two?{plain} /three?SIG=[REDACTED]&{hidden}\n'
+
+
+@pytest.mark.parametrize('prefix', ['https://', 'Host: ', 'host ', 'connect to ', 'connect to host ', '//', 'resolve ', 'resolve host: '])
+@pytest.mark.parametrize('host', ['mirror.example.org', 'pypi.org.example.org', '192.0.' + '2.19', '[2001:db8' + '::19]'])
+def test_tail_host_context(prefix, host):
+    assert ci.failure_tail(prefix + host + ':8443/demo-pkg', '').decode() == prefix + '[REDACTED]:8443/demo-pkg\n'
+
+
+@pytest.mark.parametrize('address', ['198.51.' + '100.12', '2001:db8' + '::1234'])
+def test_tail_bare_address(address):
+    assert ci.failure_tail('peer ' + address + ' unavailable', '') == b'peer [REDACTED] unavailable\n'
+
+
+def test_tail_preserves_index_and_ordinary_dotted_text():
+    assert ci._INDEX_HOSTS == {'pypi.org', 'files.pythonhosted.org', 'registry.npmmirror.com'}
+    for host in ci._INDEX_HOSTS:
+        line = f'https://{host}:443/simple/demo-pkg/ v1.2.3.4 pkg.tools.parser setup.cfg tests/test_ci.py::TestQueue::test_run'
+        assert ci.failure_tail(line, '').decode() == line + '\n'
+
+
+def test_tail_authorization_scrub_precedes_generic_credential_rule():
+    line = 'token Authorization: Custom ' + 'short' + '-hidden'
+    assert ci.failure_tail(line, '') == b'[REDACTED]\n'
+
+
+def test_tail_pathological_line():
+    line = ('"cookie": "' + r'\x' * 200)[:400]
+    start = time.monotonic()
+    assert ci.failure_tail(line, '').decode() == '"cookie": [REDACTED]\n'
+    assert time.monotonic() - start < 2
 
 
 @pytest.mark.parametrize('line', ['line', '演' * 401])
