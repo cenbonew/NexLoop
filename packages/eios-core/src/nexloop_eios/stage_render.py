@@ -96,8 +96,13 @@ def _addresses(v):
 
 def _oidc_addresses(value):
     if value:
-        for address in value.split(','):
-            ipaddress.IPv4Address(address)
+        for entry in value.split(','):
+            try:
+                address = ipaddress.IPv4Address(entry)
+            except ValueError:
+                raise Refused('OIDC_PROVIDER_ALLOWLIST requires a globally routable IPv4 address') from None
+            if not address.is_global or address.is_multicast:
+                raise Refused('OIDC_PROVIDER_ALLOWLIST requires a globally routable IPv4 address')
     return value
 
 
@@ -176,6 +181,7 @@ def derived(values):
     if kept:
         out['CI_DENY_CIDRS'] = ', '.join(dict.fromkeys(str(n) for n in kept))
     if values.get('OIDC_PROVIDER_ALLOWLIST'):
+        _oidc_addresses(values['OIDC_PROVIDER_ALLOWLIST'])
         reserved = {values.get('APP_HOST_ADDR'), values.get('DATA_HOST_ADDR')}
         for key in ('MODEL_PROVIDER_ALLOWLIST', 'CLAIM_MODEL_PROVIDER_ALLOWLIST'):
             reserved.update(values.get(key, '').split(','))

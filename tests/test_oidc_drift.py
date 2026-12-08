@@ -1,4 +1,5 @@
 """The read-only check uses both replicas, token and key endpoints, and the live nft singleton/set forms."""
+import ipaddress
 import json
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/deploy'))
 import oidc_drift_check as oidc
 
 CIDR = '203.0.113.24/29'
-A, B = '192.0.2.110', '192.0.2.111'
+A, B = (str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
 DOC = {'providers': [{'token_endpoint': 'https://token.invalid/token', 'jwks_uri': 'https://keys.invalid/jwks'}]}
 ENV = {'DATA_HOST_ADDR': '192.0.2.20', 'MODEL_PROVIDER_ALLOWLIST': '203.0.113.5', 'APP_CONTAINER_CIDR': CIDR, 'PG_PORT': '55432', 'VALKEY_PORT': '56379', 'OIDC_PROVIDER_ALLOWLIST': A + ',' + B}
 
@@ -89,19 +90,20 @@ def test_resolver_includes_every_answer_from_each_replica(monkeypatch):
     assert oidc.replica_resolver(answers, 'keys.invalid') == set()
 
 
-@pytest.mark.parametrize('loaded,expected', [
-    ('', {'result': 'oidc_rule_not_loaded'}),
-    (A, {'packets': 17, 'bytes': 1020}),
-    ('{ ' + A + ', ' + B + ' }', {'packets': 17, 'bytes': 1020}),
+@pytest.mark.parametrize('allowed,loaded,expected,status', [
+    ('', '', {'result': 'oidc_rule_not_loaded'}, 0),
+    (A, '', {'result': 'oidc_rule_not_loaded'}, 1),
+    (A, A, {'packets': 17, 'bytes': 1020}, 0),
+    (A + ',' + B, '{ ' + A + ', ' + B + ' }', {'packets': 17, 'bytes': 1020}, 0),
 ])
-def test_counter_readback(monkeypatch, capsys, loaded, expected):
+def test_counter_readback(monkeypatch, capsys, allowed, loaded, expected, status):
     monkeypatch.setattr(sys, 'argv', ['oidc_drift_check.py', '--env', 'stage.env', '--counter'])
-    monkeypatch.setattr(oidc.stage_render, 'load_env', lambda path: ENV)
+    monkeypatch.setattr(oidc.stage_render, 'load_env', lambda path: {**ENV, 'OIDC_PROVIDER_ALLOWLIST': allowed})
 
     def output(*args):
         assert args == ('nft', '-n', 'list', 'chain', 'inet', 'nexloop_stage', 'forward')
         return rules(loaded) + '\nip saddr 192.0.2.0/28 ip daddr ' + A + ' tcp dport 443 counter packets 88 bytes 999 accept'
 
     monkeypatch.setattr(oidc, 'output', output)
-    assert oidc.main() == 0
+    assert oidc.main() == status
     assert json.loads(capsys.readouterr().out) == expected

@@ -7,6 +7,7 @@ unprivileged user namespace is refused by kernel.apparmor_restrict_unprivileged_
     sudo env PYTHONPATH=packages/eios-core/src python3 -m pytest -q tests/host_checks/nft_check.py
 
 Without nft or without the permission it FAILS (never skips)."""
+import ipaddress
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 STAGE = ROOT / 'deploy/stage'
 
 
-@pytest.mark.parametrize('host,allowed', [('app-host', ''), ('app-host', '192.0.2.110,192.0.2.111'), ('data-host', '')],
+OIDC_ADDRESSES = ','.join(str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
+
+
+@pytest.mark.parametrize('host,allowed', [('app-host', ''), ('app-host', OIDC_ADDRESSES), ('data-host', '')],
                          ids=['app-default', 'app-oidc', 'data-default'])
 def test_nft_accepts_the_transaction_file_with_the_rendered_rules(tmp_path, host, allowed):
     nft = shutil.which('nft') or '/usr/sbin/nft'

@@ -134,7 +134,7 @@ def main():
         if args.counter:
             _, counter = loaded_rule(chain, env)
             print(json.dumps(counter if counter is not None else {'result': 'oidc_rule_not_loaded'}))
-            return 0
+            return int(counter is None and bool(env.get('OIDC_PROVIDER_ALLOWLIST')))
         containers = [api_container(args.project, name) for name in ('api-1', 'api-2')]
         documents = [read_document(container) for container in containers]
         status = drift(env, documents, chain, lambda host: replica_resolver(containers, host))

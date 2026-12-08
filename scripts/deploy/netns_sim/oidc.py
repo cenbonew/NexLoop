@@ -21,7 +21,7 @@ def run(*args, **kwargs):
 
 LANES = {'app': 'APP_CONTAINER_CIDR', 'agent': 'AGENT_EGRESS_CIDR', 'effect': 'EFFECT_EGRESS_CIDR',
          'claim': 'CLAIM_EGRESS_CIDR', 'synth': 'SYNTH_LANE_CIDR'}
-PROVIDER, OTHER = '192.0.2.110', '192.0.2.111'
+PROVIDER, OTHER = (str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
 
 
 def cases(env, enabled):

@@ -1,5 +1,5 @@
 """NX-032 slice 0: the whitelist renderer and the stage templates (Compose for DATA_HOST and APP_HOST, pg_hba, PostgreSQL, Valkey,
-firewall). Synthetic documentation-range values only; nothing connects anywhere."""
+firewall). Synthetic test values only; nothing connects anywhere."""
 import json
 import ipaddress
 import re
@@ -547,7 +547,10 @@ def test_oidc_rule_is_the_only_change_to_baseline(env):
     # SHA-256 of the example render at 45bcadd3, including comments and final newline.
     assert hashlib.sha256(baseline.encode()).hexdigest() == '8b57fe11a67e7199a94ae6f8c90991599dded7526d1420cad580779da87b9e0d'
     assert render.render(template, {**values, 'OIDC_PROVIDER_ALLOWLIST': ''})[0] == baseline
-    addresses = '192.0.2.110,192.0.2.111'
+    addresses = ','.join(str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
+    env.write_text(env.read_text().replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={addresses}\n'))
+    values = render.load_env(env)
+    assert values['OIDC_PROVIDER_ALLOWLIST'] == addresses
     prefix = f"    ip saddr {values['APP_CONTAINER_CIDR']} "
     deny = prefix + 'ct state new drop'
     rule = prefix + f'ip daddr {{ {addresses} }} tcp dport 443 counter accept'
@@ -562,3 +565,34 @@ def test_oidc_refuses_malformed_or_reserved_addresses(env):
         env.write_text(original.replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={address}\n'))
         with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
             render.render((STAGE / 'firewall/app-host.nft.template').read_text(), render.load_env(env))
+
+
+@pytest.mark.parametrize('octets', [
+    pytest.param((10, 0, 0, 1), id='private'),
+    pytest.param((127, 0, 0, 1), id='loopback'),
+    pytest.param((169, 254, 1, 1), id='link-local'),
+    pytest.param((224, 0, 0, 1), id='multicast'),
+    pytest.param((0, 0, 0, 0), id='unspecified'),
+    pytest.param((240, 0, 0, 1), id='reserved'),
+    pytest.param((100, 64, 0, 1), id='shared'),
+    pytest.param((192, 0, 2, 1), id='test-net-1'),
+    pytest.param((198, 51, 100, 1), id='test-net-2'),
+    pytest.param((203, 0, 113, 1), id='test-net-3'),
+])
+def test_oidc_refuses_non_global_destinations(env, octets):
+    valid = str(ipaddress.IPv4Address(bytes((192, 0, 3, 110))))
+    addresses = f'{valid},{ipaddress.IPv4Address(bytes(octets))}'
+    values = render.load_env(env)
+    env.write_text(env.read_text().replace('OIDC_PROVIDER_ALLOWLIST=\n', f'OIDC_PROVIDER_ALLOWLIST={addresses}\n'))
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+        render.load_env(env)
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST'):
+        render.render('__OIDC_PROVIDER_ALLOWLIST__', {**values, 'OIDC_PROVIDER_ALLOWLIST': addresses})
+
+
+@pytest.mark.parametrize('key', ['APP_HOST_ADDR', 'DATA_HOST_ADDR', 'MODEL_PROVIDER_ALLOWLIST', 'CLAIM_MODEL_PROVIDER_ALLOWLIST'])
+def test_oidc_refuses_overlapping_global_address(env, key):
+    address = str(ipaddress.IPv4Address(bytes((192, 0, 3, 110))))
+    values = {**render.load_env(env), key: address, 'OIDC_PROVIDER_ALLOWLIST': address}
+    with pytest.raises(render.Refused, match='OIDC_PROVIDER_ALLOWLIST overlaps'):
+        render.render('__OIDC_PROVIDER_ALLOWLIST__', values)
