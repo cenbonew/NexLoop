@@ -8,10 +8,13 @@ from eios.authz.errors import AuthorizationUnavailable
 from eios.authz.operations import Operation
 from eios.authz.resources import ResourceType,resource_id
 from eios.authz.service import AuthorizationDecisionService
-from nexloop_eios.authorization import PostgresAuthorityProvider,resolve_authorities,resolve_authority
+from nexloop_eios.authorization import MissingConfiguredFact,ServiceSession,resolve_authorities,resolve_authority,resolve_service_batch
 from nexloop_eios.assembly import verify_application_role
 from nexloop_eios.postgres_action_claims import ActionAuthorizationDenied
 from nexloop_eios.postgres_artifacts import canonical_payload
+
+projection_counts = {'fallback_targets': 0}
+
 
 class AuthorizedObjectReader:
     def __init__(self,pool,session,signer):self.pool,self.session,self.signer=pool,session,signer
@@ -91,12 +94,56 @@ class AuthorizedObjectReader:
                     claims[index]=self._claims(resource_id(*targets[index]),operation,decision,entries)
         return [claim if claim is not None else self._authority(kind,name,operation) for claim,(kind,name) in zip(claims,targets)]
 
+    def _catalog_claim(self, db, target, result):
+        from nexloop_eios.property_access import RELAY_SOURCE_DERIVATION, property_access_basis_on_connection, relay_source_claims
+        context, entries, error = result
+        if error is None:
+            decision = AuthorizationDecisionService().decide_resolved(context)
+            if decision.allowed and decision.authoritative and not decision.obligations:
+                return self._claims(target, Operation.READ, decision, entries)
+        elif not isinstance(error, (F.AuthorizationFactDenied, MissingConfiguredFact)):
+            return None
+        # The basis function takes row locks. Give it its original transaction after
+        # the read-only fact unit ends, on the same role-verified checkout.
+        with db.transaction():
+            basis = property_access_basis_on_connection(db, self.session, target, Operation.READ.value)
+        if basis.get('mode') == 'derived' and basis.get('derivation') == RELAY_SOURCE_DERIVATION:
+            return relay_source_claims(self.session, target, basis)
+        return None
+
+    def projection_authorities(self, type_name, object_id, fields):
+        ref = f'{type_name}/{object_id}'
+        targets = [(ResourceType.OBJECT, ref)] + [(ResourceType.PROPERTY, f'{ref}/{field}') for field in fields]
+        if (type_name not in ('ConsumerServiceOffering', 'ServiceOffering') or not fields
+                or not isinstance(self.session, ServiceSession) or type(self) is not AuthorizedObjectReader):
+            return self.authorities(targets)
+        queries = [self.session.query(resource_id=resource_id(kind, name), resource_type=kind, operation=Operation.READ)
+                   for kind, name in targets]
+        claims = []
+        try:
+            with self.pool.connection() as db:
+                results = resolve_service_batch(self.pool, self.session, queries, connection=db, distinguish_missing=True)
+                for query, result in zip(queries, results, strict=True):
+                    try:
+                        claim = self._catalog_claim(db, query.target.resource_id, result)
+                    except Exception:
+                        claim = None
+                    claims.append(claim)
+        except Exception:
+            claims = [None] * len(targets)
+        # Release the projection connection before the independent single-target fallback.
+        for index, (claim, (kind, name)) in enumerate(zip(claims, targets, strict=True)):
+            if claim is None:
+                projection_counts['fallback_targets'] += 1
+                claims[index] = self._authority(kind, name)
+        return claims
+
     def get(self,type_name,object_id,*,fields=()):
         if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',type_name) or not re.fullmatch(r'[a-f0-9]{64}',object_id)
                 or len(fields)>64 or any(type(f) is not str or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',f) for f in fields)):
             raise ValueError('invalid object projection')
         fields=tuple(sorted(set(fields)))
-        claims,*properties=self.authorities([(ResourceType.OBJECT,f'{type_name}/{object_id}')]+[(ResourceType.PROPERTY,f'{type_name}/{object_id}/{f}') for f in fields])
+        claims,*properties=self.projection_authorities(type_name,object_id,fields)
         claims.update(protocol='nexloop-object-read-v1',key_id=self.signer.key_id,type_name=type_name,object_id=object_id,
             fields=fields,property_authorities=properties)
         text=canonical_payload(claims);signature=hmac.new(self.signer.material,('nexloop-object-read-v1:'+text).encode(),'sha256').hexdigest()

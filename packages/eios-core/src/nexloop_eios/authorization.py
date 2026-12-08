@@ -5,7 +5,7 @@ can supply an authoritative tenant/principal/application or manufacture a sealed
 resolved context. Agent invocation comes only from live credential configuration; delegation fails closed.
 """
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -150,6 +150,10 @@ def authenticate_service(pool, token: str, *, world: str, run_id=None, audience=
         raise AuthorizationUnavailable('service authentication denied') from None
 
 
+class MissingConfiguredFact(AuthorizationUnavailable):
+    """A catalog target can try its governed derivation after a genuine snapshot miss."""
+
+
 class PostgresAuthorityUnitOfWork:
     repeatable_read=True
     read_only=True
@@ -159,6 +163,7 @@ class PostgresAuthorityUnitOfWork:
         self._loaded=set()
         self.entries=entries
         self._prefetched={}
+        self.distinguish_missing=False
         self._now=connection.execute('select clock_timestamp()').fetchone()[0] if now is None else now
 
     def trusted_now(self):return self._now
@@ -220,7 +225,10 @@ class PostgresAuthorityUnitOfWork:
                 self._loaded.add((model.__name__,fact.snapshot_digest,fact.repository_witness))
                 return fact
         value=self._fetch(kind,key)
-        if value is None:return None
+        if value is None:
+            if self.distinguish_missing:
+                raise MissingConfiguredFact(f'{model.__name__} is unavailable')
+            return None
         self.entries.append({'kind':kind,'key':list(key),'record_hash':value['record_hash']})
         payload=dict(value['payload']);payload['repository_witness']=WITNESS
         # Stored snapshot checksum remains checked by the original EIOS model
@@ -277,13 +285,14 @@ def _assert_query_binding(session, query):
 
 
 class PostgresAuthorityProvider:
-    # NX-049 means 5: a single-query unit prefetches its predicted facts in one round
-    # trip (the O2b batch path); resolve_authorities prefetches for all its queries itself.
+    # Load predicted facts together with the live identity and trusted time.
     prefetch_on_open=True
 
-    def __init__(self,pool,session: ServiceSession,entries=None):
+    def __init__(self,pool,session: ServiceSession,entries=None,*,fact_keys=None,connection=None):
         self.pool,self.session=pool,session
         self._entry_sink=entries
+        self._fact_keys=fact_keys
+        self._connection=connection
 
     @contextmanager
     def open_unit_of_work(self,query):
@@ -294,11 +303,17 @@ class PostgresAuthorityProvider:
             return
         _assert_query_binding(self.session,query)
         try:
-            with self.pool.connection() as connection,_repeatable_read_only(connection):
+            checkout = self.pool.connection() if self._connection is None else nullcontext(self._connection)
+            with checkout as connection,_repeatable_read_only(connection):
                 verify_application_role(connection)
                 digest,world=self.session.token_digest,self.session.world
                 unit=PostgresAuthorityUnitOfWork(connection,self.session,query,[] if self._entry_sink is None else self._entry_sink,now=False)  # trusted time comes from the opening statement below
-                keys=unit.pending(_predicted_fact_keys(self.session,query)) if self.prefetch_on_open else []
+                # The whole batch already shared this REPEATABLE READ snapshot. The opening
+                # statement can fetch its keys; only this unit owns the prefetched rows.
+                fact_keys=self._fact_keys
+                if fact_keys is None:
+                    fact_keys=_predicted_fact_keys(self.session,query) if self.prefetch_on_open else ()
+                keys=unit.pending(fact_keys)
                 # NX-049: live identity, the unit's trusted time and (means 5) the predicted fact
                 # snapshots in one statement of the same REPEATABLE READ transaction.
                 if keys:
@@ -401,6 +416,28 @@ def _predicted_fact_keys(session, query):
     return keys
 
 
+def resolve_service_batch(pool, session, queries, *, connection=None, distinguish_missing=False):
+    """Resolve a fresh batch. A caller-owned checkout remains available after the read-only unit ends."""
+    for query in queries:
+        _assert_query_binding(session, query)
+    keys = [key for query in queries for key in _predicted_fact_keys(session, query)]
+    provider = PostgresAuthorityProvider(pool, session, fact_keys=keys, connection=connection)
+    resolver = F.AuthorizationFactsResolver(provider)
+    results = []
+    with provider.open_unit_of_work(queries[0]) as unit:
+        unit.distinguish_missing = distinguish_missing
+        for query in queries:
+            unit.entries = []
+            try:
+                with unit.connection.transaction():
+                    context = resolver.resolve_in_unit_of_work(query, unit)
+            except Exception as error:
+                results.append((None, [], error))
+            else:
+                results.append((context, unit.entries, None))
+    return results
+
+
 def resolve_authorities(pool, session, queries):
     """O2b: resolve many queries of ONE session with one transaction and one fact round trip.
 
@@ -425,21 +462,13 @@ def resolve_authorities(pool, session, queries):
             try:results[index]=(resolve_authority(pool,session,queries[index],entries),entries,None)
             except Exception as error:results[index]=(None,[],error)
         return results
-    provider=PostgresAuthorityProvider(pool,session,None);provider.prefetch_on_open=False;resolver=F.AuthorizationFactsResolver(provider)
     try:
-        for index in pending:_assert_query_binding(session,queries[index])
-        with provider.open_unit_of_work(queries[pending[0]]) as unit:
-            unit.prefetch([key for index in pending for key in _predicted_fact_keys(session,queries[index])])
-            for index in pending:
-                unit.entries=[]
-                try:
-                    with unit.connection.transaction():
-                        context=resolver.resolve_in_unit_of_work(queries[index],unit)
-                except Exception as error:
-                    results[index]=(None,[],error);continue
-                results[index]=(context,unit.entries,None)
-                if memo is not None:
-                    memo[_memo_key(session,queries[index])]=(context,tuple({**entry,'key':list(entry['key'])} for entry in unit.entries),time.monotonic())
+        resolved = resolve_service_batch(pool, session, [queries[i] for i in pending])
+        for index, result in zip(pending, resolved, strict=True):
+            results[index] = result
+            context, entries, error = result
+            if memo is not None and error is None:
+                memo[_memo_key(session,queries[index])]=(context,tuple({**entry,'key':list(entry['key'])} for entry in entries),time.monotonic())
     except Exception as error:
         for index in pending:
             if results[index] is None:results[index]=(None,[],error)
