@@ -280,6 +280,8 @@ LUKS 卷采用人工解锁（NX-035 手册 1.3 方式 A），主机重启后卷*
 
 ### 8a.3 pgBackRest TLS 服务（repo1，APP_HOST）
 
+准备 APP_HOST 时预留 `PGBACKREST_TLS_PORT`。默认 58432 落在常见临时端口范围内，重启期间同地址的出站连接可能占用它。先记录原列表，将已有端口和范围合并进渲染文件，再写入 `/etc/sysctl.d/90-nexloop-reserved-ports.conf` 并运行 `sudo sysctl -p /etc/sysctl.d/90-nexloop-reserved-ports.conf`。此设置整表替换，仅限制自动分配，显式绑定仍可使用该端口。用 `cat /proc/sys/net/ipv4/ip_local_reserved_ports` 核实覆盖，用 `ss -ltnp` 确认服务仍监听预期地址及端口。回滚需恢复持久配置和运行列表。[安装、独立检查与回滚步骤](../deploy/stage/systemd/README.md#app_host-预留-tls-端口)
+
 - **服务与配置**：
   - unit：`nexloop-pgbackrest-server`，以 `nexloop-pgbackrest` 身份运行，它也是 repo1 的属主；
   - 配置：`/etc/pgbackrest/pgbackrest-server.conf`，0600；
