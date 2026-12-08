@@ -13,3 +13,9 @@ Source integration gap: frozen LocalAccountService._valid_recorded_failure compa
 Full command: `source $HOME/.nvm/nvm.sh && nvm use && scripts/ci/check`; final evidence is browser-account-failure-ci.json. versions.lock.json advances bootstrap_revision 0021 -> 0022 only, prior 21 published SQL files unchanged; frozen upstreams, images and dependency locks unchanged. Isolated installed-wheel checks use 0022.
 
 NX-011 remains in_progress: complete password authentication/save/lockout composition, atomic evidence/Session UoW, same-origin login/CSRF, frontend and Host/internal auth remain required. Docker/AT-051 and S2/Pi recovery/real effects remain unverified. No persistent migration, server mutation, real model/channel credential call, git staging/commit/push or deployment.
+
+## Password login refusal traces
+
+Both browser applications return the same 401 body for an incorrect password and a membership refusal. An incorrect password on an active, unlocked account records a `local_authentication / failure` event with its updated lockout state. A verified password with zero or several currently valid memberships in the tenant records one `local_authentication / membership_refused` event. Its details contain `reason` (`no_active_membership` or `multiple_active_memberships`), `account_id` and the verified `account_revision`. Neither the account state nor the name rate buckets are reset. No session is issued.
+
+Unknown usernames, already locked accounts and rate-limited requests leave only the bounded rate-bucket state. Omitting per-request login events for these paths prevents unauthenticated traffic from flooding the event table.
