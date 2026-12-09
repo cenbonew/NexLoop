@@ -83,10 +83,16 @@ class EffectIntentPort:
         if session.run_context is None or action not in EFFECT_ACTIONS:raise EffectIntentUnavailable('effect intent unavailable')
         self.pool,self.session,self.signer,self.action=pool,session,signer,action
 
-    def _execute_in_transaction(self,db,verb,*,action_version,runtime_refs=None,request_scope=None,**arguments):
+    def _execute_in_transaction(self,db,verb,*,action_version,runtime_refs=None,request_scope=None,inputs=None,**arguments):
         try:
             if type(action_version) is not int or not 1<=action_version<=2147483647:raise ValueError()
-            definition,capability=PostgresActionDefinitionReader(self.pool,self.session,self.signer).get(self.action,action_version)
+            target = f'eios:action:{self.action}:{action_version}'
+            pair = inputs.run_input(target) if inputs else None
+            if pair:
+                inputs.hit('action_definition')
+                definition, capability = pair[0]
+            else:
+                definition,capability=PostgresActionDefinitionReader(self.pool,self.session,self.signer).get(self.action,action_version)
             # This thin admission supports only explicit low-risk/no-approval
             # published contracts. Unsupported policy/precondition machinery is
             # blocked, never treated as successful governance or a claim permit.
@@ -109,17 +115,36 @@ class EffectIntentPort:
                 arguments={**arguments,'runtime_refs':runtime_refs}
             payload=canonical_payload({'verb':verb,'action_version':action_version,**arguments})
             if len(payload.encode())>131072:raise ValueError()
-            entries=[];target=f'eios:action:{self.action}:{action_version}'
-            query=self.session.query(resource_id=target,resource_type=ResourceType.ACTION,operation=Operation.EXECUTE)
-            decision=AuthorizationDecisionService().decide_resolved(resolve_authority(self.pool,self.session,query,entries))
-            if not decision.allowed or not decision.authoritative or decision.obligations:raise ValueError()
             session=self.session
-            claims={'protocol':'nexloop-effect-intent-v1','key_id':self.signer.key_id,'tenant_id':session.authentication.tenant_id,
-                'principal_id':session.authentication.subject_principal_id,'credential_id':session.authentication.credential_id,
-                'directory_hash':session.directory_hash,'world':session.world,'resource_id':target,'action_resource':target,'operation':'execute',
-                'expires_at':min(decision.expires_at,datetime.now(UTC)+SIGNED_COMMAND_TTL).isoformat(),
-                'parameters_digest':hashlib.sha256(payload.encode()).hexdigest(),'facts':sorted(entries,key=lambda row:(row['kind'],row['key'])),
-                'definition':definition.model_dump(mode='json'),'capability':capability.model_dump(mode='json')}
+            if pair:
+                inputs.hit('run_proof')
+                proof = pair[1]
+            else:
+                entries = []
+                query = self.session.query(resource_id=target, resource_type=ResourceType.ACTION, operation=Operation.EXECUTE)
+                decision = AuthorizationDecisionService().decide_resolved(resolve_authority(self.pool, self.session, query, entries))
+                if not decision.allowed or not decision.authoritative or decision.obligations:
+                    raise ValueError()
+                proof = {
+                    'tenant_id': session.authentication.tenant_id,
+                    'principal_id': session.authentication.subject_principal_id,
+                    'credential_id': session.authentication.credential_id,
+                    'directory_hash': session.directory_hash,
+                    'world': session.world,
+                    'resource_id': target,
+                    'action_resource': target,
+                    'operation': 'execute',
+                    'expires_at': min(decision.expires_at, datetime.now(UTC) + SIGNED_COMMAND_TTL).isoformat(),
+                    'facts': sorted(entries, key=lambda row: (row['kind'], row['key'])),
+                }
+            claims = {
+                'protocol': 'nexloop-effect-intent-v1',
+                'key_id': self.signer.key_id,
+                **proof,
+                'parameters_digest': hashlib.sha256(payload.encode()).hexdigest(),
+                'definition': definition.model_dump(mode='json'),
+                'capability': capability.model_dump(mode='json'),
+            }
             text=canonical_payload(claims);signature=hmac.new(self.signer.material,('nexloop-effect-intent-v1:'+text).encode(),'sha256').hexdigest()
             verify_application_role(db)
             hint=db.execute('select authz.nexloop_effect_catalog_hint(%s,%s,%s,%s,%s)',

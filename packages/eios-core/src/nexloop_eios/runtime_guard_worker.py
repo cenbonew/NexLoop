@@ -197,7 +197,7 @@ class GuardWorkerPool:
         from nexloop_eios.effect_profile import enabled
         with ExitStack() as stack:
             inherited, profile_args = (fd,), []
-            if enabled():
+            if enabled() or os.environ.get('NEXLOOP_EFFECT_RUN_INPUT_REUSE') == '1':
                 # Only the numeric profile logger gets this stream. Child stderr stays private.
                 stream = stack.enter_context(os.fdopen(os.dup(2), 'w'))
                 inherited = (fd, stream.fileno())
