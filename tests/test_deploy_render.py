@@ -632,3 +632,21 @@ def test_workbench_oidc_switch_on_both_replicas(setting, tmp_path):
         argv = [arg.replace('/run/secrets/', str(tmp_path) + '/') for arg in command]
         config, _, _ = http_api.parse(argv, environ={})
         assert config.workbench.oidc_providers_file == (Path(setting) if setting else None)
+
+
+def test_effect_profile_switch_reaches_only_the_real_guard(tmp_path):
+    key = 'NEXLOOP_EFFECT_PROFILE'
+    template = (STAGE / 'compose.app.example.yaml').read_text()
+    example = (STAGE / 'compose.app.env.example').read_text()
+    line = f'{key}=0\n'
+    assert line in example
+    env = tmp_path / 'compose.app.env'
+    env.write_text(example.replace(line, ''))
+    default = yaml.safe_load(interpolate(template, env))['services']
+    assert {name: s['environment'][key] for name, s in default.items()
+            if key in s.get('environment', {})} == {'runtime-worker': '0'}
+
+    env.write_text(example.replace(line, f'{key}=1\n'))
+    enabled = yaml.safe_load(interpolate(template, env))['services']
+    default['runtime-worker']['environment'][key] = '1'
+    assert enabled == default
