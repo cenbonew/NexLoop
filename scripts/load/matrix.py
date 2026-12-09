@@ -233,14 +233,22 @@ class Cell:
             self.result['window']['steady_start'] = start.isoformat()
             sampler = asyncio.create_task(self.sample(stack, 'steady'))
             # t_s: seconds from the steady start to the ACK (numbers only), so ACK tails can be aligned with the lock pulses.
-            await asyncio.gather(driver.run_phase(self.steady, self.spec['rate_per_s'],
-                                                  lambda r: acks.append({'ack_ms': r[0], 'status': r[1], 't_s': round((now() - start).total_seconds(), 3)})),
+            def record_ack(receipt):
+                latency, status, request, burst_position = receipt
+                offset = round((now() - start).total_seconds(), 3)
+                acks.append((latency, status, offset, request, burst_position))
+
+            await asyncio.gather(driver.run_phase(self.steady, self.spec['rate_per_s'], record_ack),
                                  driver.workbench_activity(self.steady, events))
             end = now()
             sampler.cancel()
             self.result['window']['steady_end'] = end.isoformat()
             self.result['sent'] = driver.sent
-            collect.jsonl(self.dir / 'acks.jsonl', acks)
+            # Keep the original ACK evidence even if drain or a later query fails. Freeze the
+            # window before any late driver callback, then atomically enrich the public rows.
+            steady_acks = tuple(acks)
+            ack_path = self.dir / 'acks.jsonl'
+            collect.jsonl(ack_path, collect.paired_acks(steady_acks, {}))
             pulses = pulse_offsets(self.lane / 'work/tenant-lock-pulse/pulses.jsonl', start, end)
             if pulses is not None:
                 collect.jsonl(self.dir / 'tenant-lock-pulses.jsonl', pulses)
@@ -251,8 +259,14 @@ class Cell:
                 collect.jsonl(self.dir / 'process_samples.jsonl', collect.process_samples(db, start, now()))
                 collect.jsonl(self.dir / 'refusals.jsonl', collect.refusals(db, start, now()))
                 collect.jsonl(self.dir / 'alerts.jsonl', collect.alerts(db, start, now()))
-                collect.jsonl(self.dir / 'runs.jsonl', collect.runs(db, start, end))
-                collect.jsonl(self.dir / 'dispatch.jsonl', collect.dispatch(db, start, end))
+                with db.transaction():
+                    db.execute('set transaction isolation level repeatable read read only')
+                    pairs = collect.message_pairs(db, self.started_at, start, end)
+                    paired_path = ack_path.with_suffix('.tmp')
+                    collect.jsonl(paired_path, collect.paired_acks(steady_acks, pairs))
+                    paired_path.replace(ack_path)
+                    collect.jsonl(self.dir / 'runs.jsonl', collect.runs(db, start, end, pairs))
+                    collect.jsonl(self.dir / 'dispatch.jsonl', collect.dispatch(db, start, end, pairs))
                 (self.dir / 'checks.json').write_text(json.dumps(collect.checks(db, start, end, cross), indent=2) + '\n')
                 self.result['jobs'] = collect.jobs_summary(db)
                 self.result['run_durations'] = collect.run_durations(db)

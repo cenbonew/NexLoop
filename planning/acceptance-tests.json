@@ -1292,6 +1292,30 @@
         "ref": "nx064-option-a-runsheet/run-20261205b/RESULT.md sha256:18b3001baf88d635c8885916dd6427e5a299eac852d071a2278c898c744784b7",
         "summary": "AT-060 由 passed 改为 failed：12-05 车道（matrix v2、现行口径，测试环境独占车道，3461b1b3，合成 200 消费者）C4 gate passed，C4-low 空闲派发 p95 7596.9 ms 未达到 5000 ms 门槛（relay 段 p95 7080，n=24）；10-13 的结果为旧矩阵，不再作为现状依据（证据保留）。执行：调度；判定：L6。",
         "recorded_at": "2026-12-05T16:48:17Z"
+      },
+      {
+        "type": "note",
+        "ref": "planning/acceptance-tests.json AT-060 evidence 2026-12-05T16:48:17Z",
+        "summary": "勘误（状态不变，仍为 failed）：上一条写“10-13 的结果为旧矩阵”不准确。10-13 与 12-05 两轮用的都是 matrix v2；不同的是提交与运行参数。应读作“10-13 的结果为旧运行，不再作为现状依据”。执行：调度；判定：L6（2026-12-09T13:53:53Z）。",
+        "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "note",
+        "ref": "nx064-option-a-runsheet/run-20261205b (cell.json relay_processes) ; load run 20261013T114458Z-fa9a71c",
+        "summary": "事实注记（状态不变）：12-05 失败那一轮的 relay 进程数是 1（车道默认值），10-13 通过那一轮与 stage 是 2。12-06/07 合入的 relay 复用优化在 12-05 之后，当时未上过车道。执行：调度；判定：L6（2026-12-09T13:53:53Z）。",
+        "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "note",
+        "ref": "load run 20261209T143024Z-984a0e3 (CI host lane, commit 984a0e33, matrix v2, 200 customers, seed 31, relay processes 2)",
+        "summary": "对照复测，结果“未完成”，状态不变（仍为 failed）。八格中七格完成，各格 relay_processes 读回为 2；第八格 C4-ci 运行中 CI 主机 1 分钟负载读到 12.08，超过运行单的停止线 12，按卡停车，没有 report。与 12-05 相比在役容器 28 对 26、relay 2 对 1、提交不同，C4-ci 这次触线的原因未查明。非正式读数（调度自算，最近秩，7/8 格，不作判据）：C4-low 27 条，空闲派发 p50 3138 ms、p95 6789 ms；relay 段 p50 3032 ms、p95 6668 ms；27 条中 25 条的 relay 段在 2.6–4.2 s，另两条 6.7 s、10.3 s。即双 relay 下每条仍有约 3 s 的 relay 底，“单 relay 队头阻塞”不足以解释。逐消息配对未配上（采集没有可互相对上的键）。负责人 2026-12-10 定：先不续跑 C4-ci，先查 relay 底。执行：调度；判定：L6（2026-12-09T17:53:56Z）。",
+        "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "commit",
+        "ref": "6fed52e5294cc5fdaec83b43d7bf39dcb2ea15fc",
+        "summary": "车道采集加逐消息配对键与 relay 子段（seq、受理偏移、格内消费者序号、前序在途、relay 领取前后与三个工作子段），只写格内整数、时长与布尔；report 与门槛未改。同时的只读诊断：约 3 s 最可能是单条消息串行的 Context 装配、受治理对象创建、绑定与入队授权的合计（把握中等），未实现行为修复。状态不变。实现：Codex 41；审：调度；判定：L6 PASS（2026-12-09T21:50:08Z）。",
+        "recorded_at": "2026-12-09T21:50:57Z"
       }
     ]
   },

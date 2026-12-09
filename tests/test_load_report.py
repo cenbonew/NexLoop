@@ -448,3 +448,20 @@ def test_nx064_sample_variant_has_no_at060_verdict(run_dir, cells, capsys):
     assert all('gate' not in c for c in data['cells'])
     md = (run_dir / 'report.md').read_text()
     assert version in md and '本次运行不作 AT-060 判定' in md and '## 门槛判定' not in md
+
+
+def test_paired_metrics_keep_the_original_gate_and_summary(run_dir):
+    all_cells(run_dir)
+    baseline = report.build(run_dir)
+    directory = run_dir / 'cells' / 'C4-low'
+    for name in ('acks', 'dispatch', 'runs'):
+        path = directory / (name + '.jsonl')
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for seq, row in enumerate(rows, 1):
+            row.update(seq=seq, consumer_slot=1, consumer_ordinal=seq,
+                       accepted_offset_ms=seq * 10, predecessor_in_flight=seq > 1)
+            if name == 'dispatch':
+                row.update(relay_claim_fence=1, relay_wait_ms=10, relay_work_ms=90,
+                           claim_to_issue_ms=30, issue_to_context_bind_ms=40, context_bind_to_task_ms=20)
+        write_lines(path, rows)
+    assert report.build(run_dir) == baseline
