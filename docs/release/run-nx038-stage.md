@@ -50,7 +50,7 @@ uv run --frozen python scripts/acceptance/s6_stage_evolution.py all --config "$S
 ```
 
 ```bash
-security find-generic-password -s nexloop/stage/approver3 -w | uv run --frozen python scripts/acceptance/s6_stage_schema.py at024 --config "$S6" --dry-run
+uv run --frozen python scripts/acceptance/s6_stage_schema.py at024 --config "$S6" --dry-run
 ```
 
 预期：每项一行 `nexloop-s6-stage-result/1`，`dry_run: true`，`blocked: []`，退出码 0。任何一项 blocked，按它的 `steps` 补前提后再来。
@@ -341,7 +341,7 @@ BUDGET='{"budget_kind":"evolution","unit":"CNY","limit_amount":"50.00","period_s
 | F6：`at048` 返回的不是 `leakage_detected` | 泄漏检测失效（0286 未部署或被回退） | 判 failed，报负责人；先核对 P1 中的迁移 |
 | F7：AT-023 受保护表 digest 变化 | 候选写进了正式对象，隔离失效 | 判 failed，保留结果文件，报负责人 |
 | F8：`r7-verify` 某项没变 | 删除传播没到演进侧，或 keeper 还没跑完 | 等 keeper 一轮（删除工具 `--dry-run` 看 post-check）后重跑一次 `r7-verify`；仍失败判 failed |
-| F9：任何步骤报连接、超时 | 网络或服务不可用 | 重跑同一命令（同一 `label` 按重放处理，不会重复写） |
+| F9：任何步骤报连接、超时 | 网络或服务不可用 | 停止执行，先在库内只读核对已写记录。evolution 脚本各步的候选 ID 由 `label` 确定，核对后可用同一 `label` 重跑一次（按重放处理，不会重复写）。Schema 脚本各步（第 6 步 at024，以及 NX-040 的 r10、r8 和带 `--publish` 的发布）结果未知或失败时不重跑：候选和提案 ID 每次执行都新生成，再次执行须另获授权 |
 
 ## 6. 缺代码的项
 
@@ -353,5 +353,5 @@ BUDGET='{"budget_kind":"evolution","unit":"CNY","limit_amount":"50.00","period_s
 ## 7. 局限
 
 - L1 是 D16 的合成替身，只返回计数和标记，不跑 Run、不调模型；L0 的延迟等测量来自配置。
-- 本单在 L2 本地只核对了入口与参数，**没有在 stage 上执行任何一步**；第 2.1 节的 dry-run 是第一次实际接触 stage。
+- 本单在 L2 本地只核对了入口与参数，**没有在 stage 上执行任何一步**；§2.1 中 evolution 的 dry-run 会读取 stage 数据，at024 的 dry-run 只在管理机解析配置、输出计划。
 - 第 9 步不可逆；重跑 R7 需要另一个合成 Consumer 和新的 `label`。
