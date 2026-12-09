@@ -30,21 +30,21 @@
 | # | 前提 | 怎么核对 |
 |---|---|---|
 | Q1 | 迁移 0252（NX-040 Schema 提案）在库里 | `ro "select 1 from control.schema_migrations where version='0252'"` 返回 1（`ro` 见 run-nx057 §0.3） |
-| Q2 | approver3 有 Schema 复核权限（`ontology.schema.review`：owner 与 reviewer 有，operator 403），且 `publish_semantic_release`、`rollback_semantic_release` 已发布 | `security find-generic-password -s nexloop/stage/approver3 -w \| python3 scripts/deploy/schema_proposal.py basis --config <私有 schema 配置> --origin … --username-file … --password-stdin` 对 r8 产出的提案返回 200（§3.3 之后才有提案；之前用 at024 的 dry-run 看路由是否可达）。语义 Action 未发布时 r6 返回 404 / `Action not published`，按 `stage_secrets publish` 发布 |
-| Q3 | `inputs.schema_type`（例如 `Consumer`）在 stage 租户存在且**至少有一个属性**；`inputs.new_property` 不是它已有的属性；`inputs.new_type` 不存在 | r10 在 Parent 没有属性时报 blocked（`the Parent of … has no property to break`）；`at024 --dry-run` 不报 `inputs.* required` |
+| Q2 | approver3 有 Schema 复核权限（`ontology.schema.review`：owner 与 reviewer 有，operator 403），且 `publish_semantic_release`、`rollback_semantic_release` 已发布 | `security find-generic-password -s nexloop/stage/approver3 -w \| python3 scripts/deploy/schema_proposal.py basis --config <私有 schema 配置> --origin … --username-file … --password-stdin` 对 r8 产出的提案返回 200（§3.3 之后才有提案；之前用无凭据的 TLS 握手或健康检查核对服务连通性，路由权限以鉴权请求为准）。语义 Action 未发布时 r6 返回 404 / `Action not published`，按 `stage_secrets publish` 发布 |
+| Q3 | `inputs.schema_type`（例如 `Consumer`）在 stage 租户存在且**至少有一个属性**；`inputs.new_property` 不是它已有的属性；`inputs.new_type` 不存在 | r10 在 Parent 没有属性时报 blocked（`the Parent of … has no property to break`）。执行前按 §2 清单人工逐项核对输入，并只读核对本行的类型和属性条件 |
 | Q4 | 租户已有一个已发布的语义版本（`parent_revision`） | `s6_stage_inputs.py` 输出的 `parent_revision` 不是 blocked。没有时 r6 在回退一步报 blocked（`no earlier release version to roll back to`），本单 r6 判 blocked，交回调度员 |
 | Q5 | 调度员确认是否执行 r8 的正式发布（§3.3）：它会在 stage 租户的正式 Schema 上新增一个合成可选属性，之后用 `hide` 回退为隐藏（新版本，不删除） | 调度员在证据中记“执行 / 不执行” |
 
 ## 1. 与 NX-038、NX-039 运行单的先后顺序
 
-三张单共用一次诊断、一份配置（同一 `label`、`window`、`personas`）和一次 evolution 预算设定。L3 的 NX-039 运行单（`l3/nx039-stage-runs` 06948eb4，§1.3）已排好 NX-038 与 NX-039 的合并顺序，删除顾客（038-9）在最后。本单在它的基础上插入 NX-040 的四项；“038-n”是 NX-038 运行单 §2.2 的第 n 步，“039 顺序 n”是 NX-039 运行单 §1.3 的顺序号。
+同一租户、同一固定窗的输入快照只对应一条诊断。依赖该诊断的步骤须在首次开诊断后的 30 分钟内完成，重复打开仍沿用原截止时间。排期放不下时，各步骤按授权分别开窗，使用新的输入快照；依赖模板的步骤须为新窗生成模板。三张单沿用同一 evolution 预算设定。L3 的 NX-039 运行单（`l3/nx039-stage-runs` 06948eb4，§1.3）已排好 NX-038 与 NX-039 的合并顺序，删除顾客（038-9）在最后。本单在它的基础上插入 NX-040 的四项；“038-n”是 NX-038 运行单 §2.2 的第 n 步，“039 顺序 n”是 NX-039 运行单 §1.3 的顺序号。
 
 | 总序 | 单 | 步 | 说明 |
 |---|---|---|---|
 | 0 | 038 | §2.1 `all --dry-run`，加本单 §3.0 的四个 dry-run | 只读 |
-| 1–5 | 039 / 038 | 039 顺序 1–5：`at046`；038-1 `r5`、038-2 `at048`；`r4`；038-3 `at023`、038-4 `r1`（之后 `--only semantic`）；`r3` | 不变，照 NX-039 §1.3 |
-| 6 | 038 | 038-5 `candidate-template` | 写 `inputs.candidate_template` |
-| 7 | 038 | 038-6 **`at024`**（AT-024 / S6-R9） | NX-038 与 NX-040 共用，只执行一次（本单 §3.1 只在 038-6 未执行时补跑） |
+| 1 | 038 | 038-5 `candidate-template` | 准备 AT-024 所需的普通模板 |
+| 2 | 038 | 038-6 **`at024`**（AT-024 / S6-R9） | 模板就绪后第一项验收；NX-038 与 NX-040 共用，只执行一次（本单 §3.1 只在 038-6 从未执行时运行） |
+| 3–7 | 039 / 038 | 039 顺序 1–5：`at046`；038-1 `r5`、038-2 `at048`；`r4`；038-3 `at023`、038-4 `r1`（之后 `--only semantic`）；`r3` | 不变，照 NX-039 §1.3 |
 | 8 | **040** | §3.2 **`r10`** | |
 | 9 | **040** | §3.3 **`r8`**（不带 `--publish`） | 开评一次 |
 | 10–13 | 038 | 038-7 `r7-prepare` → 038-8 删除预检 → 038-9 删除 → 038-10 `r7-verify` | 删除在所有用到诊断输入的步骤之后 |
@@ -53,18 +53,19 @@
 
 **为什么插在这里**：
 
-- **at024、r10、r8 放在 candidate-template（总序 6）之后**：三项都从 `inputs.candidate_template` 起步（`s6_stage_schema.py` 的 `candidate_body`），没有它就报缺失；candidate-template 本身在 038-5，所以三项只能在它之后。at024 与 NX-038 共用，跟在 038-5 后面正是 038-6。
+- **at024、r10、r8 放在 candidate-template（总序 1）之后**：三项都从 `inputs.candidate_template` 起步（`s6_stage_schema.py` 的 `candidate_body`），没有它就报缺失；candidate-template 本身在 038-5，所以三项只能在它之后。at024 与 NX-038 共用，跟在 038-5 后面正是 038-6。
 - **at024、r10、r8 放在删除（总序 10–13）之前**：candidate-template 的候选与 r8 的开评用的是诊断里分给 `template` 的那份留出集（`s6_stage_evolution.py` 的 `HOLDOUT_ORDER` 最后一项）。删除合成 Consumer 会改变簇单元，含它的留出集被作废（`missing_data`），r8 的开评就会失败或落到别的簇上。这与 NX-039 把 r3、r4 放在删除之前是同一个理由。
 - **留出集不冲突**：at024、r10 只做候选写入与提案冻结，不开评；r8 开评一次，用的是 `template` 那份，不占 at023、r1、r3、r4、at048、r5、r7 的留出集，也远低于每份 5 个候选的上限（D39-3）。
-- **r6 放在 at023（总序 4）之后**：r6 发布的是 at023 产出的 L0 accepted_for_release 语义候选（S6-stage-acceptance 第 121 行），`--only semantic` 也在 at023 之后执行。
+- **r6 放在 at023（总序 6）之后**：r6 发布的是 at023 产出的 L0 accepted_for_release 语义候选（S6-stage-acceptance 第 121 行），`--only semantic` 也在 at023 之后执行。
 - **r6 放在所有用到 `parent_revision` 的演进检查之后**：r6 发布语义版本、再回退为更高的新版本，会移动语义版本指针。at023、r1、r3、r4、at048、r5、candidate-template 和 r7-prepare 都以配置里的 `parent_revision` 为候选的父版本；NX-039 §1.2 也要求 r6 放在 NX-039 之后。总序 14 时这些都已完成。§3.4 在删除之后执行的 `--only semantic` 只取 `semantic` 一项，不重新取窗口，不受删除影响。
-- **r6 放在 r7-verify 之后（L6 S1，与 S6-stage-acceptance 第 125–126 行的顺序不同）**：r7-prepare 仍以配置里旧的 `parent_revision` 起草候选。SQL 里只有语义发布有 `parent_moved` 检查，候选写入和开评都没有，所以 r6 先移动指针大概率不影响 r7，但没有验证过。r6 不依赖窗口，也不依赖被删除的 Consumer（它发布的是 at023 的候选，`--only semantic` 在总序 4 之后已经取好），所以把它移到 r7 全部完成之后，r7 的四步就不受指针移动的影响。删除仍是所有用到诊断输入的步骤中的最后一步。
+- **r6 放在 r7-verify 之后（L6 S1，与 S6-stage-acceptance 第 125–126 行的顺序不同）**：r7-prepare 仍以配置里旧的 `parent_revision` 起草候选。SQL 里只有语义发布有 `parent_moved` 检查，候选写入和开评都没有，所以 r6 先移动指针大概率不影响 r7，但没有验证过。r6 不依赖窗口，也不依赖被删除的 Consumer（它发布的是 at023 的候选，`--only semantic` 在总序 6 之后已经取好），所以把它移到 r7 全部完成之后，r7 的四步就不受指针移动的影响。删除仍是所有用到诊断输入的步骤中的最后一步。
 - **r8 的正式发布放在最后（总序 15，r6 之后）**：它是唯一写正式 Schema 的一步（B 类，Q5），与验收无关的 `hide` 回退也跟着它。放在全部验收之后，发布或回退出问题不会影响任何一项验收的输入，验收结果也不依赖它。r8 的验收本身（总序 9）不带 `--publish`。
 
 ## 2. 配置
 
 沿用 NX-038 运行单 §1 的私有配置 `S6=local-only/s6-stage.json`（0600），本单另填：
 
+- `inputs.candidate_template`：核对私有模板路径；执行 at024 前确认总序 1 已为本窗写入普通候选模板（`schema_only` 模板不可用于 at024）；
 - `inputs.schema_type`、`inputs.new_property`、`inputs.new_type`：例如 `Consumer`、`s6_preferred_store`、`S6Voucher`（`deploy/examples/s6-stage.example.json`）；名字用合成的、带 `s6_` 前缀，便于事后辨认；
 - 可选 `inputs.restricted`：一个负责人受限属性组中的 `{type_name, property_name}`，用于 AT-024 的再暴露检查；
 - `inputs.semantic`：§3.4 由 `s6_stage_inputs.py --only semantic` 填写；
@@ -78,11 +79,11 @@
 
 ```bash
 for C in at024 r10 r8 r6; do
-  security find-generic-password -s nexloop/stage/approver3 -w | uv run --frozen python scripts/acceptance/s6_stage_schema.py "$C" --config "$S6" --dry-run
+  uv run --frozen python scripts/acceptance/s6_stage_schema.py "$C" --config "$S6" --dry-run
 done
 ```
 
-预期：每项一行 `nexloop-s6-stage-result/1`，`dry_run: true`，`plan` 一步列出要调用的受治理入口，退出码 0。
+预期：每项一行 `nexloop-s6-stage-result/1`，`dry_run: true`，`plan` 一步列出要调用的受治理入口，退出码 0。at024 的 dry-run 只证明配置可解析，连通性和输入完整性按 Q2、Q3 另核。
 
 ### 3.1 AT-024 / S6-R9（若 NX-038 第 6 步未执行）
 
@@ -139,12 +140,12 @@ r6 发布一个语义版本、立即回退为更高的新版本，并开启 7 �
 
 ## 4. 预期输出与通过条件
 
-每条命令输出一行 JSON 并写进 `results_dir`（0600），格式同 NX-038 运行单 §3。
+§3 的 Schema 验收脚本输出一行 JSON，实跑时写进 `results_dir`（0600），格式同 NX-038 运行单 §3。
 
 | 项 | 通过条件（全部满足） |
 |---|---|
-| 通用 | `passed: true`、`blocked: false`、退出码 0；每个 step 的 `passed` 都为 true |
-| AT-024 / S6-R9 | 候选写入（变更范围含 Action）被拒；提案冻结（携带 Action、类型越出候选范围）被拒；发布门：新类型不带 Action、无 accepted 报告时 `permit_missing`；配置了 `restricted` 时再暴露被拒（`property_security_bypass`）；没有发布任何东西 |
+| 通用 | `passed: true`、`blocked: []`、退出码 0；每个 step 的 `passed` 都为 true |
+| AT-024 / S6-R9 | 回执 `check` 为 `s6-schema-at024`；候选写入（变更范围含 Action）被拒；提案冻结（携带 Action、类型越出候选范围）被拒；发布门：新类型不带 Action、无 accepted 报告时 `permit_missing`；配置了 `restricted` 时再暴露被拒（`property_security_bypass`）；没有发布任何东西 |
 | S6-R10 | 删除属性、改值类型、改为必填三种破坏性变更，各自以 `breaking_remove_property`、`breaking_change_value_type`、`breaking_required_property` 被 F1 拒绝，类别 major |
 | S6-R8 | bundle 的 `hard_gates_version` 为 `nx040-gates-1`；test world 开评；G9–G13 结论 accept、类别 minor、无失败门；`accepted_for_release` 且有发布许可；迁移目录修订、迁移数与 `bootstrap.verify` 摘要前后相同。执行正式发布时：`published: true`，迁移目录与 verify 仍不变 |
 | S6-R6 | 发布得到新版本；回退得到比发布更高的新版本，`claims_changed = 0`；语义复核读取中观察 `active ≥ 1` |
@@ -170,7 +171,7 @@ r6 发布一个语义版本、立即回退为更高的新版本，并开启 7 �
 | F6：r6 报 `no earlier release version to roll back to` | 租户还没有已发布的语义版本（Q4） | 判 blocked，交回调度员；不为凑条件先发一个版本 |
 | F7：r6 报 404 或 `Action not published` | 语义发布 Action 未发布（Q2） | `stage_secrets publish` 后重跑 |
 | F8：工作台 401/403 | approver3 不是 active owner，或缺 `ontology.schema.review` | 判 blocked，按 NX-056 运行单核对成员状态；不改用负责人账号 |
-| F9：连接、超时 | 网络或服务不可用 | 重跑同一命令（同一 `label` 按重放处理） |
+| F9：连接、超时 | 网络或服务不可用 | 停止执行，先在库内只读核对已写记录。Schema 脚本各步（at024、r10、r8，以及带 `--publish` 的发布）结果未知或失败时不重跑：候选和提案 ID 每次执行都新生成，即使用同一 `label`，再次执行也须另获授权。evolution 脚本各步的候选 ID 由 `label` 确定，核对后可用同一 `label` 重跑一次（按重放处理） |
 
 ## 7. 缺代码的项
 
@@ -183,4 +184,4 @@ r6 发布一个语义版本、立即回退为更高的新版本，并开启 7 �
 - L1 是 D16 的合成替身；G9–G13 中的测量输入来自配置。
 - r8 的正式发布在 stage 租户的正式 Schema 上留下一个隐藏的合成属性版本（`hide` 之后仍有版本记录），这是有意保留的审计痕迹。
 - r6 发布与回退各产生一个语义版本；之后 7 天的观察结果不在本单判定范围内。
-- 本单没有在 stage 上执行任何一步；§3.0 的 dry-run 是第一次实际接触 stage。
+- 本单没有在 stage 上执行任何一步；§3.0 的 dry-run 只在管理机解析配置、输出计划。
