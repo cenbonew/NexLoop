@@ -3919,6 +3919,12 @@
         "ref": "88e1db37471c6351e29949f35e7ee5de2cfcd89a",
         "summary": "运行单勘误（601a070f、88e1db37）：at024、r10、r8 的候选与提案 ID 每次执行新生成，结果未知或失败不重跑；evolution 各步按 label 重放；at024 的 dry-run 只证明配置可解析；同一固定窗快照只一条诊断、30 分钟到期，at024 排在模板之后第一项；回执 check 名 s6-schema-at024。执行：Codex 39 与调度；判定：L6 PASS（2026-12-09T02:48:04Z 条件 PASS，02:49Z 终判）。Q5（r8 正式发布）调度记“不执行”，负责人 2026-12-09 同意。AT-024 尚未重做：重做卡 r2 与补建合成顾客卡 L6 条件 PASS，待读回与负责人授权。",
         "recorded_at": "2026-12-09T13:13:54+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "984a0e33a23d705ee46acd04d576c65bf812748f",
+        "summary": "批 230 合入后的 main（check 809 attempt-1：10336 passed，0 failed，0 skipped；merge seq 810，2026-12-09T12:44:06Z）：运行单勘误 601a070f、88e1db37 已在 main。AT-024 尚未重做。",
+        "recorded_at": "2026-12-09T21:50:57Z"
       }
     ]
   },
@@ -5733,6 +5739,12 @@
         "ref": "641ceaa56bfd051c504fadf51e2b4170fb5846e0",
         "summary": "批 229 合入后的 main（check 806 attempt-1：10336 passed，0 failed，0 skipped；merge seq 807）：stage compose 透传 NEXLOOP_EFFECT_PROFILE 已在 main，迁移目录与 6c4a8dee 相同。stage 尚未开启采样。",
         "recorded_at": "2026-12-09T13:13:54+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "984a0e33a23d705ee46acd04d576c65bf812748f",
+        "summary": "批 230 合入后的 main（check 809：10336 passed，0 failed，0 skipped；merge seq 810）。stage 尚未开启采样。",
+        "recorded_at": "2026-12-09T21:50:57Z"
       }
     ]
   },
