@@ -5709,6 +5709,18 @@
         "ref": "5b8971f1b8cb4a09346e6c49a5968720fe331f8c",
         "summary": "按 L6 条件补 ADR-049 §9：策略中的 TrustedTimeRef 谓词不受 SQL 复核，A/B1 仅在规则不含时间谓词时可复用；ADR-028 末尾补注同步。开关保持默认关，stage 不开。",
         "recorded_at": "2026-12-09T07:56:39+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "2eafb3b5a1300f86af198ec75f3e50b026c2ae4f",
+        "summary": "批 228b 合入后的 main（check 803 attempt-1：10335 passed，0 failed，0 skipped；merge seq 804）。批 228（fea59c80）首次 check 在 static 阶段失败（ARCHITECTURE §4.2 未登记新模块 effect_request_inputs），补索引 66468079 后重组为 228b。",
+        "recorded_at": "2026-12-09T10:16:09+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "5247b53df60898c21c5a00b6322abe5257e62922",
+        "summary": "stage compose 仅对 runtime-worker 透传 NEXLOOP_EFFECT_PROFILE（私有 compose env，默认 0），供 stage 采样 ADR-049 步骤 0 的分阶段数据。执行：Codex 写，调度在沙箱外跑 28 个解析 compose 的测试文件 338 passed、static 九条通过；判定：L6 PASS（2026-12-09T01:19:26Z）。ack-policy 依据：L6 判词与负责人 2026-12-05 授权。stage 尚未开启采样。",
+        "recorded_at": "2026-12-09T10:16:09+08:00"
       }
     ]
   },
