@@ -298,3 +298,45 @@ def test_stage_compose_runs_two_relays_with_their_own_vaults_within_the_budget()
     evaluated=connection_budget.evaluate(budget)
     assert evaluated['passed'] and evaluated['details']['application_pool_total']==60
     assert evaluated['details']['synthetic_pool_total'] == 2
+
+
+def test_load_collector_pairs_a_burst_including_an_unrouted_message(assembled_message, admin, tmp_path):
+    from datetime import UTC, datetime
+    import pytest
+    from test_context_v6_pg import STRATEGY, seed_strategy
+
+    spec = importlib.util.spec_from_file_location('load_collect', ROOT / 'scripts/load/collect.py')
+    collect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collect)
+    record, _ = (json.loads(line) for line in S.lines(31, 1))
+    conversation = record['conversations'][0]
+    conversation['messages'] = [{'body': 'First question'}, {'body': 'Second question'}]
+    record['conversations'] = [conversation]
+    with chain_tenant(assembled_message, tmp_path) as (api, uow):
+        chain = LoadChain(assembled_message, admin, api, uow)
+        collect.TENANT = chain.tenant
+        start = datetime.now(UTC)
+        chain.load([record])
+        end = datetime.now(UTC)
+        seed_strategy(admin, chain.tenant, STRATEGY)
+        vault_dir = tmp_path / 'vault'
+        vault_dir.mkdir(mode=0o700)
+        with RunCredentialVault(vault_dir) as vault:
+            assert _relay(api, chain, vault, context_strategy='recent_plus_required').run_once() == 'queued'
+        pairs = collect.message_pairs(admin, start, start, end)
+        assert len(pairs) == 2
+        conversation_id, = admin.execute("select conversation_id from runtime.nexloop_conversations "
+                                         "where tenant_id=%s and idempotency_key=%s",
+                                         (chain.tenant, f'load-{conversation["key"]}-conversation')).fetchone()
+        first, second = [(conversation_id, f'load-{conversation["key"]}-{i:04d}') for i in (1, 2)]
+        acks = list(collect.paired_acks([(1, 202, 1, second, 2), (1, 202, 2, first, 1)], pairs))
+        assert [row['seq'] for row in acks] == [2, 1]
+        assert acks[0]['consumer_ordinal'] == 2 and acks[0]['predecessor_in_flight']
+        run, = collect.runs(admin, start, end, pairs)
+        dispatch, = collect.dispatch(admin, start, end, pairs)
+        for field in collect._PAIR_FIELDS:
+            assert run[field] == dispatch[field] == acks[1][field]
+        assert dispatch['dispatch_ms'] is None and dispatch['relay_claim_fence'] == 1
+        assert dispatch['relay_ms'] == pytest.approx(dispatch['relay_wait_ms'] + dispatch['relay_work_ms'], abs=.11)
+        work = sum(dispatch[k] for k in ('claim_to_issue_ms', 'issue_to_context_bind_ms', 'context_bind_to_task_ms'))
+        assert dispatch['relay_work_ms'] == pytest.approx(work, abs=.21)

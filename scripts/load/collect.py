@@ -36,9 +36,57 @@ def alerts(db, start, end):
         (TENANT, WORLD, start, end)).fetchall()]
 
 
+# The request tuple stays in memory. A replay has another ACK but only one acceptance.
+_PAIR_FIELDS = ('seq', 'accepted_offset_ms', 'consumer_slot', 'consumer_ordinal', 'predecessor_in_flight')
+
+
+def message_pairs(db, cell_start, start, end):
+    rows = db.execute("""select cm.conversation_id,cm.idempotency_key,cv.consumer_id,
+        (cm.record->>'accepted_at')::timestamptz accepted,
+        least((select min(e.created_at) from runtime.job_events e where e.job_id=r.task_id and e.status='running'),
+              h.handed_at,(select min(s.recorded_at) from control.nexloop_takeover_settlements s
+                where (s.tenant_id,s.world,s.message_id)=(cm.tenant_id,cm.world,cm.message_id)
+                  and s.disposition='settled_by_takeover')) dispatch_ended
+      from runtime.nexloop_conversation_messages cm
+      join runtime.nexloop_conversations cv using (tenant_id,world,conversation_id)
+      left join runtime.nexloop_message_routes r using (tenant_id,world,message_id)
+      left join runtime.nexloop_relay_handoffs h using (tenant_id,world,message_id)
+      where cm.tenant_id=%s and cm.world=%s and not (cm.record ? 'direction')
+        and (cm.record->>'accepted_at')::timestamptz >= %s and (cm.record->>'accepted_at')::timestamptz < %s
+      order by accepted,cm.conversation_id,cm.sequence""", (TENANT, WORLD, cell_start, end)).fetchall()
+    return _number_messages(rows, start)
+
+
+def _number_messages(rows, start):
+    """All cell acceptances, including warm-up and messages without a route, in DB receipt order."""
+    pairs, slots, ordinals, last_end = {}, {}, {}, {}
+    for seq, (conversation, key, consumer, accepted, ended) in enumerate(rows, 1):
+        slot = slots.setdefault(consumer, len(slots) + 1)
+        ordinals[slot] = ordinals.get(slot, 0) + 1
+        # Any earlier message counts, including an older one overtaken by a finished successor.
+        pending = slot in last_end and (last_end[slot] is None or last_end[slot] > accepted)
+        pairs[conversation, key] = {
+            'seq': seq, 'accepted_offset_ms': round((accepted - start).total_seconds() * 1000, 1),
+            'consumer_slot': slot, 'consumer_ordinal': ordinals[slot], 'predecessor_in_flight': pending,
+        }
+        if slot not in last_end or ended is None:
+            last_end[slot] = ended
+        elif last_end[slot] is not None:
+            last_end[slot] = max(last_end[slot], ended)
+    return pairs
+
+
+def paired_acks(acks, pairs):
+    missing = dict.fromkeys(_PAIR_FIELDS)
+    for latency, status, offset, request, burst_position in acks:
+        # A missing HTTP response can still have a committed acceptance. A refusal proves no such link.
+        pair = pairs.get(request, missing) if status in (0, 202) else missing
+        yield {'ack_ms': latency, 'status': status, 't_s': offset, **pair, 'burst_position': burst_position}
+
+
 # A message Run: its route (message → run → task), the task's first claim (job_events 'running'), its terminal summary.
 _RUNS = """with r as (
-  select m.message_id,m.run_id,m.task_id,m.command->>'consumer_ref' consumer_ref,(cm.record->>'accepted_at')::timestamptz accepted_at,cv.consumer_id,
+  select cm.conversation_id,cm.idempotency_key,m.message_id,m.run_id,m.task_id,m.command->>'consumer_ref' consumer_ref,(cm.record->>'accepted_at')::timestamptz accepted_at,cv.consumer_id,
          j.created_at task_created,j.status task_status,j.result,j.updated_at task_updated,
          (select min(e.created_at) from runtime.job_events e where e.job_id=m.task_id and e.status='running') claimed_at
   from runtime.nexloop_message_routes m
@@ -48,14 +96,16 @@ _RUNS = """with r as (
   where m.tenant_id=%s and m.world=%s)"""
 
 
-def runs(db, start, end):
+def runs(db, start, end, pairs=None):
     """D6 per message Run whose trigger was accepted in the window (contract §2; no run_id): end to end (trigger accepted → its
     reply, fallback reply or escalation), model time (the Host's model_timing, else the sum of the Run's model requests), tool time and calls (the Dispatcher's
     tool_timing), queue wait (task created → first claimed), Run duration (Host accepted: first activation → task ended), failure (the
     allowlisted authorization failure_code of a failed Run, else the task code). admission_wait_ms stays null: the Host's admission wait has no
     per-Run record (NX-030 M09 is not delivered)."""
+    if pairs is None:
+        pairs = message_pairs(db, start, start, end)
     rows = db.execute(_RUNS + """
-      select r.accepted_at,r.result,r.task_created,r.claimed_at,
+      select r.conversation_id,r.idempotency_key,r.accepted_at,r.result,r.task_created,r.claimed_at,
         (select min((o.record->>'accepted_at')::timestamptz) from runtime.nexloop_conversation_messages o
           where o.tenant_id=%s and o.world=%s and o.record->>'direction'='outbound' and o.record->>'trigger_message_id'=r.message_id) replied_at,
         exists(select 1 from authz.nexloop_message_fallback_issuances f where f.message_id=r.message_id) fallback,
@@ -68,7 +118,7 @@ def runs(db, start, end):
       from r where r.accepted_at>=%s and r.accepted_at<%s order by r.accepted_at""",
       (TENANT, WORLD, TENANT, WORLD, TENANT, WORLD, TENANT, WORLD, start, end)).fetchall()
     out = []
-    for accepted, result, created, claimed, replied, fallback, escalated, takeover, restricted, model_ms, host_accepted, run_ended in rows:
+    for conversation, key, accepted, result, created, claimed, replied, fallback, escalated, takeover, restricted, model_ms, host_accepted, run_ended in rows:
         timing = (result or {}).get('tool_timing') if isinstance(result, dict) else None
         # AT-060 model time (dispatcher 2026-10-11, A2): the Host's model_timing in the task result (every Run kind); the v6 model
         # request records only when it is absent.
@@ -87,23 +137,43 @@ def runs(db, start, end):
                     'run_ms': round((run_ended - host_accepted).total_seconds() * 1000, 1) if run_ended and host_accepted else None,
                     'admission_wait_ms': None, 'outcome': outcome,
                     # NX-031: an unanswered guard and a denial counted apart (null for a Run that did not fail).
-                    'failure': (result.get('failure_code') or result.get('code')) if isinstance(result, dict) and result.get('runtime_outcome') == 'failed' else None})
+                    'failure': (result.get('failure_code') or result.get('code')) if isinstance(result, dict) and result.get('runtime_outcome') == 'failed' else None,
+                    **pairs[conversation, key]})
     return out
 
 
-def dispatch(db, start, end):
+def dispatch(db, start, end, pairs=None):
     """Idle dispatch (owner 2026-10-13, 4A, ROADMAP §7; NX-031 design §4.6): per message Run whose trigger was accepted in the
     window, in ms: relay (message accepted -> its Run task created), queue (task created -> first claimed, runtime.job_events
     running), dispatch_ms = relay + queue (the gated caliber), start (claimed -> the Agent Host's first execution authorization,
     authz.nexloop_runtime_execution_markers.first_authorized_at) and run_start_ms (task created -> first authorization: the
     former caliber, an observation). A segment whose end has not happened is null; model time is never part of any."""
-    rows = db.execute(_RUNS + """ select r.accepted_at,r.task_created,r.claimed_at,
-          (select x.first_authorized_at from authz.nexloop_runtime_execution_markers x where x.run_id=r.run_id::uuid)
-        from r where r.accepted_at>=%s and r.accepted_at<%s""", (TENANT, WORLD, start, end)).fetchall()
-    ms = lambda a, b: round((b - a).total_seconds() * 1000, 1) if a and b else None
-    return [{'relay_ms': ms(accepted, created), 'queue_ms': ms(created, claimed), 'dispatch_ms': ms(accepted, claimed),
-             'start_ms': ms(claimed, authorized), 'run_start_ms': ms(created, authorized)}
-            for accepted, created, claimed, authorized in rows if created]
+    if pairs is None:
+        pairs = message_pairs(db, start, start, end)
+    rows = db.execute(_RUNS + """ select r.conversation_id,r.idempotency_key,r.accepted_at,r.task_created,r.claimed_at,
+          (select x.first_authorized_at from authz.nexloop_runtime_execution_markers x where x.run_id=r.run_id::uuid),
+          c.fence,c.claimed_at,i.issued_at,b.created_at
+        from r
+        left join runtime.nexloop_relay_claims c on c.message_id=r.message_id and c.tenant_id=%s and c.world=%s
+        left join authz.nexloop_message_run_issuances i on i.run_id=r.run_id
+        left join runtime.nexloop_context_artifact_bindings b on b.run_id=r.run_id
+        where r.accepted_at>=%s and r.accepted_at<%s and r.task_created is not null""",
+        (TENANT, WORLD, TENANT, WORLD, start, end)).fetchall()
+
+    def ms(a, b):
+        return round((b - a).total_seconds() * 1000, 1) if a and b else None
+
+    out = []
+    for conversation, key, accepted, created, claimed, authorized, fence, picked, issued, bound in rows:
+        # Reclaim overwrites claimed_at. It can even occur after task creation during recovery.
+        first = picked if fence == 1 and accepted <= picked <= created else None
+        out.append({'relay_ms': ms(accepted, created), 'queue_ms': ms(created, claimed), 'dispatch_ms': ms(accepted, claimed),
+                    'start_ms': ms(claimed, authorized), 'run_start_ms': ms(created, authorized),
+                    **pairs[conversation, key], 'relay_claim_fence': fence,
+                    'relay_wait_ms': ms(accepted, first), 'relay_work_ms': ms(first, created),
+                    'claim_to_issue_ms': ms(first, issued), 'issue_to_context_bind_ms': ms(issued, bound),
+                    'context_bind_to_task_ms': ms(bound, created)})
+    return out
 
 
 def checks(db, start, end, cross_access):

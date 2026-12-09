@@ -238,3 +238,85 @@ def test_nx064_sample_matrix_only_extends_steady_window(tmp_path):
         (tmp_path / 'run.json').write_text(json.dumps(previous))
         with pytest.raises(SystemExit, match='matrix_version'):
             M.resume_run(tmp_path, requested)
+
+
+def test_message_pairing_uses_acceptance_order_and_keeps_request_keys_private(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    second = timedelta(seconds=1)
+    rows = [
+        ('winter', 'first', 'north', start - second, start + 4 * second),
+        ('spring', 'first', 'south', start, None),
+        ('winter', 'second', 'north', start, start + second),
+        ('summer', 'third', 'north', start + 2 * second, start + 3 * second),
+        ('winter', 'fourth', 'north', start + 4 * second, None),
+        ('spring', 'second', 'south', start + 5 * second, None),
+    ]
+    pairs = M.collect._number_messages(rows, start)
+    assert [(p['seq'], p['consumer_slot'], p['consumer_ordinal'], p['predecessor_in_flight'])
+            for p in pairs.values()] == [
+                (1, 1, 1, False), (2, 2, 1, False), (3, 1, 2, True),
+                (4, 1, 3, True), (5, 1, 4, False), (6, 2, 2, True)]
+    attempts = [(8, 202, 1, ('winter', 'second')), (9, 202, 2, ('spring', 'first')),
+                (7, 202, 3, ('winter', 'second')), (2, 409, 4, ('winter', 'second')),
+                (5, 0, 5, ('winter', 'missing')), (6, 0, 6, ('winter', 'first'))]
+    path = tmp_path / 'acks.jsonl'
+    M.collect.jsonl(path, M.collect.paired_acks([(*r, pos) for r, pos in zip(attempts, (2, 1, None, None, None, 3), strict=True)], pairs))
+    recorded = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r['seq'] for r in recorded] == [3, 2, 3, None, None, 1]
+    assert [r['burst_position'] for r in recorded] == [2, 1, None, None, None, 3]
+    assert recorded[-1]['accepted_offset_ms'] == -1000
+    assert all(set(r) == {'ack_ms', 'status', 't_s', 'seq', 'accepted_offset_ms',
+                          'consumer_slot', 'consumer_ordinal', 'predecessor_in_flight', 'burst_position'} for r in recorded)
+    assert all(isinstance(value, (int, float)) or value is None for r in recorded for value in r.values())
+
+
+def test_dispatch_splits_only_a_proven_first_relay_claim():
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    times = [start + timedelta(seconds=i) for i in range(7)]
+    db = Mock()
+    db.execute.return_value.fetchall.return_value = [
+        ('winter', 'first', start, times[4], times[5], times[6], 1, times[1], times[2], times[3]),
+        ('winter', 'second', start, times[4], None, None, 2, times[5], times[2], times[3]),
+    ]
+    pairs = M.collect._number_messages([('winter', k, 'north', start, None) for k in ('first', 'second')], start)
+    first, recovered = M.collect.dispatch(db, start, times[-1], pairs)
+    assert first['relay_wait_ms'] == first['claim_to_issue_ms'] == first['issue_to_context_bind_ms'] == first['context_bind_to_task_ms'] == 1000
+    assert first['relay_work_ms'] == 3000 and first['relay_ms'] == 4000 and first['dispatch_ms'] == 5000
+    assert recovered['seq'] == 2 and recovered['predecessor_in_flight'] and recovered['relay_claim_fence'] == 2
+    assert recovered['relay_wait_ms'] is recovered['relay_work_ms'] is recovered['claim_to_issue_ms'] is recovered['dispatch_ms'] is None
+
+
+def test_driver_keeps_the_exact_request_tuple_for_replay():
+    import asyncio
+    import httpx
+    import random
+    from driver import Customer, Driver
+
+    requests = []
+
+    def accept(request):
+        requests.append(request.headers['Idempotency-Key'])
+        return httpx.Response(202)
+
+    async def send_burst_and_replay():
+        customer = Customer.__new__(Customer)
+        customer.origin, customer.conversation, customer.csrf = 'https://example.test', 'winter', 'synthetic'
+        async with httpx.AsyncClient(base_url=customer.origin, transport=httpx.MockTransport(accept)) as customer.client:
+            driver = Driver.__new__(Driver)
+            driver.sent, driver.keys, driver.rng = 0, [], random.Random(31)
+            receipts = []
+            for kind in ('burst3', 'replay'):
+                driver._pick = lambda: (customer, kind)
+                await driver._message(receipts.append)
+            return receipts
+
+    receipts = asyncio.run(send_burst_and_replay())
+    assert all(latency >= 0 and status == 202 for latency, status, _, _ in receipts)
+    assert [r[2] for r in receipts] == [('winter', key) for key in requests]
+    assert [r[3] for r in receipts] == [1, 2, 3, None]
+    assert len(set(requests[:3])) == 3 and requests[-1] in requests[:3]

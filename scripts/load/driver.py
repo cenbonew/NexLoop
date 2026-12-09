@@ -79,7 +79,7 @@ class Customer:
             status = response.status_code
         except httpx.HTTPError:
             status = 0
-        return round((time.perf_counter() - started) * 1000, 1), status
+        return round((time.perf_counter() - started) * 1000, 1), status, (self.conversation, key)
 
 
 class Driver:
@@ -124,15 +124,17 @@ class Driver:
             return
         if kind == 'replay' and self.keys:
             target, key, body = self.rng.choice(self.keys)
-            record(await target.send(body, key))
+            receipt = await target.send(body, key)
+            record((*receipt, None))
             return
         bursts = 3 if kind == 'burst3' else 1
-        for _ in range(bursts):
+        for position in range(1, bursts + 1):
             body = self.rng.choice(TEXT['followup' if kind in ('burst3', 'followup') else kind if kind in TEXT else 'ask'])
             self.sent += 1
             key = f'load-msg-{self.sent:08d}-{self.rng.getrandbits(32):08x}'
             self.keys.append((customer, key, body))
-            record(await customer.send(body, key))
+            receipt = await customer.send(body, key)
+            record((*receipt, position if bursts == 3 else None))
 
     async def run_phase(self, seconds, rate, record):
         """Poisson arrivals for `seconds`; each arrival is one task (a slow ACK never delays later arrivals)."""
