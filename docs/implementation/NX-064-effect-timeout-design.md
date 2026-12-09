@@ -185,6 +185,8 @@ from c, unnest(array[0.5,0.95,0.99]) q where cum >= q*tot group by q order by q;
 
 ### ADR-049 步骤 0 · guard 分段剖析
 
+Stage 默认关闭剖析。在私有 Compose env 文件中设置 `NEXLOOP_EFFECT_PROFILE=1`，仅重建 `runtime-worker`，真实 guard 进程即可从环境读取开关。采样结束后改回 `0`，再次仅重建该服务。
+
 在 guard 进程启动前设置 `NEXLOOP_EFFECT_PROFILE=1`；默认关闭。每次效应请求由 `_FreshGuard` 重新认证并进入
 `RuntimeActivationPort.effect_tool` 时，运维日志产生一条 `effect_submit_profile`
 或 `effect_find_profile` 消息，参数校验失败且操作未知时标作 `effect_invalid_profile`。
