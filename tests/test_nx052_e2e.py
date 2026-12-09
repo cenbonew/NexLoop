@@ -369,4 +369,4 @@ def test_the_lock_pulse_log_and_its_offsets_in_the_steady_window(admin, tmp_path
     assert set(row) == {'start_s', 'hold_ms'} and 0 <= row['start_s'] <= (end - start).total_seconds() and row['hold_ms'] >= 40
     assert matrix.pulse_offsets(log, end + timedelta(seconds=1), end + timedelta(seconds=2)) == []
     assert matrix.pulse_offsets(tmp_path / 'absent.jsonl', start, end) is None
-    assert "'t_s': round((now() - start).total_seconds(), 3)" in (ROOT / 'scripts/load/matrix.py').read_text()
+    assert "offset = round((now() - start).total_seconds(), 3)" in (ROOT / 'scripts/load/matrix.py').read_text()
