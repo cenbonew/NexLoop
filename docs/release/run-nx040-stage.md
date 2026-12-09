@@ -171,7 +171,7 @@ r6 发布一个语义版本、立即回退为更高的新版本，并开启 7 �
 | F6：r6 报 `no earlier release version to roll back to` | 租户还没有已发布的语义版本（Q4） | 判 blocked，交回调度员；不为凑条件先发一个版本 |
 | F7：r6 报 404 或 `Action not published` | 语义发布 Action 未发布（Q2） | `stage_secrets publish` 后重跑 |
 | F8：工作台 401/403 | approver3 不是 active owner，或缺 `ontology.schema.review` | 判 blocked，按 NX-056 运行单核对成员状态；不改用负责人账号 |
-| F9：连接、超时 | 网络或服务不可用 | 停止执行，先在库内只读核对已写记录。at024 结果未知或失败时不重跑；即使用同一 `label`，再次执行也会生成新的候选和提案 ID，须另获授权 |
+| F9：连接、超时 | 网络或服务不可用 | 停止执行，先在库内只读核对已写记录。Schema 脚本各步（at024、r10、r8，以及带 `--publish` 的发布）结果未知或失败时不重跑：候选和提案 ID 每次执行都新生成，即使用同一 `label`，再次执行也须另获授权。evolution 脚本各步的候选 ID 由 `label` 确定，核对后可用同一 `label` 重跑一次（按重放处理） |
 
 ## 7. 缺代码的项
 
