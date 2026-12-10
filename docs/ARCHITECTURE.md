@@ -651,6 +651,8 @@ NexLoop/
 
 ### 4.2 `nexloop_eios` 模块索引
 
+测试侧的 `scripts/relay_profile.py` 汇总单条 relay 消息的调用点耗时、PostgreSQL 函数统计和跨规模对照表。[运行与读数说明](implementation/nx064-relay-reuse.md#单条-relay-消息按调用点和租户规模剖析)
+
 | 领域 | 主要模块 | 任务与说明文档 |
 |---|---|---|
 | 组装与启动 | `assembly`、`backend`、`bootstrap`、`doctor`、`connection_budget`、`host_concurrency`、`private_configuration`、`trusted_configuration`、`structured_log`、`background_services`、`http_api`、`request_connection`、`signing`、`deadline_http`、`provider_credentials`、`provider_drift`、`deploy_checks`、`deployment_readiness`、`stage_render`、`api_route_inventory`、`contracts`、`grant_drift`、`real_dispatch`、`loopback_relay`、`identity_readback`（部署登记的服务端身份读回，只读，只输出白名单字段） | [backend-composition](implementation/backend-composition-progress.md)、[backend-startup](implementation/backend-startup-progress.md)、[doctor](implementation/doctor-progress.md) |
