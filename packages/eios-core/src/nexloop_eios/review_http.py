@@ -21,7 +21,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 DECISIONS = {'enabled': False, 'reason': 'awaiting_nx044_review_actions', 'actions': ['approve', 'merge_into', 'reject']}
 ENABLED = {'enabled': True, 'reason': 'governed_human_review_action', 'actions': ['approve', 'merge_into', 'reject']}
@@ -49,7 +49,7 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
             raise PermissionError()
         store = getattr(request.app.state, store_attribute, None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(cookie, ''))
@@ -87,7 +87,8 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
         except (ValueError, psycopg.errors.InvalidParameterValue):
             return error('invalid_request', 422)
         except Exception as failure:
-            log_unavailable('nexloop.workbench', 'review', failure)
+            if log_failure('nexloop.workbench', 'review', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 
     @routes.get('/queue')

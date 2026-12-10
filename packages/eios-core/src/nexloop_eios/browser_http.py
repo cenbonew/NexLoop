@@ -21,10 +21,12 @@ WORKBENCH_COOKIE = '__Host-nexloop_workbench'
 
 
 def _unavailable(response, what, failure):
-    # A 503 says why in the log first (type, original type, raising line; never a message): nexloop_eios.unavailable_log.
-    from nexloop_eios.unavailable_log import log_unavailable
+    # 503 for an outage, 500 for a defect; either says why in the log first (type, original type, raising line; never a message):
+    # nexloop_eios.unavailable_log.
+    from nexloop_eios.unavailable_log import log_failure
 
-    log_unavailable('nexloop.workbench', what, failure)
+    if log_failure('nexloop.workbench', what, failure) == 500:
+        return response('internal_error', 500)
     return response('dependency_unavailable', 503)
 
 
@@ -85,8 +87,21 @@ def client_ip_resolver(config):
     Without them: the socket peer as before (request.client.host; it cannot be forged), every forwarding header ignored."""
     if config.trusted_proxy_peers:
         from eios.identity.client_ip import TrustedProxyIdentityClientIpResolver
+        from nexloop_eios.unavailable_log import DependencyUnavailable
 
-        return TrustedProxyIdentityClientIpResolver(config.trusted_proxy_peers)
+        trusted = TrustedProxyIdentityClientIpResolver(config.trusted_proxy_peers)
+
+        class TrustedPeer:
+            def resolve(self, request):
+                # The vendored resolver refuses an untrusted peer or header with a bare RuntimeError; that is a fail-closed refusal
+                # (503 as before), not a defect. Raised outside the except block so nothing of the original is chained to it.
+                try:
+                    return trusted.resolve(request)
+                except RuntimeError:
+                    pass
+                raise DependencyUnavailable()
+
+        return TrustedPeer()
 
     class SocketPeer:
         def resolve(self, request):
@@ -143,7 +158,9 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
     def services(request):
         store = getattr(request.app.state, store_attribute, None)
         if store is None:
-            raise RuntimeError()
+            from nexloop_eios.unavailable_log import DependencyUnavailable
+
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         return store, op, BrowserSessionService(store, store, application_id=config.application_id, operator=op)
 
@@ -602,8 +619,7 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             client = client_for(request)
         except Exception as failure:
-            log.warning('sso providers unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso providers', failure)
         provider = None if client is None else client.providers.get(request.query_params.get('provider', ''))
         if provider is None or set(request.query_params) != {'provider'}:
             return response('sso_unavailable', 404)
@@ -860,8 +876,7 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             return await run_in_threadpool(backchannel_work, request, provider_id, raw)
         except Exception as failure:
-            log.warning('sso back-channel unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso back-channel', failure)
 
     @routes.get('/oidc/callback')
     def oidc_callback(request: Request):
@@ -870,5 +885,4 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             return callback_work(request)
         except Exception as failure:
-            log.warning('sso callback unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso callback', failure)

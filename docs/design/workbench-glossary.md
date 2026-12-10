@@ -151,7 +151,7 @@
 | 恢复状态（建议） | restored 已恢复 · replayed 已重放 · verified_readonly 只读核验 · open 已开放 |
 | 备份仓库（建议） | repo1 主仓库 · repo2 异地仓库 |
 | 删除状态（建议） | pending_confirmation 待确认 · blocking 阻塞中 · settling 结算中 · waiting_unknown_effects 等待待核对动作 · purging 清除中 · completed 已完成 · completed_with_holds 已完成（有保留） |
-| HTTP 错误码（现有） | unauthenticated 未登录 · forbidden 无权限 · not_found 不存在 · invalid_request 请求无效 · not_allowed_in_state 当前状态不允许 · conflict 冲突 · request_timeout 请求超时 · unavailable 暂不可用（只读接口的 dependency_unavailable 也按此显示） |
+| HTTP 错误码（现有） | unauthenticated 未登录 · forbidden 无权限 · not_found 不存在 · invalid_request 请求无效 · not_allowed_in_state 当前状态不允许 · conflict 冲突 · request_timeout 请求超时 · unavailable 暂不可用（只读接口的 dependency_unavailable 也按此显示） · internal_error 服务内部错误（500，不可重试） |
 | 409 细节原因（建议） | document_invalid 人设内容无效 · version_exists 版本已存在 · version_not_next 版本号不连续 · unknown_version 版本不存在 · not_published 人设未发布 · not_a_preference 不是联系偏好 · consent_mode_unconfirmed 未确认同意模式 · persona_real 真实客户不可擦除 |
 | 审计类别（现有） | action 操作 · read 读取 |
 | 审计目标（建议） | message 消息 · consumer 客户 · goal 目标 · plan_step 计划步骤 · commitment 承诺 · service_offering 服务项 · artifact Artifact · candidate 候选 · alert_rule 告警规则 · conversation 会话 |

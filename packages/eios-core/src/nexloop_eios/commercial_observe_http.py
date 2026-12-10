@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
 from pydantic import BaseModel, ConfigDict
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _HEX = re.compile(r'[0-9a-f]{64}')
 _RUN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -167,7 +167,7 @@ def _inspect(config, request):
 
     store = getattr(request.app.state, 'browser_store', None)
     if store is None:
-        raise RuntimeError()
+        raise DependencyUnavailable()
     op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
     return BrowserSessionService(store, store, application_id=config.application_id, operator=op).inspect(request.cookies.get(COOKIE, ''))
 
@@ -206,7 +206,8 @@ def router(config, *, ports_for_browser, inspect=_inspect):
         except Exception as failure:
             if type(failure).__name__ in _DENIED:
                 return error('forbidden', 403)
-            log_unavailable('nexloop.workbench', 'commercial observe', failure)
+            if log_failure('nexloop.workbench', 'commercial observe', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
         return JSONResponse(value, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 

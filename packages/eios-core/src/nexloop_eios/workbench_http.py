@@ -3,7 +3,7 @@
 Only an actual, unrestricted Human session of the workbench browser application (its own login realm and cookie) reaches
 the ports; tenant, world and principal come from that session, never from the request. Every request re-authenticates in
 PostgreSQL, so a revoked grant or membership is a 403 on the very next request. Status codes are exact (AT-045):
-401 no/expired session, 403 no grant or not a member, 404 unknown object, 422 malformed request, 503 dependency unavailable.
+401 no/expired session, 403 no grant or not a member, 404 unknown object, 422 malformed request, 503 dependency unavailable or fail-closed refusal, 500 internal_error (a defect; nexloop_eios.unavailable_log).
 """
 
 import re
@@ -19,7 +19,7 @@ from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 
 from nexloop_eios.browser_http import WORKBENCH_COOKIE
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _ID = re.compile(r'[a-f0-9]{64}')
 _CURSOR = re.compile(r'[0-9][0-9T:. +\-]{9,39}\|[a-f0-9]{64}')
@@ -67,7 +67,7 @@ def router(config, *, ports_for_workbench):
             raise PermissionError()
         store = getattr(request.app.state, 'workbench_store', None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         session = BrowserSessionService(store, store, application_id=config.application_id, operator=op).inspect(request.cookies.get(WORKBENCH_COOKIE, ''))
         if session.restricted:
@@ -92,7 +92,8 @@ def router(config, *, ports_for_workbench):
         except (ValueError, psycopg.errors.InvalidParameterValue):
             return error('invalid_request', 422)
         except Exception as failure:
-            log_unavailable('nexloop.workbench', 'workbench read', failure)
+            if log_failure('nexloop.workbench', 'workbench read', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 
     def limit_of(raw):
@@ -333,7 +334,8 @@ def router(config, *, ports_for_workbench):
         except (PermissionError, psycopg.errors.InsufficientPrivilege):
             return error('forbidden', 403)
         except Exception as failure:
-            log_unavailable('nexloop.workbench', 'workbench session', failure)
+            if log_failure('nexloop.workbench', 'workbench session', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
         # S81 / ADR-043: the targets this deployment offers an entry ticket for (the issue itself checks the owner role in SQL).
         offered = [

@@ -568,6 +568,7 @@ export const HTTP_ERROR: LabelMap = {
   "request_timeout": "请求超时",
   "unavailable": "暂不可用",
   "dependency_unavailable": "暂不可用",
+  "internal_error": "服务内部错误",
 };
 
 export const CONFLICT_DETAIL: LabelMap = {

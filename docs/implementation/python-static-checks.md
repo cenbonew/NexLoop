@@ -42,7 +42,25 @@
 - `nexloop_eios/unavailable_log.py` 的 `log_unavailable(logger, what, failure)` 记录一条 warning：异常类型、最初异常的类型（身份服务用 `raise ... from None` 包装，原始异常仍在 `__context__` 上）、抛出它的代码行，以及 SQLSTATE（如有）。不记录异常消息，因为消息可能带有请求或数据库中的值。对客户端的应答不变。
 - 已接入的无日志 503：`browser_http.py` 13 处；`web_chat_http.py` 3 处（含事件流的 `stream_unavailable`）；`workbench_http.py` 2 处；`workbench_actions_http.py` 5 处；`commercial_http.py`、`commercial_observe_http.py`、`context_audit_http.py`、`conversation_takeover_http.py`、`data_export_http.py`、`review_http.py`、`entry_tickets.py`（签发）各 1 处；`http_api.py` 启动时被 `pass` 吞掉的 3 处（machine key peppers、backend、browser identity 打不开时现在各留一条日志）。
 - 日志名：浏览器与工作台入口用 `nexloop.workbench`，WebChat 用 `nexloop.webchat`，商业事件入口用 `nexloop.commercial`，进程启动用 `nexloop.api`。
-- `machine_http.py` 没有宽泛的 except，它已按 psycopg 的具体异常类型处理，无需修改。`schema_publication_http.py` 在此之前已有自己的 503 日志。
+- `machine_http.py` 没有宽泛的 except，它先按 psycopg 具体类型处理，其余数据库异常使用 §4.1 的规则。`schema_publication_http.py` 在此之前已有自己的 503 日志。
+- 2026-12-08 起程序错误答 500（负责人决定，见 §4.1）。
+
+### 4.1 HTTP 入口的 500 与 503
+
+各路由先执行已有的权限、请求校验和冲突分支。下表适用于交给 `unavailable_log.is_outage` 的异常。分类和日志都沿 `__cause__` 或 `__context__` 最多回溯八次，包括 `raise ... from None` 保留的上下文。
+
+| 到达兜底的异常 | HTTP | 示例或判定依据 |
+| --- | --- | --- |
+| 数据库、文件或网络依赖不可用 | 503 | 链上的 psycopg `OperationalError`、`InterfaceError`、只读事务 `25006`、事务内空闲超时 `25P03`、`OSError` 或 `httpx.TransportError`。HTTP 传输错误本身即足以判定。 |
+| SQL 业务或控制拒绝 | 503 | 已登记的调度拒绝（如暂停 `NXC01`、预算用尽 `NXB01`、联系限制 `NXC05`）、其他明确列入的业务拒绝、权限拒绝 `42501`、显式抛错 `P0001`（如读取审计写入失败）。 |
+| Python fail-closed 拒绝 | 503 | 链底类型或其基类名以 `Unavailable`、`Closed`、`Busy` 结尾，链底属于 `ArtifactUnavailableError` 或 `ResourceUnavailableError`，或链底为 `ValueError`、`KeyError`、`TypeError`、`AttributeError`（含子类），且任一外层异常的类型或基类名以 `Unavailable` 结尾。这四类异常若源于包装内部的真实缺陷，也会被记为可重试的 503。 |
+| 其余程序或 SQL 缺陷 | 500 | 如裸 `ValueError`、`KeyError`、`TypeError`、`AttributeError`、缺失函数 `42883`、无专门处理的数据格式错误。 |
+
+`log_failure` 对 503 记 warning `<what> unavailable {...}`，对 500 记 error `<what> failed {...}`。应答沿用入口的 503 错误码，500 使用 `internal_error`。带 `retryable` 的应答分别填 `true` 和 `false`。应答和日志均不含异常消息。发布后检查逐行读取 JSON。仅当 `level` 为 `error`、`event` 以 ` failed` 结尾，且 `logger` 为 `nexloop.workbench`、`nexloop.webchat`、`nexloop.commercial` 或 `nexloop.machine` 时，计入 `http_defect` 并判日志检查失败。503 warning 和纯文本 warning 均不计入此项。
+
+- 改动范围：§4 列出的全部 503 兜底（`browser_http` 含三处 SSO 回调/后通道/提供方，`web_chat_http`、`workbench_http`、`workbench_actions_http`、`commercial_http`、`commercial_observe_http`、`context_audit_http`、`conversation_takeover_http`、`data_export_http`、`review_http`、`entry_tickets`、`schema_publication_http`）以及 `machine_http` 中“其他 psycopg 错误”的分支（契约 `machine-error` 增加 `internal_error`）。各入口在 store 未配置时原来抛裸 `RuntimeError()`，改为 `DependencyUnavailable()`，仍答 503；vendored 的可信代理解析器对不可信来源抛裸 `RuntimeError`，`browser_http.client_ip_resolver` 把它转成 `DependencyUnavailable`，仍答 503。
+- 调用方核查：机器通道 SDK（`packages/machine-client`）不自动重试，commit 对任何 ≥ 500 都按“结果不明，只查询”处理，500 与 503 行为相同；工作台前端把 401/403/404/422 以外的状态都当“暂不可用、结果未确认、同一请求号重试”，500 与 503 显示相同；商业事件 webhook 有事件去重，发送方重试 5xx 不会重复入账。
+- 有意不改：`runtime_control.py`（Agent Host 调用的 guard，`/internal/v1/runtime/*`）。Agent Host 只把 503 当“暂不可用”并有界重试，其他状态当明确拒绝（ADR-022、NX-031）；在那里答 500 会把缺陷报成授权拒绝，需要先改 Agent Host，另行处理。WebChat 事件流（SSE）出错只发 `stream_unavailable` 事件，没有状态码可改。
 
 有意没有改的：
 
@@ -55,7 +73,7 @@
 
 1. ~~这些入口文件加入严格检查清单~~：2026-12-06 完成，见 §5。
 2. HTTP 入口进入清单后，对它们启用 ruff 的 `BLE001`（禁止新的无日志宽泛捕获），保留的捕获逐处写明理由。
-3. 待定（需负责人决定）：程序错误（`TypeError`、`KeyError`、`AttributeError` 等）是否改为 500 而不是可重试的 503。这会改变对外行为，未改。
+3. ~~程序错误是否改为 500~~：负责人 2026-12-06 决定改，2026-12-08 完成，见 §4.1。
 4. 非 HTTP 的后台进程（effect_*、runtime_*、background_services）里的宽泛捕获另行盘点。
 5. vendored `eios` 的 134 处不直接改；需要时按 AGENTS.md 以带出处记录的适配方式处理。
 
