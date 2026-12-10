@@ -21,11 +21,11 @@ restic_<version>_linux_amd64.bz2), key_ref (the label recorded with each manifes
 (DATA_HOST's PG over hostssl, verify-full; the CA is copied next to the DSN), repo1 {host, port, cacert} (optionally transport
 "rest"; DATA_HOST's rest-server, its address as the certificate names it, the stage CA bundle pinned with --cacert; step 5 proves a
 snapshot can be written but not forgotten, NX-035-file-backup.md §6.5), repo2_init (default false: true lets step 5 run `restic init` on a
-repo2 that does not exist yet), host_health_config and host_health_install_config (both host-health files), and optionally
+new S3 repo2), repo2_nas (optional: cacert path and expected_repo_id of an existing HTTPS NAS repo2), host_health_config and host_health_install_config (both host-health files), and optionally
 trusted_owner (below).
 
 Order: DATA_HOST step 1 (1a and 1b), --prepare, `install_repo2_secrets.sh files` (it reads the repo2 file paths from the env file
---prepare wrote), then the install with the passwords on stdin.
+--prepare wrote; for repo2_nas use files-nas with the repository URL and password on stdin), then the install with the passwords on stdin.
 stdin (optional on a rerun): `recorder<TAB>password` (nexloop_backup_recorder's existing password), `repo1<TAB>password` (the files
 repository's restic password, the one DATA_HOST's rest_server_data_host.sh initialised it with - Keychain
 nexloop/backup/restic-files-repo1) and `repo1_rest<TAB>password` (the rest-server's htpasswd password). A file already written is
@@ -51,8 +51,8 @@ Steps (each idempotent):
     repository (the rest URL) and password files (0600, the service user), pg-ca.crt and rest-ca.crt (the stage CA bundle; 0600
     root). The deploy gate's secret_distribution (a secrets/<service> directory 0700, its files 0600; release 51, 2026-10-27) holds
     without an exception: the unit reads its secrets through CAP_DAC_READ_SEARCH (D3, which it has to read the data roots past
-    their modes; step 5 reads every one of them from inside its sandbox), nexloop-file-backup-maint binds its three repo2 files
-    one by one, and root still writes only in a directory of its own (NX-035-file-backup.md §6.7). A rerun moves an earlier
+    their modes; step 5 reads every one of them from inside its sandbox), nexloop-file-backup-maint binds its repo2 files
+    one by one, including the separate CA in NAS mode, and root still writes only in a directory of its own (NX-035-file-backup.md §6.7). A rerun moves an earlier
     0711 / 0644 layout to these modes
   4 /etc/nexloop/file-backup.env (0600 root), the units and timers from the release (tokens filled): the file backup and repo2's
     daily maintenance (nexloop-file-backup-maint: forget per tag with --prune, check; repo1 is DATA_HOST's); daemon-reload
@@ -113,7 +113,9 @@ REST_USER = 'nexloop-file-backup'  # the rest-server's one htpasswd user
 REST_PASSWORD = re.compile(r'[A-Za-z0-9_-]{24,128}')  # it sits in the repository URL: no character that needs escaping
 PROBE_TAG = 'nexloop-append-only-probe'
 REPO2 = ('restic-files-repo2.repository', 'restic-files-repo2.pass', 'offsite.env')
-ALLOWED = set(OWN) | set(REPO2) | {n + '.pre-repo2' for n in REPO2}
+NAS_CA = 'restic-files-repo2-ca.crt'
+NAS_CA_PATH = f'{SECRETS}/{NAS_CA}'
+ALLOWED = {NAS_CA} | set(OWN) | set(REPO2) | {n + '.pre-repo2' for n in REPO2}
 SHA = re.compile(r'[0-9a-f]{40}')
 PATH = re.compile(r'/[A-Za-z0-9._/@-]+')
 HOST = re.compile(r'[A-Za-z0-9][A-Za-z0-9.:-]{0,252}')
@@ -288,7 +290,7 @@ def write_private(path, text, mode=0o600):
 def load_config(path):
     c = read_private_json(path)
     keys = {'schema', 'release_checkout', 'release_sha', 'python', 'memory_deny_write_execute', 'restic_archive', 'key_ref', 'database',
-            'repo1', 'repo2_init', 'host_health_config', 'host_health_install_config', 'trusted_owner', '_comment'}
+            'repo1', 'repo2_init', 'repo2_nas', 'host_health_config', 'host_health_install_config', 'trusted_owner', '_comment'}
     if type(c) is not dict or c.get('schema') != SCHEMA or set(c) - keys:
         raise Refused(f'configuration: schema {SCHEMA} with ' + ', '.join(sorted(keys - {'schema', '_comment'})))
     for key in ('release_checkout', 'python', 'restic_archive', 'host_health_config', 'host_health_install_config'):
@@ -313,6 +315,14 @@ def load_config(path):
             or not 1024 <= repo1['port'] < 65536 or type(repo1['cacert']) is not str or not PATH.fullmatch(repo1['cacert']) or '..' in repo1['cacert']):
         raise Refused('configuration: repo1 {host (DATA_HOST\'s address, as its certificate names it), port, cacert (the stage CA bundle)} - '
                       'the rest-server; the D4 sftp form is no longer installed')
+    if 'repo2_nas' in c:
+        nas = c['repo2_nas']
+        if (not isinstance(nas, dict) or set(nas) != {'cacert', 'expected_repo_id'}
+                or not isinstance(nas['cacert'], str) or not PATH.fullmatch(nas['cacert']) or '..' in nas['cacert']
+                or not isinstance(nas['expected_repo_id'], str) or not re.fullmatch('[0-9a-f]{64}', nas['expected_repo_id'])):
+            raise Refused('configuration: repo2_nas requires an absolute cacert path and a pinned 64-hex expected_repo_id')
+        if c.get('repo2_init'):
+            raise Refused('configuration: repo2_nas requires an existing repository (repo2_init false)')
     return c
 
 
@@ -515,6 +525,14 @@ def write_secrets(root, config, secrets, runner, trust):
         raise Refused('repo1.cacert: unreadable') from None
     if '-----BEGIN CERTIFICATE-----' not in bundle or 'PRIVATE KEY' in bundle:
         raise Refused('repo1.cacert: the stage CA bundle, PEM certificates (and no key)')
+    if 'repo2_nas' in config:
+        try:
+            nas_ca = Path(config['repo2_nas']['cacert']).read_text()
+        except (OSError, UnicodeError):
+            raise Refused('repo2_nas.cacert: unreadable') from None
+        if '-----BEGIN CERTIFICATE-----' not in nas_ca or 'PRIVATE KEY' in nas_ca:
+            raise Refused('repo2_nas.cacert: expected a public PEM certificate bundle')
+        contents[NAS_CA] = nas_ca
     contents[REST_CA] = bundle
     try:
         ca = Path(config['database']['sslrootcert']).read_text()
@@ -532,7 +550,7 @@ def write_secrets(root, config, secrets, runner, trust):
             done[name] = 'kept'
         else:
             done[name] = 'written' if write_private(path, text, mode=0o600) else 'unchanged'  # the CA files root's, also 0600
-        if OWN[name] == 'user':
+        if name == NAS_CA or OWN[name] == 'user':
             runner(['chown', f'{USER}:{USER}', str(path)])
     return done
 
@@ -558,9 +576,11 @@ def repo1_location(directory, config, rest_password):
 def env_file(root, config):
     path = under(root, ENV_FILE)
     kept = []
-    if path.exists():
+    if path.exists() and 'repo2_nas' not in config:
         # FILE_BACKUP_REPO2_OPTIONS belongs to install_repo2_secrets.sh files (BUCKET_LOOKUP): kept as it wrote it.
         kept = [line for line in path.read_text().splitlines() if OPTIONS.fullmatch(line)]
+    if 'repo2_nas' in config:
+        kept = [f'FILE_BACKUP_REPO2_OPTIONS=--cacert {NAS_CA_PATH}']
     lines = [f'BACKUP_SECRETS={SECRETS}', f'FILE_BACKUP_STAGING={STAGING}', f'FILE_BACKUP_CACHE={CACHE}', f'FILE_BACKUP_KEY_REF={config["key_ref"]}',
              f'RESTIC_REPO1_REPOSITORY_FILE={SECRETS}/restic-files-repo1.repository', f'RESTIC_REPO1_PASSWORD_FILE={SECRETS}/restic-files-repo1.pass',
              f'RESTIC_REPO2_REPOSITORY_FILE={SECRETS}/{REPO2[0]}', f'RESTIC_REPO2_PASSWORD_FILE={SECRETS}/{REPO2[1]}',
@@ -571,8 +591,18 @@ def env_file(root, config):
                          + '\n'.join(lines) + '\n')
 
 
+def nas_maint_options(nas):
+    return ['--cacert', NAS_CA_PATH, '--expected-repo-id', nas['expected_repo_id']]
+
+
 def render_service(text, config, restic):
-    for token, value in (('@PYTHON@', config['python']), ('@RESTIC@', restic),
+    nas = config.get('repo2_nas')
+    # Mode-specific comments keep the original S3 units byte-for-byte stable.
+    selected, omitted = ('#NAS ', '#S3 ') if nas else ('#S3 ', '#NAS ')
+    text = ''.join(line.removeprefix(selected) for line in text.splitlines(keepends=True) if not line.startswith(omitted))
+    for token, value in (('@REPO_ENV@', '' if nas else ' --environment-file ${OFFSITE_ENVIRONMENT_FILE}'),
+                         ('@MAINT_OPTIONS@', ' '.join(nas_maint_options(nas)) if nas else '$FILE_BACKUP_REPO2_OPTIONS'),
+                         ('@NAS_CA_BIND@', ' ' + NAS_CA_PATH if nas else ''), ('@PYTHON@', config['python']), ('@RESTIC@', restic),
                          ('@MDWE@', 'true' if config.get('memory_deny_write_execute', True) else 'false')):
         text = text.replace(token, value)
     if '@' in ''.join(line for line in text.splitlines() if not line.startswith('#')):
@@ -621,17 +651,21 @@ def repo2_lookup(root):
 
 def check_sandbox(root, config, service, restic_version, runner, out):
     properties = sandbox(service)
-    missing = [n for n in REPO2 if not under(root, f'{SECRETS}/{n}').exists()]
+    nas = config.get('repo2_nas')
+    repo_files = [*REPO2, NAS_CA] if nas else REPO2
+    missing = [n for n in repo_files if not under(root, f'{SECRETS}/{n}').is_file()]
     if missing:
-        raise Failed('repo2 files missing (' + ', '.join(missing) + '): run install_repo2_secrets.sh files, then rerun this installer')
+        role = 'files-nas' if nas else 'files'
+        raise Failed(f'repo2 files missing ({", ".join(missing)}): run install_repo2_secrets.sh {role}, then rerun this installer')
     hidden = hidden_paths(root, properties)
-    reads = [*DATA_ROOTS, *(f'{SECRETS}/{n}' for n in [*OWN, *REPO2])]
+    repo2_connection = f',,{NAS_CA_PATH}' if nas else f'{SECRETS}/{REPO2[2]},{repo2_lookup(root)}'
+    reads = [*DATA_ROOTS, *(f'{SECRETS}/{n}' for n in [*OWN, *repo_files])]
     command = [config['python'], '-I', '-B', f'{BASE}/current/scripts/deploy/file_backup_sandbox_check.py', '--restic', restic_path(restic_version),
                *[a for p in SANDBOX_LISTING for a in ('--list', p)], *[a for p in reads for a in ('--read', p)], *[a for p in hidden for a in ('--hidden', p)],
                '--repo', f'repo1,{SECRETS}/restic-files-repo1.repository,{SECRETS}/restic-files-repo1.pass,,,{SECRETS}/{REST_CA}',
                # repo1 must take a new snapshot and refuse to forget it (the rest-server's --append-only).
                '--append-only-probe', 'repo1', '--probe-dir', STAGING,
-               '--repo', f'repo2,{SECRETS}/{REPO2[0]},{SECRETS}/{REPO2[1]},{SECRETS}/{REPO2[2]},{repo2_lookup(root)}',
+               '--repo', f'repo2,{SECRETS}/{REPO2[0]},{SECRETS}/{REPO2[1]},{repo2_connection}',
                *(['--init', 'repo2'] if config.get('repo2_init') else [])]
     answer = runner(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--service-type=exec',
                      *[a for key, value in properties for a in ('-p', f'{key}={value}')], *command], check=False)
@@ -819,10 +853,15 @@ def maint_dry_run(root, config, maint_service, restic_version, runner, out):
     """repo2's maintenance once with --dry-run (forget --dry-run, nothing removed, no check) in its own unit's sandbox: what fails
     under its timer - the repository, the keys, the option, the sandbox - fails here, before the timers are enabled. The paths are
     the env file's own (step 4); a run that is not ok, or no answer, stops the install."""
-    lookup = repo2_lookup(root)
+    nas = config.get('repo2_nas')
+    if nas:
+        options = nas_maint_options(nas)
+    else:
+        lookup = repo2_lookup(root)
+        options = ['--s3-bucket-lookup', lookup] if lookup else []
     command = [config['python'], '-I', '-B', f'{BASE}/current/scripts/deploy/file_backup_maint.py', '--restic', restic_path(restic_version),
                '--repository-file', f'{SECRETS}/{REPO2[0]}', '--password-file', f'{SECRETS}/{REPO2[1]}', '--environment-file', f'{SECRETS}/{REPO2[2]}',
-               *(['--s3-bucket-lookup', lookup] if lookup else []), '--dry-run']
+               *options, '--dry-run']
     answer = runner(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--service-type=exec',
                      *[a for key, value in sandbox(maint_service) for a in ('-p', f'{key}={value}')], *command], check=False)
     try:
@@ -893,7 +932,8 @@ def prepare(root, config, runner, out, trust):
     remove_old_ssh(root)
     secrets_directory(root, trust)
     changed = env_file(root, config)
-    print(f'prepared: user {USER}, {SECRETS}, {ENV_FILE} ' + ('written' if changed else 'unchanged') + '; next: install_repo2_secrets.sh files',
+    role = 'files-nas' if 'repo2_nas' in config else 'files'
+    print(f'prepared: user {USER}, {SECRETS}, {ENV_FILE} ' + ('written' if changed else 'unchanged') + f'; next: install_repo2_secrets.sh {role}',
           file=out)
 
 

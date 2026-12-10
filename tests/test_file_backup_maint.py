@@ -1,11 +1,12 @@
 """scripts/deploy/file_backup_maint.py (APP_HOST, repo2 of the file backup): forget per tag with --prune and --retry-lock, then check, a
-deep check on Sundays; --dry-run for the installer; repo1 (anything but S3) refused; nothing configured is never a silent pass.
+deep check on Sundays; --dry-run for the installer; S3 and explicitly pinned HTTPS NAS repo2 accepted; nothing configured is never a silent pass.
 A stand-in restic records its arguments and environment key names; synthetic values only."""
 import io
 import json
 import os
 import sys
 import time
+from subprocess import CompletedProcess
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -182,3 +183,75 @@ def test_the_daily_check_never_uses_a_cache(tmp_path):
     bin_, log = restic(tmp_path)
     run(['--restic', bin_, *setup(tmp_path)], clock=MONDAY)
     assert all(c['args'][0] == '--no-cache' and '--cache-dir' not in c['args'] and '--with-cache' not in c['args'] for c in calls(log))
+
+
+NAS_URL = 'rest:https://' + '.'.join(('storage', 'example')) + '/restic/'
+PIN = 'b' * 64
+
+
+@pytest.mark.parametrize('ca_state, pin, lookup, location', [
+    ('present', None, None, NAS_URL), ('present', '', None, NAS_URL), ('present', 'invalid', None, NAS_URL),
+    ('absent', PIN, None, NAS_URL), ('empty', PIN, None, NAS_URL), ('missing', PIN, None, NAS_URL), ('present', PIN, 'dns', NAS_URL),
+    ('present', None, None, 's3:synthetic'), ('absent', PIN, None, 's3:synthetic'),
+    ('present', PIN, None, NAS_URL.replace('https:', 'http:')),
+])
+def test_incomplete_or_mixed_modes_never_call_restic(tmp_path, ca_state, pin, lookup, location):
+    binary, log = restic(tmp_path)
+    ca = tmp_path / 'ca.crt'
+    if ca_state in ('present', 'empty'):
+        private(ca, 'testing' if ca_state == 'present' else '')
+    args = setup(tmp_path, location)
+    if ca_state != 'absent':
+        args += ['--cacert', str(ca)]
+    if pin is not None:
+        args += ['--expected-repo-id', pin]
+    if lookup:
+        args += ['--s3-bucket-lookup', lookup]
+    code, out = run(['--restic', binary, *args])
+    assert code == 1 and json.loads(out) == {'ok': False, 'error': 'NotRepo2'}
+    assert calls(log) == []
+
+
+@pytest.mark.parametrize('status, config, expected_error', [
+    (1, '', 'Repo2ConfigUnavailable'), (0, '', 'Repo2ConfigUnavailable'),
+    (0, '[]', 'Repo2ConfigUnavailable'), (0, '{}', 'Repo2ConfigUnavailable'),
+    (0, '{"id":""}', 'Repo2ConfigUnavailable'), (0, json.dumps({'id': 'a' * 64}), 'NotRepo2'),
+    (0, json.dumps({'id': PIN}), None),
+])
+def test_nas_checks_identity_before_any_forget(tmp_path, monkeypatch, status, config, expected_error):
+    ca = private(tmp_path / 'ca.crt', 'testing')
+    seen = []
+
+    def record(binary, args, **kwargs):
+        seen.append((args, kwargs))
+        if args == ['cat', 'config']:
+            return CompletedProcess([], status, config, '')
+        return CompletedProcess([], 0, '[]', '')
+
+    monkeypatch.setattr(M, '_restic', record)
+    code, out = run(['--restic', 'restic', *setup(tmp_path, NAS_URL), '--cacert', str(ca), '--expected-repo-id', PIN], clock=MONDAY)
+    commands = [args for args, _ in seen]
+    assert all(kwargs['options'] == ('--cacert', str(ca)) and set(kwargs['environment']) == {'PATH', 'LANG'} for _, kwargs in seen)
+    if expected_error:
+        assert code == 1 and json.loads(out) == {'ok': False, 'error': expected_error}
+        assert commands == [['cat', 'config']]
+    else:
+        assert code == 0 and json.loads(out)['ok']
+        assert commands == [['cat', 'config'], ['snapshots', '--json', '--no-lock'],
+                            ['forget', *M.LOCK, *M.RETENTION, '--prune', '--json'], ['check', *M.LOCK]]
+
+
+def test_nas_timeout_is_unavailable_and_never_reaches_forget(tmp_path, monkeypatch):
+    from subprocess import TimeoutExpired
+
+    ca = private(tmp_path / 'ca.crt', 'testing')
+    seen = []
+
+    def timeout(binary, args, **kwargs):
+        seen.append(args)
+        raise TimeoutExpired(binary, 1)
+
+    monkeypatch.setattr(M, '_restic', timeout)
+    code, out = run(['--restic', 'restic', *setup(tmp_path, NAS_URL), '--cacert', str(ca), '--expected-repo-id', PIN])
+    assert code == 1 and json.loads(out) == {'ok': False, 'error': 'Repo2ConfigUnavailable'}
+    assert seen == [['cat', 'config']]

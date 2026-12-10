@@ -96,3 +96,27 @@ def test_values_with_awk_and_sed_metacharacters_are_written_literally_and_never_
     assert f'repo2-s3-key={ak}\n' in text and f'repo2-s3-key-secret={sk}\n' in text and f'repo2-cipher-pass={passphrase}\n' in text
     for value in (ak, sk, passphrase):
         assert value not in done.stdout + done.stderr
+
+
+def test_files_nas_requires_prepared_mode_and_never_writes_aws_keys(tmp_path):
+    etc = tmp_path / 'etc'
+    etc.mkdir()
+    conf = etc / 'file-backup.env'
+    directory = tmp_path / 'root/secrets/backup'
+    directory.mkdir(parents=True)
+    repo, password, offsite = (directory / n for n in ('repository', 'password', 'offsite.env'))
+    env = f'RESTIC_REPO2_REPOSITORY_FILE={repo}\nRESTIC_REPO2_PASSWORD_FILE={password}\nOFFSITE_ENVIRONMENT_FILE={offsite}\n'
+    url = 'rest:https://' + '.'.join(('storage', 'example')) + '/restic/'
+    stdin = f'{url}\n{PASS}\n'
+    conf.write_text(env)
+    assert run(tmp_path, 'files-nas', stdin).returncode == 2 and list(directory.iterdir()) == []
+    env += f'FILE_BACKUP_REPO2_OPTIONS=--cacert {directory}/restic-files-repo2-ca.crt\n'
+    conf.write_text(env)
+    assert run(tmp_path, 'files', f'{AK}\n{SK}\n{PASS}\n').returncode == 2 and list(directory.iterdir()) == []
+    done = run(tmp_path, 'files-nas', stdin, TOS_BUCKET='', TOS_REGION='')
+    assert done.returncode == 0 and conf.read_text() == env
+    assert repo.read_text() == url + '\n' and password.read_text() == PASS + '\n'
+    assert offsite.read_text().startswith('#') and 'AWS_' not in offsite.read_text()
+    assert all(st.S_IMODE(p.stat().st_mode) == 0o600 for p in (repo, password, offsite))
+    assert url not in done.stdout + done.stderr and PASS not in done.stdout + done.stderr
+    assert run(tmp_path, 'files-nas', stdin).returncode == 2

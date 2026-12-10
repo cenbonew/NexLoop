@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""NX-035 on APP_HOST: the daily maintenance of the file backup's repo2 (TOS nexloop/restic-files), the entry of
+"""NX-035 on APP_HOST: the daily maintenance of the file backup's repo2 (S3 or HTTPS NAS), the entry of
 nexloop-file-backup-maint.service (docs/implementation/NX-035-file-backup.md §6.4; dispatcher 2026-10-26, option 甲).
 
 repo1 is the restore journal's repository on DATA_HOST and is maintained there (nexloop-restic-maint); this entry touches repo2 only and
-refuses a repository location that is not an S3 one. One run:
+accepts S3 or an HTTPS NAS repo with an explicitly pinned restic ID. One run:
 
   0 snapshots --json: any snapshot dated more than an hour ahead stops the run before forget (L6 F1: keep-within counts from a group's
     newest snapshot, so a future-dated one would make forget delete every real one; restic_future_guard.py)
@@ -17,14 +17,17 @@ refuses a repository location that is not an S3 one. One run:
 --retry-lock: prune takes the exclusive lock; a file backup round (every 15 minutes, its shared lock) is waited for instead of failing
 this run, and the timer runs between two rounds. --dry-run (installer step 5): forget --dry-run only, nothing removed, no check.
 The repository location, the password and the object storage keys stay in their 0600 files (read only to prove they are private and
-the location is S3); restic's environment is PATH, LANG and the three AWS keys (nexloop_eios.file_backup._environment). It prints one
+the backend is allowed); NAS reads its config through the pinned CA and requires the configured restic ID.
+Only S3 receives AWS keys alongside PATH and LANG (nexloop_eios.file_backup._environment). It prints one
 JSON line of states and counts, never a secret or restic's own output; exit 0 only when every step succeeded.
 
-    file_backup_maint.py --restic BIN --repository-file F --password-file F --environment-file F [--s3-bucket-lookup auto|dns|path]
+    file_backup_maint.py --restic BIN --repository-file F --password-file F --environment-file F [--s3-bucket-lookup auto|dns|path | --cacert F --expected-repo-id ID]
         [--dry-run] [--deep auto|always|never]
 """
 import argparse
 import json
+import re
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -51,6 +54,10 @@ class NotRepo2(ValueError):
     pass
 
 
+class Repo2ConfigUnavailable(ValueError):
+    pass
+
+
 class OffsiteKeysMissing(ValueError):
     pass
 
@@ -72,17 +79,37 @@ def _removed(stdout):
     return None
 
 
-def maintain(*, restic, repository_file, password_file, environment_file, s3_bucket_lookup=None, dry_run=False, deep='auto', clock=time.localtime):
+def maintain(*, restic, repository_file, password_file, environment_file, s3_bucket_lookup=None, cacert=None, expected_repo_id=None, dry_run=False, deep='auto', clock=time.localtime):
     location = read_private_text(repository_file, maximum=4096)
     read_private_text(password_file, maximum=4096)
-    if not location.startswith('s3:'):
-        # repo1 (sftp, DATA_HOST) is maintained by DATA_HOST's nexloop-restic-maint; this unit never prunes it.
-        raise NotRepo2('not an S3 repository')
-    environment = _environment(environment_file)
-    if not {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'} <= set(environment):
-        raise OffsiteKeysMissing('object storage keys missing')
-    common = {'repository_file': repository_file, 'password_file': password_file, 'environment': environment, 'timeout': 3 * 3600,
-              'options': ('-o', 's3.bucket-lookup=' + s3_bucket_lookup) if s3_bucket_lookup else ()}
+    if location.startswith('s3:') and cacert is None and expected_repo_id is None:
+        environment = _environment(environment_file)
+        if not {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'} <= set(environment):
+            raise OffsiteKeysMissing('object storage keys missing')
+        options = ('-o', 's3.bucket-lookup=' + s3_bucket_lookup) if s3_bucket_lookup else ()
+    elif (location.startswith('rest:https://') and cacert is not None and cacert.is_file() and cacert.stat().st_size > 0
+          and re.fullmatch('[0-9a-f]{64}', expected_repo_id or '') and s3_bucket_lookup is None):
+        environment = _environment(None)
+        options = ('--cacert', str(cacert))
+    else:
+        raise NotRepo2('unrecognized repo2 configuration')
+    common = {'repository_file': repository_file, 'password_file': password_file, 'environment': environment,
+              'timeout': 3 * 3600, 'options': options}
+    if expected_repo_id is not None:
+        try:
+            config = _restic(restic, ['cat', 'config'], **common)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Repo2ConfigUnavailable('cannot read repo2 config') from error
+        if config.returncode:
+            raise Repo2ConfigUnavailable('cannot read repo2 config')
+        try:
+            identity = json.loads(config.stdout)
+        except ValueError:
+            raise Repo2ConfigUnavailable('invalid repo2 config') from None
+        if not isinstance(identity, dict) or not isinstance(identity.get('id'), str) or not re.fullmatch('[0-9a-f]{64}', identity['id']):
+            raise Repo2ConfigUnavailable('missing or invalid repo2 id')
+        if identity['id'] != expected_repo_id:
+            raise NotRepo2('repo2 identity mismatch')
     # L6 F1: a snapshot dated in the future would make keep-within forget every real one of its group: no forget then.
     listed = _restic(restic, ['snapshots', '--json', '--no-lock'], **common)
     try:
@@ -114,13 +141,15 @@ def main(argv=None, clock=time.localtime):
     p.add_argument('--restic', required=True)
     for name in ('repository-file', 'password-file', 'environment-file'):
         p.add_argument('--' + name, type=Path, required=True)
+    p.add_argument('--cacert', type=Path)
+    p.add_argument('--expected-repo-id')
     p.add_argument('--s3-bucket-lookup', choices=BUCKET_LOOKUPS)
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--deep', choices=('auto', 'always', 'never'), default='auto')
     a = p.parse_args(argv)
     try:
         result = maintain(restic=a.restic, repository_file=a.repository_file, password_file=a.password_file, environment_file=a.environment_file,
-                          s3_bucket_lookup=a.s3_bucket_lookup, dry_run=a.dry_run, deep=a.deep, clock=clock)
+                          s3_bucket_lookup=a.s3_bucket_lookup, cacert=a.cacert, expected_repo_id=a.expected_repo_id, dry_run=a.dry_run, deep=a.deep, clock=clock)
     except Exception as error:  # noqa: BLE001 - the class name only (NotRepo2, OffsiteKeysMissing, PermissionError, ...), never a message
         print(json.dumps({'ok': False, 'error': type(error).__name__}))
         return 1

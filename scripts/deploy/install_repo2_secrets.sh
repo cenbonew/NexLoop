@@ -6,7 +6,7 @@
 #     security find-generic-password -s nexloop/backup/repo2-cipher-pass -w; } \
 #     | ssh <DATA_HOST> 'sudo NEXLOOP_ROOT=<root> TOS_BUCKET=<bucket> TOS_REGION=<region> bash <release tree>/scripts/deploy/install_repo2_secrets.sh pgbackrest'
 #
-# Roles (three lines on stdin each: access key id, secret access key, then the role's own passphrase):
+# S3 roles (three lines on stdin each: access key id, secret access key, then the role's own passphrase):
 #   pgbackrest  DATA_HOST  the [global] repo2 lines of $NEXLOOP_ROOT/secrets/pgbackrest/pgbackrest.conf, rendered from
 #                          deploy/stage/config/pgbackrest-repo2-tos.conf.example (passphrase = repo2 cipher pass)
 #   journal     DATA_HOST  restic repo2 of the restore journal: /etc/nexloop/restic-repo2.env, its repository and password files,
@@ -14,6 +14,7 @@
 #   files       APP_HOST   restic repo2 of the file backup: the repository, password and object storage environment files named
 #                          in /etc/nexloop/file-backup.env (passphrase = restic-repo2-files); run after
 #                          `file_backup_install.sh <config> --prepare` wrote that file and the user, before the install itself
+#   files-nas   APP_HOST   after --prepare with repo2_nas: two stdin lines, rest:https:// repository URL and restic passphrase.
 # Optional BUCKET_LOOKUP=dns (journal, files): restic's -o s3.bucket-lookup=dns, for a TOS that refuses path-style requests.
 #
 # Secrets arrive on stdin only: never as arguments, never echoed or logged. Every file is written with install (owner and mode in
@@ -24,25 +25,38 @@ set +x
 umask 077
 export LC_ALL=C
 ROLE=${1:-}
-: "${NEXLOOP_ROOT:?NEXLOOP_ROOT}" "${TOS_BUCKET:?TOS_BUCKET}" "${TOS_REGION:?TOS_REGION}"
+: "${NEXLOOP_ROOT:?NEXLOOP_ROOT}"
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SECRETS=$NEXLOOP_ROOT/secrets
-ENDPOINT=tos-s3-$TOS_REGION.volces.com
 ETC=${NEXLOOP_ETC:-/etc/nexloop}  # tests point this elsewhere
 
 fail() { echo "install_repo2_secrets: $1" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || fail 'run as root (sudo)'
 [ ! -t 0 ] || fail 'the secrets are read from a pipe, not a terminal'
-case "$ROLE" in pgbackrest|journal|files) ;; *) fail 'role: pgbackrest | journal | files' ;; esac
-[[ "$TOS_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || fail 'TOS_BUCKET malformed'
-[[ "$TOS_REGION" =~ ^[a-z]{2}-[a-z]+(-[a-z0-9]+)*$ ]] || fail 'TOS_REGION malformed'
-case "${BUCKET_LOOKUP:-}" in ''|auto|dns|path) ;; *) fail 'BUCKET_LOOKUP: auto | dns | path' ;; esac
+case "$ROLE" in pgbackrest|journal|files|files-nas) ;; *) fail 'role: pgbackrest | journal | files | files-nas' ;; esac
+if [ "$ROLE" = files-nas ]; then
+  expected_lines=two
+  [ -z "${BUCKET_LOOKUP:-}" ] || fail 'BUCKET_LOOKUP is for S3'
+else
+  expected_lines=three
+  : "${TOS_BUCKET:?TOS_BUCKET}" "${TOS_REGION:?TOS_REGION}"
+  ENDPOINT=tos-s3-$TOS_REGION.volces.com
+  [[ "$TOS_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || fail 'TOS_BUCKET malformed'
+  [[ "$TOS_REGION" =~ ^[a-z]{2}-[a-z]+(-[a-z0-9]+)*$ ]] || fail 'TOS_REGION malformed'
+  case "${BUCKET_LOOKUP:-}" in ''|auto|dns|path) ;; *) fail 'BUCKET_LOOKUP: auto | dns | path' ;; esac
+fi
 
-line() { local v; IFS= read -r v || [ -n "${v:-}" ] || fail 'three lines expected on stdin'
+line() { local v; IFS= read -r v || [ -n "${v:-}" ] || fail "$expected_lines lines expected on stdin"
   case "$v" in *[![:graph:]]*|'') fail 'stdin values must be printable ASCII without spaces' ;; esac
   [ "${#v}" -le 1024 ] || fail 'stdin value too long'; printf '%s' "$v"; }
-AK=$(line); SK=$(line); PASS=$(line)
-if IFS= read -r _extra; then fail 'more than three lines on stdin'; fi
+if [ "$ROLE" = files-nas ]; then
+  LOCATION=$(line)
+  [[ "$LOCATION" =~ ^rest:https://[^/]+/.+ ]] || fail 'NAS repository must use rest:https://'
+else
+  AK=$(line); SK=$(line)
+fi
+PASS=$(line)
+if IFS= read -r _extra || [ -n "$_extra" ]; then fail "more than $expected_lines lines on stdin"; fi
 [ "${#PASS}" -ge 32 ] || fail 'the passphrase must have at least 32 characters'
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -92,19 +106,30 @@ journal)
   put "$REPOFILE" nexloop-backup nexloop-backup 0600; put "$PASSFILE" nexloop-backup nexloop-backup 0600
   put "$ENV2" root nexloop-backup 0600; put "$MAINT" root nexloop-backup 0600
   ;;
-files)
+files|files-nas)
   CONF=$ETC/file-backup.env
   [ -f "$CONF" ] || fail "$CONF missing (repo1 first)"
   get() { sed -n "s/^$1=//p" "$CONF" | head -1; }
   REPOFILE=$(get RESTIC_REPO2_REPOSITORY_FILE); PASSFILE=$(get RESTIC_REPO2_PASSWORD_FILE); OFFSITE=$(get OFFSITE_ENVIRONMENT_FILE)
   [ -n "$REPOFILE" ] && [ -n "$PASSFILE" ] && [ -n "$OFFSITE" ] || fail "$CONF lacks RESTIC_REPO2_REPOSITORY_FILE / RESTIC_REPO2_PASSWORD_FILE / OFFSITE_ENVIRONMENT_FILE"
-  if holds_repo2 "$OFFSITE" '^AWS_'; then [ "${REPLACE:-}" = 1 ] || fail "$OFFSITE already configured (REPLACE=1 to rewrite)"; fi
+  options=$(get FILE_BACKUP_REPO2_OPTIONS)
+  if [ "$ROLE" = files-nas ]; then
+    [ "$options" = "--cacert $SECRETS/backup/restic-files-repo2-ca.crt" ] || fail 'prepare with repo2_nas first'
+    printf '%s\n' "$LOCATION" > "$T/$(basename "$REPOFILE")"
+    printf '# NAS uses its pinned CA\n' > "$T/$(basename "$OFFSITE")"
+  else
+    case "$options" in *--cacert*) fail 'prepared for NAS (use files-nas)' ;; esac
+    printf 's3:https://%s/%s/nexloop/restic-files\n' "$ENDPOINT" "$TOS_BUCKET" > "$T/$(basename "$REPOFILE")"
+    printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=%s\n' "$AK" "$SK" "$TOS_REGION" > "$T/$(basename "$OFFSITE")"
+  fi
+  if holds_repo2 "$REPOFILE" '^rest:https://' || holds_repo2 "$OFFSITE" '^AWS_'; then
+    [ "${REPLACE:-}" = 1 ] || fail 'repo2 already configured (REPLACE=1 to rewrite)'
+  fi
   id nexloop-file-backup >/dev/null 2>&1 || fail 'user nexloop-file-backup missing'
-  printf 's3:https://%s/%s/nexloop/restic-files\n' "$ENDPOINT" "$TOS_BUCKET" > "$T/$(basename "$REPOFILE")"
   printf '%s\n' "$PASS" > "$T/$(basename "$PASSFILE")"
-  printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=%s\n' "$AK" "$SK" "$TOS_REGION" > "$T/$(basename "$OFFSITE")"
   keep "$OFFSITE"
   for f in "$REPOFILE" "$PASSFILE" "$OFFSITE"; do put "$f" nexloop-file-backup nexloop-file-backup 0600; done
+  if [ "$ROLE" = files-nas ]; then exit 0; fi
   # The unit's repo2 restic option (empty = restic's default addressing).
   grep -v '^FILE_BACKUP_REPO2_OPTIONS=' "$CONF" > "$T/file-backup.env"
   [ -z "${BUCKET_LOOKUP:-}" ] || printf 'FILE_BACKUP_REPO2_OPTIONS=--s3-bucket-lookup %s\n' "$BUCKET_LOOKUP" >> "$T/file-backup.env"
