@@ -1179,10 +1179,7 @@ def _role_keys(tokens, stage, role):
 
 
 def _replace_private(path, data):
-    temporary = path.with_name('.' + path.name + '.new')
-    temporary.unlink(missing_ok=True)
-    _write(temporary, data)
-    os.replace(temporary, path)
+    _replace_private_durable(path, data)
 
 
 def _tree_file(out, key):
