@@ -56,7 +56,9 @@
 
 `real_side_unchanged` 不再只比几张表的行数。它对 `authz`、`control`、`runtime`、`ontology` 中所有带 `world` 列的基表，取该租户 world='real' 的全部行（没有 `tenant_id` 列的表取整表的 real 行）算摘要，前后对比；所以更新也能看出来。表的数量写在结果里，为 0 时判失败。测试里有正对照：改一行 real 定义，摘要就变。
 
-**排除的周期性簿记表（stage 2026-10-22）**：stage 第一次实跑时，`control.nexloop_alert_state`（告警评估器每个周期改写每条规则的状态）和 `runtime.nexloop_orphan_sweeps`（产物孤儿清理器记录每次周期清理）被报为“改变”。实际上这两张表不管 AT-046 跑不跑都会变。它们按表名排除在对照之外，排除的理由写在 `at046_stage.EXCLUDED` 里，并且列在结果的 `observed.excluded` 中；除此之外的任何改变，仍然判这一步失败。如果以后还有别的定时写入的表报出来，要先确认它确实与 AT-046 无关，再写明理由加入清单。
+**real 摘要排除六张周期性簿记表。** 2026-10-22 首次 stage 实跑观察到 `control.nexloop_alert_state` 和 `runtime.nexloop_orphan_sweeps` 变化。X7 后续窗口还观察到 `control.nexloop_alert_events` 和 `runtime.nexloop_retention_sweeps` 变化。迁移 0452 引入的 `runtime.nexloop_alert_snapshots` 记录定时评估取用的 real 指标快照，`runtime.nexloop_alert_evaluation_runs` 记录每次评估结果。若两次取摘要之间发生评估，旧口径可能报变化。就 0452 而言，stage 上会失败是代码推断，未在 stage 验证。
+
+AT-046 在 `observed.excluded` 列出 `at046_stage.EXCLUDED` 中每张表的名字和理由。`runtime.nexloop_action_claims` 只过滤租户工作台成员执行指定治理动作的认领。除 `EXCLUDED` 整表排除的六张表和 `FILTERED` 过滤的认领行外，摘要覆盖的任何表只要有变化，`real_side_unchanged` 就判失败。今后若有其他定时写入的表报出变化，须先确认其写入确实与验收无关，写明理由后才能加入排除清单。
 
 ## compose 需要的 secret 文件（`NEXLOOP_SIM_SECRET_DIR`，全部 0600，属主为 `NEXLOOP_SIM_UID`）
 

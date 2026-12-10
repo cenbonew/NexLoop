@@ -160,14 +160,18 @@
 
 ## real 摘要的排除口径（第三轮 S8 之后，release 38）
 
-第三轮 S8 的 `real_side_unchanged` 报告 `control.nexloop_alert_events`、`runtime.nexloop_action_claims`、`runtime.nexloop_retention_sweeps` 有变化。窗口是 S4（09:56Z）到 S8（11:56Z）。口径实现在 `scripts/acceptance/at046_stage.py` 的 `EXCLUDED` 和 `FILTERED` 中，AT-046 与 X7 共用；结果文档会列出被排除的表、被过滤的条件以及各自的理由。测试：`tests/test_at046_stage_pg.py::test_x7_bookkeeping_and_the_owners_own_governance_claims_leave_the_digest_and_nothing_else`。
+第三轮 S8 的 `real_side_unchanged` 报告 `control.nexloop_alert_events`、`runtime.nexloop_action_claims`、`runtime.nexloop_retention_sweeps` 有变化。窗口是 S4（09:56Z）到 S8（11:56Z）。口径实现在 `scripts/acceptance/at046_stage.py` 的 `EXCLUDED` 和 `FILTERED` 中，AT-046 与 X7 共用；AT-046 结果列出整表排除的理由，X7 结果列出排除表名。两者都列出行过滤的理由。测试：`tests/test_at046_stage_pg.py::test_x7_bookkeeping_and_the_owners_own_governance_claims_leave_the_digest_and_nothing_else`。
 
 | 表 | 口径 | 理由 |
 |---|---|---|
 | `control.nexloop_alert_state`、`runtime.nexloop_orphan_sweeps` | 整表排除（AT-046 已有） | 告警评估器和孤儿清理器按时写入，与实验无关 |
-| `control.nexloop_alert_events` | 整表排除 | 告警评估器每个周期都会追加 firing/resolved 事件（NX-030），不论实验是否在运行 |
+| `control.nexloop_alert_events` | 整表排除 | 告警评估器在规则触发或恢复时追加 firing/resolved 事件（NX-030），不论实验是否在运行 |
 | `runtime.nexloop_retention_sweeps` | 整表排除 | retention-keeper 每清理一个类别记一行（0129/0140），不论实验是否在运行 |
+| `runtime.nexloop_alert_snapshots` | 整表排除 | 周期评估取用 real 指标快照，消费后标记时间（0452） |
+| `runtime.nexloop_alert_evaluation_runs` | 整表排除 | 记录每次评估结果，消费有效快照时清理一天前的记录（0452） |
 | `runtime.nexloop_action_claims` | **不整表排除**，只去掉一类行：动作属于 `OWNER_GOVERNANCE_ACTIONS`（策略、实验、报告、影子复制开关、模拟世界、孪生），**并且**认领人是该租户的工作台成员 | 这些是验收步骤中负责人自己的治理动作（例如 S7 的报告读取、影子复制开关），不是模拟对 real 的影响。其余认领一律比较，包括服务或 Run 认领人、任何其他动作、非成员发起的同名动作；测试证明这几类变化仍会被报告 |
+
+0452 的两张表独立于实验。按旧口径，若定时评估落在两次取摘要之间，X7 的静默窗口可能需要重新计时，跨验收窗口的 real 对照也可能报变化。stage 上会失败是代码推断，未在 stage 验证。排除口径变更后，必须用与 after 相同版本的脚本重取基准。跨版本的 before/after 不可比，因为旧基准含有新排除表的键，这些表会被列入 `changed`。
 
 调度员归因的结果（release 39，窗口 09:56:00Z–11:56:30Z）是：没有任何变化可以归因到 shadow world。仍被比较的认领，即 3 条 Message.create、6 条 Goal.create、2 条 Commitment.create、1 条 PlanStep.create，全部来自 S3 注入的 real 入站，以及处理这些入站的 real Run。问题出在 S4：取基准时，这些 Run 的认领还没有收尾。所以对这类行的处理方式是改 S4 的安静条件，不是排除它们：
 

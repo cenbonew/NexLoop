@@ -22,6 +22,8 @@ import at046_stage as A  # noqa: E402
 
 from nexloop_eios.bootstrap import bootstrap  # noqa: E402
 from support.tenants import TENANT_A  # noqa: E402
+from test_alert_evaluate_split_pg import evaluate_snapshot, split, take  # noqa: E402,F401
+from test_workbench_read_pg import browser_business, conversations, identity, published_action, uow, workbench  # noqa: E402,F401
 
 
 def config_file(tmp_path, **inputs):
@@ -318,7 +320,7 @@ def test_the_periodic_system_bookkeeping_is_excluded_by_name_and_reported(admin,
     world_with_data(admin)
     tables = {t for (t,) in admin.execute("""select table_schema||'.'||table_name from information_schema.columns where column_name='world'
         and table_schema||'.'||table_name = any(%s)""", (list(A.EXCLUDED),)).fetchall()}
-    assert tables == set(A.EXCLUDED)  # both have a world column: without the exclusion they would be compared
+    assert tables == set(A.EXCLUDED)  # all have a world column: without the exclusion they would be compared
     assert all(len(reason) > 20 for reason in A.EXCLUDED.values())
     ports = A.Ports(probe=lambda: psycopg.connect(pg, autocommit=True, options='-c default_transaction_read_only=on'))
     digests = A.real_digest(ports, TENANT_A)
@@ -357,6 +359,20 @@ def test_x7_bookkeeping_and_the_owners_own_governance_claims_leave_the_digest_an
     assert changed(claim, (TENANT_A, 'nexloop.experiment.report', 'x7-i3', 'some-service')) == ['runtime.nexloop_action_claims']  # not a member
     assert changed(claim, (TENANT_A, 'nexloop.service.request', 'x7-i4', 'x7-owner')) == ['runtime.nexloop_action_claims']  # another Action
     assert all(len(f[2]) > 20 for f in A.FILTERED.values())
+
+
+def test_alert_snapshot_and_evaluation_leave_the_real_digest_unchanged(split, admin, pg):
+    ports = A.Ports(probe=lambda: psycopg.connect(pg, autocommit=True, options='-c default_transaction_read_only=on'))
+    before = A.real_digest(ports, TENANT_A)
+    snapshot_id = take(split, tenant=TENANT_A)
+    assert evaluate_snapshot(split, snapshot_id)['evaluated'] is True
+    after = A.real_digest(ports, TENANT_A)
+    assert after == before
+
+    admin.execute("""insert into runtime.nexloop_dispatch_refusals(tenant_id,world,path,code,intent_id)
+        values(%s,'real','effect','NXB01',%s)""", (TENANT_A, uuid.uuid4()))
+    changed = A.real_digest(ports, TENANT_A)
+    assert changed['runtime.nexloop_dispatch_refusals'] != after['runtime.nexloop_dispatch_refusals']
 
 
 def test_prepare_can_publish_the_synthetic_twin_for_the_run_phase(tmp_path):
