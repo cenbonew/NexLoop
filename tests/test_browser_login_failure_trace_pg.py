@@ -56,11 +56,12 @@ def test_password_login_failure_trace(workbench, admin, role, route):
             assert login(human['username'], wrong).status_code == 401
             current = account()
             assert current['revision'] == previous['revision'] + 1
-            if attempt < 5:
-                assert (current['failed_attempts'], current['lockout_level'], current['locked_until']) == (attempt, 0, None)
-            else:
-                assert (current['failed_attempts'], current['lockout_level']) == (0, 1)
-                assert datetime.fromisoformat(current['locked_until']) - datetime.fromisoformat(current['updated_at']) == timedelta(minutes=15)
+            # The failures count per account and source; the fifth locks this source for the account, not the account.
+            assert (current['failed_attempts'], current['lockout_level'], current['locked_until']) == (attempt % 5, 0, None)
+            if attempt == 5:
+                (lock,) = admin.execute('select locked_until-updated_at from control.nexloop_browser_account_source_lockouts '
+                                        'where tenant_id=%s and local_account_id=%s', (TENANT_A, current['local_account_id'])).fetchall()
+                assert lock == (timedelta(minutes=15),)
 
             rows = events()
             assert seen.items() <= rows.items()
@@ -70,6 +71,11 @@ def test_password_login_failure_trace(workbench, admin, role, route):
             assert receipt['account_id'] == current['local_account_id']
             assert receipt['account_revision'] == current['revision']
             assert receipt['result_snapshot'] == current
+            assert receipt['source_known'] is True
+            assert receipt['source_failed_attempts'] == attempt % 5
+            assert receipt['source_lockout_level'] == int(attempt == 5)
+            assert receipt['source_locked'] is (attempt == 5)
+            assert receipt['window_failures'] == attempt
             seen, previous = rows, current
 
         assert login(human['username'], human['password']).status_code == 401

@@ -7,12 +7,21 @@ from test_browser_account_failures import accounts,OP
 from test_browser_identity_reads import identity
 
 
-def service(repo,verifier=None):
+def service(repo,verifier=None,source=True):
     # This utility verifies an already-resolved credential; it neither issues
     # evidence nor creates a browser Session. No Memory store is constructed.
     return LocalAccountService(repo,AuthenticationEvidenceAuthority(store=repo),subject_repository=repo,
         tenant_id=repo.tenant_id,application_id=repo.application_id,operator=OP,
-        failure_result_verifier=repo.verify_failure_result if verifier is None else verifier)
+        failure_result_verifier=repo.verify_failure_result if verifier is None else verifier,
+        source_lockout=repo.source_lockout(None,operator=OP) if source else None)
+
+
+def test_postgres_service_requires_source_port():
+    from nexloop_eios.browser_identity import PostgresBrowserLocalAccountRepository
+
+    repo = PostgresBrowserLocalAccountRepository(None, tenant_id='tenant-a', application_id='portal')
+    with pytest.raises(ValueError, match='repository requires source_lockout'):
+        service(repo, source=False)
 
 
 def test_actual_password_verification_and_one_failure_per_attempt(accounts,identity,admin):
@@ -25,9 +34,10 @@ def test_actual_password_verification_and_one_failure_per_attempt(accounts,ident
         with pytest.raises(CredentialInvalid):verifier.verify_current_password(current,'synthetic-wrong-password')
         assert repo.get_local_account(account.tenant_id,account.local_account_id).failed_attempts==expected
     with pytest.raises(CredentialInvalid):verifier.verify_current_password(repo.get_local_account(account.tenant_id,account.local_account_id),'synthetic-wrong-password')
-    locked=repo.get_local_account(account.tenant_id,account.local_account_id)
-    assert locked.lockout_level==1
-    with pytest.raises(CredentialInvalid):verifier.verify_current_password(locked,password)
+    # The fifth failure locks the source bucket (here: no known source), not the account.
+    current=repo.get_local_account(account.tenant_id,account.local_account_id)
+    assert current.lockout_level==0 and current.locked_until is None and repo.source_lockout(None,operator=OP).locked(current)
+    with pytest.raises(CredentialInvalid):verifier.verify_current_password(current,password)
     assert admin.execute('select count(*) from control.nexloop_browser_login_events').fetchone()[0]==5
 
 

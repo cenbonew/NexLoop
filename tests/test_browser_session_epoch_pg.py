@@ -76,8 +76,9 @@ def test_wrong_passwords_while_reading(actual_chat, admin):
 
 
 def test_a_lockout_stops_new_password_logins_only(actual_chat, admin):
-    """Owner 2026-11-02 (ADR-044 §4): the fifth failure locks the account; a new login, even with the right password, is refused, the
-    established session and a held claim are not. A password reset (session_epoch + 1) then ends them."""
+    """Owner 2026-11-02 (ADR-044 §4): the fifth failure locks; a new login, even with the right password, is refused, the established
+    session and a held claim are not. A password reset (session_epoch + 1) then ends them. Now the lock is per account and
+    source: the fifth failure from this source locks this source for the account, and the new login below comes from it."""
     client, fixture, conversation, path, held, account, token = setup(actual_chat, admin)
     hashed = snapshot(fixture, token)['directory_hash']
     # 0465: the name+source bucket is half the local_login maximum (the fixture's 10 gives 5). Raise it so that the sixth attempt
@@ -85,7 +86,7 @@ def test_a_lockout_stops_new_password_logins_only(actual_chat, admin):
     admin.execute("update control.nexloop_browser_rate_policies set maximum_attempts=20 where action='local_login'")
     for _ in range(5):
         assert wrong_password(client, fixture) == 401
-    assert admin.execute("select (payload->>'locked_until')::timestamptz>now() from control.nexloop_browser_accounts where local_account_id=%s",
+    assert admin.execute("select locked_until>now() from control.nexloop_browser_account_source_lockouts where local_account_id=%s",
                          (account['local_account_id'],)).fetchone()[0]
     assert TestClient(client.app, base_url=ORIGIN).post('/api/v1/auth/login', headers={'Origin': ORIGIN}, json={
         'username': fixture['base']['identity'][3].username, 'password': fixture['base']['identity'][-1]}).status_code == 401

@@ -58,7 +58,8 @@ class TrustedProxyIdentityClientIpResolver:
         except (AttributeError, UnicodeError, ValueError):
             raise RuntimeError(_FAILURE) from None
         canonical = str(client)
-        if raw != canonical:
+        mapped = client.ipv4_mapped if isinstance(client, IPv6Address) else None
+        if raw != canonical and not (mapped and raw == f"::ffff:{mapped}"):
             raise RuntimeError(_FAILURE)
         return canonical
 

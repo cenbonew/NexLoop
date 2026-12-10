@@ -37,7 +37,8 @@ def login(f, username, password):
         store = PostgresBrowserSessionUnitOfWork(pool, tenant_id=tenant, application_id=application)
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         passwords = LocalAccountService(store, AuthenticationEvidenceAuthority(store=store), subject_repository=store, tenant_id=tenant,
-                                        application_id=application, operator=op, failure_result_verifier=store.verify_failure_result)
+                                        application_id=application, operator=op, failure_result_verifier=store.verify_failure_result,
+                                        source_lockout=store.source_lockout(None, operator=op))
         try:
             auth = passwords.authenticate(tenant, username, password)
         except CredentialInvalid:

@@ -72,13 +72,13 @@ handler 在同一事务内，按片 D 的顺序（租户设置 → 成员锁 →
 | 事件 | details 的键 | 可识别个人的内容 |
 |---|---|---|
 | `local_authentication` / failure（0022） | failed_attempts、lockout_level | 无 |
-| `local_authentication` / failure（0023） | failed_attempts、lockout_level、account_id、account_revision、**result_snapshot** | `result_snapshot` 是当时整份账号 payload，含**明文** `username` 与 `verified_email` |
+| `local_authentication` / failure（0023） | failed_attempts、lockout_level、account_id、account_revision、**result_snapshot**；按来源锁定后另有 source_known、source_failed_attempts、source_lockout_level、source_locked、window_failures | `result_snapshot` 是当时整份账号 payload，含**明文** `username` 与 `verified_email` |
 | `local_password_state` / saved（0024） | account_id、account_revision、rehash | 无 |
 | `initial_identity` / created（0050、0162） | account_id、principal_id、operator_label、business_grant_created | 无（operator_label 是运维标签） |
 | `operator_password_reset`（0198、0334） | account_id、application_id、account_revision、session_epoch、operator_label | 无 |
 | `owner_issued_password_reset`（0333）、`invitation_accepted`（0335） | reset_id / invitation_id、account_id、…、same_source_as_issuer（布尔） | 无 |
 
-来源摘要只存在于邀请与重置码的 `issuer_source`、`acceptor_source`、`completer_source` 列，片 E1 擦除时已经删除或清空（§2.2），不在登录事件里。
+成员擦除写入台账时，同一事务删除其账户的全部来源锁定行（含 `source_digest`）和失败窗口。邀请与重置码的来源摘要保存在 `issuer_source`、`acceptor_source`、`completer_source` 列，片 E1 擦除时已经删除或清空（§2.2），不在登录事件里。
 
 **需要确认（E6）**：负责人“90 天后清除”的对象，按实际应理解为失败登录事件 `result_snapshot` 里的明文用户名与邮箱。两种做法：
 
@@ -101,7 +101,7 @@ principal、subject、membership 行（全部 revoked）、授权实例与角色
 
 - `control.nexloop_workbench_grant_instances` 与 `control.nexloop_workbench_role_history`：目标前提是全部 revoked，撤销实例与角色 stop 早已写过，擦除再写只会是空写入。所以**继续登记为保留**，理由改为“授权审计与投票资格（只含 principal）；员工擦除见 NX-058 片 E”，不伪造写入。（调度员原要求“改为接入员工擦除”，按 L6 I3 改为此口径，请确认。）
 - 现状更正：这两张表目前只在 `tests/test_consumer_erasure_coverage_pg.py` 中登记，`docs/implementation/erasure-coverage.md` 里没有。本片在文档中补登记，并新增员工擦除一节。
-- 新增 `tests/test_member_erasure_coverage_pg.py`：凡带员工身份列（`principal_id`、`subject_id`、`issued_by_*`、`target_subject`、`accepting_subject`、`accepted_principal`、`username`、`*_source` 等）的员工相关表，要么员工擦除或其重放中有对它的写入，要么登记理由；新表默认要求登记。
+- 新增 `tests/test_member_erasure_coverage_pg.py`：凡带员工身份列（`principal_id`、`subject_id`、`issued_by_*`、`target_subject`、`accepting_subject`、`accepted_principal`、`username`、`*_source` 等）的员工相关表，要么员工擦除或其重放中有对它的写入，要么登记理由；新表默认要求登记。来源锁定变更起，对比升级前后所有持久表的列；旧表新增列也须逐列登记成员与 Consumer 擦除处理方式。
 - 新表：擦除台账与登录摘要清除记录登记为保留（只含 subject、principal、时间、计数），理由“擦除台账”。
 
 ## 4. 回滚与恢复（I6）

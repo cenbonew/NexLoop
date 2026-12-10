@@ -70,7 +70,8 @@ def owner_session(identity_dsn, rate_key, recipe, username, password, origin):
             if not decision.allowed:
                 raise ContextStrategySetupRejected('login rate limited')
             passwords = LocalAccountService(store, AuthenticationEvidenceAuthority(store=store), subject_repository=store, tenant_id=tenant,
-                                            application_id=application, operator=op, failure_result_verifier=store.verify_failure_result)
+                                            application_id=application, operator=op, failure_result_verifier=store.verify_failure_result,
+                                            source_lockout=store.source_lockout(None, operator=op))
             try:
                 auth = passwords.authenticate(tenant, username, password)
             except CredentialInvalid:

@@ -100,7 +100,7 @@ select mode,count(*) from control.nexloop_workbench_external_identity_events gro
 ## 6. 和其他登录机制怎么共存
 
 - **本地账号**：SSO 登录得到的仍是该成员**本地账号**的会话（`credential_kind=local_account`，`authentication_methods=["oidc"]`）。所以 0027/0031 的读取复核、`session_epoch` 踢下线、改密码和重置后会话失效，对 SSO 会话一样生效。不会自动开户：IdP 用户必须由负责人显式绑定到已有成员。
-- **AUTH-DOS（0404，`run-auth-session-epoch.md`）和锁定**：AUTH-DOS 之后，别人输错密码不再让已有会话失效，锁定只挡新的密码登录。但是 0365 建立 SSO 会话时还会检查账号的 `locked_until`：账号在锁定期内，**SSO 登录也会被拒**（`member_unavailable`）。也就是说，别人知道成员的用户名，连续输错 5 次密码，就能在锁定期内挡住该成员的 SSO 登录（已有会话不受影响）。`sso_only` 成员的密码证据会被触发器拒绝，但失败次数会不会计入锁定，本单没有核实。**验收时加测一次**：用 M1 的用户名输错 5 次密码，然后用 A 走 SSO，把结果记进证据；是否要改，由负责人和 L6 决定（改动需要新的迁移）。
+- **AUTH-DOS 与 SSO 锁定验收**：保持同一来源，对 M1 连续输错 5 次密码，再从该来源用正确密码登录，应被拒。此时仅锁定该来源的密码登录，SSO 应仍可用。SSO 建立新会话时检查账户的 `locked_until`；15 分钟固定窗内累计第 50 次计数失败触发账户锁定后，SSO 应返回 `member_unavailable`。分别记录两种状态下的新 SSO 登录结果，已有会话继续有效。
 - **AUTH-FP（0403，`run-auth-fingerprint.md`）**：SSO 会话和密码会话用的是同一份账户指纹和浏览器 claim，规则相同。绑定、解绑以 `session_epoch` 起作用，不靠指纹。
 - **入口票据（ADR-043，`run-entry-tickets.md`）**：入口票据是负责人进入钉住的合成测试账号（WebChat 测试客户、参考端点只读员工），走的是另一套密钥（`entry-ticket.key`）和另一组端点，与工作台 SSO 互不影响。负责人本人仍然用密码登录工作台（负责人不能绑定 SSO），然后再用入口票据进入测试账号。
 - **限速**：`oidc_start` 是单独的限速桶，和密码登录（`LOGIN_RATE`）、重置、邀请的桶互不占用。
