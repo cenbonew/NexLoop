@@ -204,8 +204,8 @@ nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root 
   1. `forget --retry-lock 10m --group-by host,tags --keep-within 14d --keep-monthly 1 --prune`：每类文件快照各自保留 D4 的窗口；
   2. `check --retry-lock 10m`；
   3. 周日（主机时间）再加 `check --read-data-subset 1/10`。
-- **repo2 身份校验**。S3 使用 `s3:` 和 AWS 环境文件。HTTPS NAS 使用 `rest:https://`，每次维护（含安装预演）先用指定 CA 运行 `restic cat config`，核对完整仓库 ID，再检查快照时间。配置不可读、内容为空或缺少有效 ID 时返回 `Repo2ConfigUnavailable`；合法 ID 与预设值不符或参数混用时返回 `NotRepo2`。这些情况均在 `forget` 前退出。
-- **安装已有 NAS repo2**。在 APP_HOST 的私有安装 JSON 中设置 `repo2_nas.cacert`（本机 CA 文件的绝对路径）、`repo2_nas.expected_repo_id`（从可信记录取得的 64 位小写十六进制仓库 ID），并设置 `repo2_init` 为 `false`。先执行 `file_backup_install.sh <config> --prepare`，再以 root 执行 `NEXLOOP_ROOT=/srv/nexloop bash install_repo2_secrets.sh files-nas`，通过标准输入依次提供完整 HTTPS restic 仓库位置和口令，各占一行。随后按 §6 执行正式安装。安装器复制 CA，给备份和维护指定同一 CA，只给维护传入预设 ID。S3 保留原有 `files` 安装流程。
+- **repo2 身份校验**。S3 使用 `s3:` 和 AWS 环境文件。HTTPS NAS 使用 `rest:https://`，每次 artifact 和 runtime 备份在读取清单、暂存和写入前，维护（含安装预演）在检查快照时间前，都用指定 CA 运行 `restic cat config`，核对完整仓库 ID。配置不可读、内容为空或缺少有效 ID 时返回 `Repo2ConfigUnavailable`；合法 ID 与预设值不符时返回 `Repo2IdentityMismatch`；仓库类型不符、参数混用或 NAS 预设 ID 缺失、为空或格式错误时返回 `NotRepo2`。均以退出码 1 拒绝操作，单行 JSON 不含仓库 ID。
+- **安装已有 NAS repo2**。在应用机的私有安装 JSON 中设置 `repo2_nas.cacert`（本机 CA 文件的绝对路径）、`repo2_nas.expected_repo_id`（从可信记录取得的 64 位小写十六进制仓库 ID），并设置 `repo2_init` 为 `false`。先安装包含本次校验的 release，用该版本执行 `file_backup_install.sh <config> --prepare`，然后才能以 root 执行 `NEXLOOP_ROOT=/srv/nexloop bash install_repo2_secrets.sh files-nas`，通过标准输入依次提供完整 HTTPS restic 仓库位置和口令，各占一行。随后按 §6 执行正式安装。安装器复制 CA，通过 `FILE_BACKUP_REPO2_OPTIONS` 给两种备份传入 `--cacert` 和 `--expected-repo-id`，维护和预演使用同一组参数。S3 保留原有 `files` 安装流程。
 - **未配置时不会静默通过**：以下情况都以非零退出，并只打印错误类型：
   - 仓库文件、口令文件或 S3 模式的对象存储环境文件缺失，或不是 0600 本用户所有；
   - S3 环境文件里没有两个 AWS 键（`OffsiteKeysMissing`），或有三键之外的键；

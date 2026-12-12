@@ -113,6 +113,9 @@ def test_files_nas_requires_prepared_mode_and_never_writes_aws_keys(tmp_path):
     env += f'FILE_BACKUP_REPO2_OPTIONS=--cacert {directory}/restic-files-repo2-ca.crt\n'
     conf.write_text(env)
     assert run(tmp_path, 'files', f'{AK}\n{SK}\n{PASS}\n').returncode == 2 and list(directory.iterdir()) == []
+    assert run(tmp_path, 'files-nas', stdin).returncode == 2 and list(directory.iterdir()) == []
+    env = env.rstrip() + ' --expected-repo-id ' + '1' * 64 + '\n'
+    conf.write_text(env)
     done = run(tmp_path, 'files-nas', stdin, TOS_BUCKET='', TOS_REGION='')
     assert done.returncode == 0 and conf.read_text() == env
     assert repo.read_text() == url + '\n' and password.read_text() == PASS + '\n'

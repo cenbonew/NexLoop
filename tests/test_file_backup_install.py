@@ -675,6 +675,7 @@ def test_a_malformed_configuration_is_refused(tmp_path):
 @pytest.mark.parametrize('answer, why', [
     (lambda d: None, 'gave no answer'),
     (lambda d: {'ok': False, 'error': 'Repo2ConfigUnavailable'}, 'not ok (Repo2ConfigUnavailable)'),
+    (lambda d: {'ok': False, 'error': 'Repo2IdentityMismatch'}, 'not ok (Repo2IdentityMismatch)'),
     (lambda d: {'ok': False, 'error': 'NotRepo2'}, 'not ok (NotRepo2)'),
     (lambda d: {**d, 'ok': False, 'forget': 'exit 10'}, 'not ok (exit 10)'),
     (lambda d: {**d, 'forget': 'exit 1'}, 'not ok (exit 1)'),  # ok true but forget failed: still refused
@@ -1080,7 +1081,7 @@ def test_nas_prepare_install_sandbox_and_dry_run(tmp_path):
     trust = functools.partial(I.root_owned, owners=OWNERS)
     I.prepare(root, config, runner, out, trust)
     assert 'next: install_repo2_secrets.sh files-nas' in out.getvalue()
-    assert f'FILE_BACKUP_REPO2_OPTIONS=--cacert {I.NAS_CA_PATH}\n' in I.under(root, I.ENV_FILE).read_text()
+    assert f'FILE_BACKUP_REPO2_OPTIONS=--cacert {I.NAS_CA_PATH} --expected-repo-id {pin}\n' in I.under(root, I.ENV_FILE).read_text()
     I.write_secrets(root, config, I.read_secrets(io.StringIO(STDIN)), runner, trust)
     ca = I.under(root, I.NAS_CA_PATH)
     assert ca.read_bytes() == Path(nas['cacert']).read_bytes() and st.S_IMODE(ca.stat().st_mode) == 0o600

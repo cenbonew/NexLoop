@@ -26,8 +26,6 @@ JSON line of states and counts, never a secret or restic's own output; exit 0 on
 """
 import argparse
 import json
-import re
-import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -36,7 +34,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'packages/eios-core/src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # restic_future_guard.py, its sibling in the release
 
-from nexloop_eios.file_backup import BUCKET_LOOKUPS, _environment, _restic  # noqa: E402
+from nexloop_eios.file_backup import (  # noqa: E402
+    BUCKET_LOOKUPS,
+    NotRepo2 as NotRepo2,
+    Repo2ConfigUnavailable as Repo2ConfigUnavailable,
+    Repo2IdentityMismatch as Repo2IdentityMismatch,
+    _environment,
+    _restic,
+    verify_nas_repo2,
+)
 from nexloop_eios.private_configuration import read_private_text  # noqa: E402
 import restic_future_guard as guard  # noqa: E402
 
@@ -48,14 +54,6 @@ def rotating_subset(now):
     """'N/10' with N = ISO week % 10 + 1 of the host time `now` (a struct_time): week after week every tenth of the packs is read."""
     week = datetime(now.tm_year, now.tm_mon, now.tm_mday).isocalendar()[1]
     return f'{week % 10 + 1}/10'
-
-
-class NotRepo2(ValueError):
-    pass
-
-
-class Repo2ConfigUnavailable(ValueError):
-    pass
 
 
 class OffsiteKeysMissing(ValueError):
@@ -82,34 +80,20 @@ def _removed(stdout):
 def maintain(*, restic, repository_file, password_file, environment_file, s3_bucket_lookup=None, cacert=None, expected_repo_id=None, dry_run=False, deep='auto', clock=time.localtime):
     location = read_private_text(repository_file, maximum=4096)
     read_private_text(password_file, maximum=4096)
-    if location.startswith('s3:') and cacert is None and expected_repo_id is None:
+    s3 = location.startswith('s3:') and cacert is None and expected_repo_id is None
+    if s3:
         environment = _environment(environment_file)
         if not {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'} <= set(environment):
             raise OffsiteKeysMissing('object storage keys missing')
         options = ('-o', 's3.bucket-lookup=' + s3_bucket_lookup) if s3_bucket_lookup else ()
-    elif (location.startswith('rest:https://') and cacert is not None and cacert.is_file() and cacert.stat().st_size > 0
-          and re.fullmatch('[0-9a-f]{64}', expected_repo_id or '') and s3_bucket_lookup is None):
+    else:
         environment = _environment(None)
         options = ('--cacert', str(cacert))
-    else:
-        raise NotRepo2('unrecognized repo2 configuration')
     common = {'repository_file': repository_file, 'password_file': password_file, 'environment': environment,
               'timeout': 3 * 3600, 'options': options}
-    if expected_repo_id is not None:
-        try:
-            config = _restic(restic, ['cat', 'config'], **common)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise Repo2ConfigUnavailable('cannot read repo2 config') from error
-        if config.returncode:
-            raise Repo2ConfigUnavailable('cannot read repo2 config')
-        try:
-            identity = json.loads(config.stdout)
-        except ValueError:
-            raise Repo2ConfigUnavailable('invalid repo2 config') from None
-        if not isinstance(identity, dict) or not isinstance(identity.get('id'), str) or not re.fullmatch('[0-9a-f]{64}', identity['id']):
-            raise Repo2ConfigUnavailable('missing or invalid repo2 id')
-        if identity['id'] != expected_repo_id:
-            raise NotRepo2('repo2 identity mismatch')
+    if not s3:
+        verify_nas_repo2(_restic, restic, common, location=location, cacert=cacert, expected_repo_id=expected_repo_id,
+                         s3_bucket_lookup=s3_bucket_lookup)
     # L6 F1: a snapshot dated in the future would make keep-within forget every real one of its group: no forget then.
     listed = _restic(restic, ['snapshots', '--json', '--no-lock'], **common)
     try:

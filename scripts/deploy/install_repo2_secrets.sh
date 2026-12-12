@@ -114,7 +114,8 @@ files|files-nas)
   [ -n "$REPOFILE" ] && [ -n "$PASSFILE" ] && [ -n "$OFFSITE" ] || fail "$CONF lacks RESTIC_REPO2_REPOSITORY_FILE / RESTIC_REPO2_PASSWORD_FILE / OFFSITE_ENVIRONMENT_FILE"
   options=$(get FILE_BACKUP_REPO2_OPTIONS)
   if [ "$ROLE" = files-nas ]; then
-    [ "$options" = "--cacert $SECRETS/backup/restic-files-repo2-ca.crt" ] || fail 'prepare with repo2_nas first'
+    prefix="--cacert $SECRETS/backup/restic-files-repo2-ca.crt --expected-repo-id "
+    [[ "$options" == "$prefix"* && ${options#"$prefix"} =~ ^[0-9a-f]{64}$ ]] || fail 'prepare with repo2_nas first'
     printf '%s\n' "$LOCATION" > "$T/$(basename "$REPOFILE")"
     printf '# NAS uses its pinned CA\n' > "$T/$(basename "$OFFSITE")"
   else

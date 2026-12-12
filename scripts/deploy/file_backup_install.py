@@ -580,7 +580,7 @@ def env_file(root, config):
         # FILE_BACKUP_REPO2_OPTIONS belongs to install_repo2_secrets.sh files (BUCKET_LOOKUP): kept as it wrote it.
         kept = [line for line in path.read_text().splitlines() if OPTIONS.fullmatch(line)]
     if 'repo2_nas' in config:
-        kept = [f'FILE_BACKUP_REPO2_OPTIONS=--cacert {NAS_CA_PATH}']
+        kept = ['FILE_BACKUP_REPO2_OPTIONS=' + ' '.join(nas_options(config['repo2_nas']))]
     lines = [f'BACKUP_SECRETS={SECRETS}', f'FILE_BACKUP_STAGING={STAGING}', f'FILE_BACKUP_CACHE={CACHE}', f'FILE_BACKUP_KEY_REF={config["key_ref"]}',
              f'RESTIC_REPO1_REPOSITORY_FILE={SECRETS}/restic-files-repo1.repository', f'RESTIC_REPO1_PASSWORD_FILE={SECRETS}/restic-files-repo1.pass',
              f'RESTIC_REPO2_REPOSITORY_FILE={SECRETS}/{REPO2[0]}', f'RESTIC_REPO2_PASSWORD_FILE={SECRETS}/{REPO2[1]}',
@@ -591,7 +591,7 @@ def env_file(root, config):
                          + '\n'.join(lines) + '\n')
 
 
-def nas_maint_options(nas):
+def nas_options(nas):
     return ['--cacert', NAS_CA_PATH, '--expected-repo-id', nas['expected_repo_id']]
 
 
@@ -601,7 +601,7 @@ def render_service(text, config, restic):
     selected, omitted = ('#NAS ', '#S3 ') if nas else ('#S3 ', '#NAS ')
     text = ''.join(line.removeprefix(selected) for line in text.splitlines(keepends=True) if not line.startswith(omitted))
     for token, value in (('@REPO_ENV@', '' if nas else ' --environment-file ${OFFSITE_ENVIRONMENT_FILE}'),
-                         ('@MAINT_OPTIONS@', ' '.join(nas_maint_options(nas)) if nas else '$FILE_BACKUP_REPO2_OPTIONS'),
+                         ('@MAINT_OPTIONS@', ' '.join(nas_options(nas)) if nas else '$FILE_BACKUP_REPO2_OPTIONS'),
                          ('@NAS_CA_BIND@', ' ' + NAS_CA_PATH if nas else ''), ('@PYTHON@', config['python']), ('@RESTIC@', restic),
                          ('@MDWE@', 'true' if config.get('memory_deny_write_execute', True) else 'false')):
         text = text.replace(token, value)
@@ -855,7 +855,7 @@ def maint_dry_run(root, config, maint_service, restic_version, runner, out):
     the env file's own (step 4); a run that is not ok, or no answer, stops the install."""
     nas = config.get('repo2_nas')
     if nas:
-        options = nas_maint_options(nas)
+        options = nas_options(nas)
     else:
         lookup = repo2_lookup(root)
         options = ['--s3-bucket-lookup', lookup] if lookup else []

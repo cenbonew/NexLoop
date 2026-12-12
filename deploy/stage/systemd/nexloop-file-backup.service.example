@@ -6,7 +6,7 @@
 #S3 # from scripts/deploy/install_repo2_secrets.sh files (it also sets FILE_BACKUP_REPO2_OPTIONS, "--s3-bucket-lookup dns" when TOS
 #S3 # refuses restic's path-style requests; $VAR without braces: systemd drops an empty one). FILE_BACKUP_REPO1_OPTIONS (the installer's):
 #S3 # "--cacert <stage CA bundle>": restic trusts DATA_HOST's rest-server certificate through that bundle alone.
-#NAS # APP_HOST writes to repo1 on DATA_HOST and repo2 on the NAS, each using its own CA.
+#NAS # Both repo2 runs require --cacert and --expected-repo-id from FILE_BACKUP_REPO2_OPTIONS before staging.
 # D3: the only privilege is CAP_DAC_READ_SEARCH (read past the 0700/0600 modes the API and the Agent Host keep; never write), and the
 # sandbox shows nothing of /srv/nexloop but the four data directories and this unit's own secrets/backup (read-only); the installer's
 # step 5 checks that from inside this very sandbox before the timer is enabled. Each run prints one JSON line of counts, labels and

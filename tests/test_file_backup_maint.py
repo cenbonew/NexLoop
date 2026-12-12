@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from nexloop_eios import file_backup as backup
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/deploy'))
 import file_backup_maint as M  # noqa: E402
@@ -215,7 +217,7 @@ def test_incomplete_or_mixed_modes_never_call_restic(tmp_path, ca_state, pin, lo
 @pytest.mark.parametrize('status, config, expected_error', [
     (1, '', 'Repo2ConfigUnavailable'), (0, '', 'Repo2ConfigUnavailable'),
     (0, '[]', 'Repo2ConfigUnavailable'), (0, '{}', 'Repo2ConfigUnavailable'),
-    (0, '{"id":""}', 'Repo2ConfigUnavailable'), (0, json.dumps({'id': 'a' * 64}), 'NotRepo2'),
+    (0, '{"id":""}', 'Repo2ConfigUnavailable'), (0, json.dumps({'id': 'a' * 64}), 'Repo2IdentityMismatch'),
     (0, json.dumps({'id': PIN}), None),
 ])
 def test_nas_checks_identity_before_any_forget(tmp_path, monkeypatch, status, config, expected_error):
@@ -255,3 +257,44 @@ def test_nas_timeout_is_unavailable_and_never_reaches_forget(tmp_path, monkeypat
     code, out = run(['--restic', 'restic', *setup(tmp_path, NAS_URL), '--cacert', str(ca), '--expected-repo-id', PIN])
     assert code == 1 and json.loads(out) == {'ok': False, 'error': 'Repo2ConfigUnavailable'}
     assert seen == [['cat', 'config']]
+
+
+@pytest.mark.parametrize('kind', ['artifact', 'runtime'])
+@pytest.mark.parametrize('with_ca, pin, error', [
+    (False, None, 'NotRepo2'), (True, None, 'NotRepo2'), (True, '', 'NotRepo2'), (True, 'invalid', 'NotRepo2'),
+    (True, '1' * 64, 'Repo2IdentityMismatch'), (True, PIN, None),
+])
+def test_daily_nas_identity_before_inventory(tmp_path, monkeypatch, capsys, kind, with_ca, pin, error):
+    ca = private(tmp_path / 'ca.crt', 'testing')
+    dsn = private(tmp_path / 'dsn', 'synthetic')
+    staging = tmp_path / 'staging'
+    staging.mkdir(mode=0o700)
+    events = []
+
+    def restic_call(binary, args, **kwargs):
+        events.append(args[0])
+        assert kwargs['options'] == ('--cacert', str(ca))
+        assert set(kwargs['environment']) == {'PATH', 'LANG'}
+        if args[0] == 'cat':
+            assert args == ['cat', 'config']
+            return CompletedProcess([], 0, json.dumps({'id': PIN}), '')
+        return CompletedProcess([], 0, json.dumps({'message_type': 'summary', 'snapshot_id': '2' * 64}), '')
+
+    monkeypatch.setattr(backup, '_restic', restic_call)
+    monkeypatch.setattr(backup, 'inventory', lambda *_: events.append('inventory') or [])
+    monkeypatch.setattr(backup, 'record', lambda *_: events.append('record'))
+    args = ['--kind', kind, '--repo', 'repo2', '--recorder-dsn-file', str(dsn), '--source-root', str(tmp_path),
+            '--staging-root', str(staging), *setup(tmp_path, NAS_URL)[:4]]
+    if with_ca:
+        args += ['--cacert', str(ca)]
+    if pin is not None:
+        args += ['--expected-repo-id', pin]
+    code = backup.main(args)
+    line, = capsys.readouterr().out.splitlines()
+    if error:
+        assert code == 1 and json.loads(line) == {'ok': False, 'error': error}
+        assert events == (['cat'] if error == 'Repo2IdentityMismatch' else [])
+    else:
+        assert code == 0 and json.loads(line)['ok']
+        assert events == ['cat', 'inventory', 'backup', 'check', 'record']
+    assert not list(staging.iterdir())

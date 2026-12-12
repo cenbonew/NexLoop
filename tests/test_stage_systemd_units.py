@@ -111,6 +111,9 @@ def test_the_file_backup_unit_is_the_installers_and_sandboxed_as_d3():
         '/srv/nexloop/data/runtime-synthetic', '/srv/nexloop/data/runtime-synthetic']
     rendered = installer.render_service(text, {'python': '/usr/bin/python3'}, '/usr/bin/restic')
     assert all(('--environment-file' in c) == ('repo2' in c) for c in unit('nexloop-file-backup.service.example', rendered)['Service']['ExecStart'])
+    nas = installer.render_service(text, {'python': '/usr/bin/python3', 'repo2_nas': {'expected_repo_id': '1' * 64}}, '/usr/bin/restic')
+    runs = unit('nexloop-file-backup.service.example', nas)['Service']['ExecStart']
+    assert all(c.endswith(' $FILE_BACKUP_REPO2_OPTIONS') == ('--repo repo2' in c) for c in runs)
     # repo1's options (the installer's env file: --cacert <stage CA bundle> once repo1 is DATA_HOST's rest-server), on repo1 lines only.
     assert all(c.endswith(' $FILE_BACKUP_REPO1_OPTIONS') == ('repo1' in c) for c in commands)
     assert all(c.startswith('@PYTHON@ -I -B /opt/nexloop/file-backup/current/scripts/deploy/file_backup_run.py ') and c.count('--restic @RESTIC@') == 1

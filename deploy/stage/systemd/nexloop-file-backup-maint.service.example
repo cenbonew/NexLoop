@@ -6,7 +6,7 @@
 #S3 # no data: no capability at all (CapabilityBoundingSet= empty), of /srv/nexloop only repo2's three files, its SSH key hidden,
 #S3 # nothing writable). --retry-lock 10m: prune's exclusive lock waits for a file backup round's shared one; the timer (04:07) runs
 #S3 # between two rounds (every 15 minutes). One JSON line of states and counts, never a secret.
-#NAS # APP_HOST file repo2 maintenance over HTTPS. Pin the NAS CA and verify the configured restic ID before listing or forgetting.
+#NAS # Verify the same restic ID through the same CA as both backup runs before listing or forgetting.
 #NAS # The sandbox binds only repo2 inputs and its CA. DATA_HOST maintains repo1.
 [Unit]
 Description=NexLoop file backup repo2 maintenance (forget per tag, prune, check; deep check on Sundays)
