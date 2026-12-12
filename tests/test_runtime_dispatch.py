@@ -58,9 +58,9 @@ def test_actual_pg_host_worker_runtime_completion(accepted_input,admin,tmp_path,
 
 def test_reclaimed_unexecuted_run_can_start_same_identity(accepted_input,tmp_path):
     api,worker,args,issued=accepted_input;accepted=api.accept_runtime_event(**args)
-    first=worker.claim_task(queue='operations',lease_seconds=1);assert first['task_id']==accepted['task_id']
-    time.sleep(1.1)
     with dispatch_host(worker,tmp_path) as (runtime,_,_,_,config):
+        first=worker.claim_task(queue='operations',lease_seconds=1);assert first['task_id']==accepted['task_id']
+        time.sleep(1.1)
         result=RuntimeDispatcher(worker,config,queue='operations',total_timeout=10).run_once()
         assert result['fence']>first['fence'] and result['status']=='succeeded'
         assert result['result']['run_id']==issued.run_id
@@ -69,16 +69,16 @@ def test_reclaimed_unexecuted_run_can_start_same_identity(accepted_input,tmp_pat
 
 def test_reclaimed_authorized_execution_missing_storage_is_not_rebuilt(accepted_input,tmp_path):
     api,worker,args,issued=accepted_input;accepted=api.accept_runtime_event(**args)
-    first=worker.claim_task(queue='operations',lease_seconds=1)
-    activation=worker.create_runtime_activation(queue='operations',task_id=first['task_id'],fence=first['fence'],
-        run_id=issued.run_id,command=args['command'],input=args['input'],owner_epoch=1)
-    assert activation['ever_execution_authorized'] is False
-    authorization=worker.authorize_runtime_activation(activation_ref=activation['activation_ref'],command=args['command'],operation='model')
-    assert authorization['authorized'] is True and authorization['ever_execution_authorized'] is True
-    # This is an actual committed EIOS model-dispatch permission, conservatively
-    # enough to forbid reconstruction; it does not claim a provider was called.
-    time.sleep(1.1)
     with dispatch_host(worker,tmp_path) as (runtime,_,_,_,config):
+        first=worker.claim_task(queue='operations',lease_seconds=1)
+        activation=worker.create_runtime_activation(queue='operations',task_id=first['task_id'],fence=first['fence'],
+            run_id=issued.run_id,command=args['command'],input=args['input'],owner_epoch=1)
+        assert activation['ever_execution_authorized'] is False
+        authorization=worker.authorize_runtime_activation(activation_ref=activation['activation_ref'],command=args['command'],operation='model')
+        assert authorization['authorized'] is True and authorization['ever_execution_authorized'] is True
+        # This is an actual committed EIOS model-dispatch permission, conservatively
+        # enough to forbid reconstruction; it does not claim a provider was called.
+        time.sleep(1.1)
         result=RuntimeDispatcher(worker,config,queue='operations',total_timeout=10).run_once()
         assert result['task_id']==accepted['task_id'] and result['fence']>first['fence']
         assert result['status']=='failed' and result['result']['code']=='runtime_reclaimed_state_missing'
@@ -153,12 +153,12 @@ def test_worker_reclaim_sigkilled_inflight_pi_with_reopened_backend(accepted_inp
             return result
     runtime,key=files(tmp_path);guard_key=tmp_path/'recovery-guard.key'
     guard_key.write_text(secrets.token_hex(32));guard_key.chmod(0o600)
-    first=worker.claim_task(queue='operations',lease_seconds=1)
-    activation=worker.create_runtime_activation(queue='operations',task_id=first['task_id'],fence=first['fence'],run_id=issued.run_id,
-        command=args['command'],input=args['input'],owner_epoch=1)
     try:
         with guard_server(InFlightGuard(),tmp_path,guard_key) as port:
             with host(runtime,key,configuration(tmp_path,port,guard_key)) as (child,client,headers):
+                first=worker.claim_task(queue='operations',lease_seconds=1)
+                activation=worker.create_runtime_activation(queue='operations',task_id=first['task_id'],fence=first['fence'],run_id=issued.run_id,
+                    command=args['command'],input=args['input'],owner_epoch=1)
                 response=client.post('/internal/v1/runs/start',headers=headers,json={
                     'activation_ref':activation['activation_ref'],'command':args['command'],'input':args['input']})
                 assert response.status_code==202;receipt=response.json();assert entered.wait(2)

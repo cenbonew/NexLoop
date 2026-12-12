@@ -17,6 +17,8 @@ def test_application_roles_have_no_business_table_writes(admin,pg):
             for statement in (
                 'update control.nexloop_action_definition_revisions set reason=reason',
                 'delete from control.nexloop_action_definition_revisions',
+                'update control.nexloop_browser_account_source_lockouts set failed_attempts=0',
+                'delete from control.nexloop_browser_account_failure_windows',
             ):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     app.execute(statement)

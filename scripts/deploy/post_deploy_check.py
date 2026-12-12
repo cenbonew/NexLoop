@@ -16,7 +16,7 @@ Checks (each pass or fail, with its evidence as counts, codes and container name
 3. gateway      GET https://<APP_HOST_NAME>:<GATEWAY_HTTPS_PORT>/ answers 200 and http://...:<GATEWAY_REDIRECT_PORT>/ answers 301;
 4. routes       each listed route answers 401 without a session (it exists) and the control route answers 404;
 5. logs         in the last N minutes of each container's log: tick failed, Traceback, UndefinedFunction / 42883, 42P01,
-                dependency_unavailable (counts; any is a failure);
+                dependency_unavailable, structured HTTP defect lines (counts; any is a failure);
 6. database     (with --database-url-file) the lineage in a read-only transaction is exact and its revision is the expected one
                 (nexloop_eios.bootstrap.verify, the doctor's measure; default expectation: this checkout's catalog tail).
 7. clock_skew   (with --database-url-file) the database clock against this host's clock: a few round trips, each estimated at the
@@ -58,6 +58,7 @@ COMPOSE = ROOT / 'deploy/stage/compose.app.example.yaml'
 LOG_PATTERNS = {'tick_failed': re.compile(r'tick failed', re.I), 'traceback': re.compile(r'Traceback \(most recent call last\)'),
                 'undefined_function': re.compile(r'UndefinedFunction|\b42883\b'), 'undefined_table': re.compile(r'UndefinedTable|\b42P01\b'),
                 'dependency_unavailable': re.compile(r'dependency_unavailable')}
+HTTP_LOGGERS = ('nexloop.workbench', 'nexloop.webchat', 'nexloop.commercial', 'nexloop.machine')
 CONTROL_ROUTE = '/api/v1/workbench/post-deploy-check-absent'
 PURGE_PROBE = ('from pathlib import Path; from nexloop_eios.retention import HostPurger; import sys; '
                'socket, key, ca = map(Path, sys.argv[1:]); '
@@ -197,11 +198,25 @@ def check_routes(run, https_base, routes, control):
     return {'pass': not bad and absent == 404, 'routes': got, 'control': {control: absent}, 'failing': bad + ([control] if absent != 404 else [])}
 
 
+def is_http_defect(line):
+    if 'failed' not in line:
+        return False
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(record, dict) or record.get('level') != 'error' or record.get('logger') not in HTTP_LOGGERS:
+        return False
+    event = record.get('event')
+    return isinstance(event, str) and event.endswith(' failed')
+
+
 def check_logs(run, rows, minutes):
     counts = {}
     for r in rows:
         text = run.docker('logs', '--since', f'{minutes}m', r['id'])
         hit = {k: len(p.findall(text)) for k, p in LOG_PATTERNS.items()}
+        hit['http_defect'] = sum(is_http_defect(line) for line in text.splitlines())
         hit = {k: v for k, v in hit.items() if v}
         if hit:
             counts[r['name']] = hit

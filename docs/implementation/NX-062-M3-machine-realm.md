@@ -62,7 +62,7 @@
 - **H2**：`stage_secrets.add_machine_key_peppers` 改用 `_replace_private_durable`：先在同目录写 0600 临时文件并 fsync，再 rename 覆盖目标，最后 fsync 目录。rename 失败时删除临时文件，目标保持原样。
   - 新测试 `test_machine_key_pepper_rotation_replaces_atomically` 在 rename 时模拟崩溃，断言四点：rename 前目标仍是旧内容；临时文件已含旧内容加新版本，并已 fsync；崩溃后目标不变，且没有残留的临时文件；正常重跑后多出一行、权限 0600。
   - 变异检查：改回“先 unlink 再写”，测试变红；去掉 fsync，测试变红。
-  - 文件里已有一个同名的 `_replace_private`，被凭据轮换使用，不 fsync。这个函数不在本条件范围内，没有改动，作为后续项列出。
+  - 凭据轮换使用的 `_replace_private` 也已委托给 `_replace_private_durable`，在替换前 fsync 临时文件，替换后 fsync 父目录。
 - 测试：`test_machine_realm_pg` 和 `test_stage_secrets` 共 36 passed（Node 24，`-n 2`）。
 
 ## 守护测试修复（调度员 2026-11-09，批次 154 本地复现）

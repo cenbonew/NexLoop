@@ -81,6 +81,43 @@ def test_failures_name_containers_and_counts_never_a_log_line():
     assert out['checks']['logs']['hits'] == {f'{PROJECT}-gateway-1': {'traceback': 2}} and 'secret-looking' not in json.dumps(out)
 
 
+def structured_lines(caplog):
+    from nexloop_eios.structured_log import StructuredFormatter
+
+    formatter = StructuredFormatter('api')
+    return '\n'.join(formatter.format(record) for record in caplog.records)
+
+
+@pytest.mark.parametrize('logger', ['nexloop.workbench', 'nexloop.webchat', 'nexloop.machine', 'nexloop.commercial'])
+def test_http_defect_log_counts_only_structured_failures(caplog, logger):
+    import logging
+    from nexloop_eios.unavailable_log import log_failure
+
+    assert log_failure(logger, 'events read', KeyError('synthetic-hidden')) == 500
+    assert log_failure(logger, 'events read', TimeoutError()) == 503
+    log_failure('nexloop.worker', 'events read', KeyError())
+    logging.getLogger(logger).warning('events read failed')
+    logging.getLogger(logger).error('events read failed earlier')
+    out = run(capture(logs={'gateway': structured_lines(caplog)}))
+    assert out['failed'] == ['logs']
+    assert out['checks']['logs']['hits'] == {f'{PROJECT}-gateway-1': {'http_defect': 1}}
+
+
+def test_structured_503_warning_alone_passes(caplog):
+    from nexloop_eios.unavailable_log import log_failure
+
+    assert log_failure('nexloop.workbench', 'events read', TimeoutError()) == 503
+    line = structured_lines(caplog)
+    assert json.loads(line)['event'] == 'events read unavailable'
+    out = run(capture(logs={'gateway': line}))
+    assert out['pass'] and out['checks']['logs']['hits'] == {}
+
+
+def test_plain_text_warning_alone_passes():
+    out = run(capture(logs={'gateway': "WARNING events read failed {'reason': 'TimeoutError'}"}))
+    assert out['pass'] and out['checks']['logs']['hits'] == {}
+
+
 def test_no_container_and_a_docker_failure_fail_closed():
     empty = capture(drop=SERVICES)
     assert run(empty)['checks']['containers']['reason'] == 'no_containers'

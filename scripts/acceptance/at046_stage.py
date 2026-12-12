@@ -87,6 +87,8 @@ EXCLUDED = {
     # X7 third round S8 (release 38): the two timers below wrote these in the window while nothing of the experiment touched them.
     'control.nexloop_alert_events': 'the alert evaluator appends a fired or resolved rule event each tick (NX-030), whether an experiment runs or not',
     'runtime.nexloop_retention_sweeps': 'the retention keeper records each class sweep it ran (0129/0140), whether an experiment runs or not',
+    'runtime.nexloop_alert_snapshots': 'the alert evaluator takes and consumes a real snapshot on its periodic tick (0452), whether an experiment runs or not',
+    'runtime.nexloop_alert_evaluation_runs': 'the alert evaluator records each evaluation outcome and prunes old runs (0452), whether an experiment runs or not',
 }
 # The owner's own governance Actions of AT-046 and X7 (strategies, experiments, reports, the shadow copy switch, simulation worlds and
 # twins) leave a governed Action claim in world real under the owner's human principal. Those claims are the acceptance's own steps,

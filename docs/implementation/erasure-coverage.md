@@ -185,6 +185,7 @@
 5. **会话、事件中的 `principal_id`。**
    - 第二批和第三批已经把会话和 native web 事件中的 principal 改成假名。浏览器账号本身（身份层，EIOS 的 identity 表）不在本工作线范围内，账号是否随 Consumer 擦除一起删除，需要负责人决定。
    - 推荐：Consumer 擦除时停用这个客户账号，账号删除走身份层自己的流程。
+   - Consumer 擦除不触及 `control.nexloop_browser_account_source_lockouts` 和 `control.nexloop_browser_account_failure_windows`，因为两表记录账号的登录状态，由身份层管理。
 6. **`runtime.nexloop_commitments` 登记行改为删除。**
    - 推荐：删除。Formal 承诺对象保留，并已去掉原 id；登记行只是 dedupe 和 intent 的副本。
    - 风险：如果以后某个读取方依赖“已擦除 Consumer 的承诺登记行”，它会读不到。现有测试没有发现这样的读取方。
@@ -205,6 +206,8 @@
 | 表 | 处理 | 说明 |
 |---|---|---|
 | `control.nexloop_browser_accounts` | 改写 | 停用；口令哈希与历史清空；用户名（列与 payload）与邮箱（payload）改为 `erased-` 假名（E1=A）；会话 epoch +1 |
+| `control.nexloop_browser_account_source_lockouts` | 删除 | 成员擦除台账写入时，0469 触发器在同一事务删除该成员账号的全部来源锁定行（含 `source_digest`） |
+| `control.nexloop_browser_account_failure_windows` | 删除 | 成员擦除台账写入时，0469 触发器在同一事务删除该成员账号的全部登录失败窗口 |
 | `control.nexloop_browser_subjects` | 改写 | payload status 置为 disabled（0198、0334 的第二道保险） |
 | `control.nexloop_browser_sessions`、`authz.nexloop_browser_token_realms` | 删除 | 该 subject 的会话及其令牌定位行 |
 | `control.nexloop_workbench_invitations` | 删除 / 改写 | 该 subject 接受的邀请删除；它签发的保留，只清 `issuer_source`（E2） |

@@ -63,6 +63,8 @@ def test_the_experiment_allocations_are_in_the_propagation(db):
     assert 'control.nexloop_experiment_allocations' in written(db.execute(ERASURE_BODIES).fetchone()[0])
 
 
+# New persistent columns, including columns outside these historical names, are also checked by
+# test_every_new_column_has_an_erasure_disposition in the member coverage suite.
 # Batch 4 (L6 review of batch 3): the Consumer is not only a consumer_id. Every table with a column that may hold a principal, an actor
 # or a reference to a person is written by the erasure or listed here with the reason it needs none. The whole-database search
 # (tests/test_erasure_whole_database_pg.py) is the backstop for what no column name tells.

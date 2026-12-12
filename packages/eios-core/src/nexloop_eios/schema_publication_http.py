@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -35,6 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 _UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _KEY = re.compile(r'[A-Za-z0-9._~-]{16,160}')
@@ -103,7 +103,6 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
     if not callable(ports_for_browser):
         raise ValueError('governed browser ports required')
     routes = APIRouter(prefix=prefix)
-    log = logging.getLogger('nexloop.workbench')
     origin = urlsplit(config.origin)
 
     def error(code, status, trace_id=None):
@@ -118,7 +117,7 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
             raise PermissionError()
         store = getattr(request.app.state, store_attribute, None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         sessions = BrowserSessionService(store, store, application_id=config.application_id, operator=op)
         session = sessions.inspect(request.cookies.get(cookie, ''))
@@ -147,13 +146,16 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
         except Exception as failure:
             if type(failure).__name__ in ('ActionAuthorizationDenied', 'AuthorizationFactDenied'):
                 return error('forbidden', 403)
-            # The 503 leaves a trace (request id = the answer's trace_id, the route, the exception type and SQLSTATE), never a value: the
-            # stage lock timeout of 2026-11-11 (55P03, the tenant row behind an alert evaluation) left none.
+            # The answer leaves a trace (request id = the answer's trace_id, the route, the exception types, raising line and SQLSTATE),
+            # never a value: the stage lock timeout of 2026-11-11 (55P03, the tenant row behind an alert evaluation) left none. An outage
+            # answers 503, a defect 500 (nexloop_eios.unavailable_log).
             trace_id = str(uuid.uuid4())
-            log.warning(
-                'schema publication unavailable %s',
-                {'request_id': trace_id, 'method': method, 'exception': type(failure).__name__, 'sqlstate': getattr(failure, 'sqlstate', None)},
-            )
+            constraints = ('nexloop_schema_publications_pkey',) if 'idempotency_key' in arguments else ()
+            status = log_failure('nexloop.workbench', 'schema publication', failure, request_id=trace_id, method=method, intent_constraints=constraints)
+            if status == 409:
+                return error('conflict', 409, trace_id)
+            if status == 500:
+                return error('internal_error', 500, trace_id)
             return error('unavailable', 503, trace_id)
 
     async def body_of(request, allowed, required):

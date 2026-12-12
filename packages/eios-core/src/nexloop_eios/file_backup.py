@@ -30,13 +30,15 @@ read from these files, nor restic's own output, is printed; the result line hold
 
     nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root D --staging-root D
         --repository-file F --password-file F [--environment-file F] [--repo repo1|repo2] [--key-ref LABEL] [--restic BIN]
-        [--s3-bucket-lookup auto|dns|path] [--cacert F]
+        [--s3-bucket-lookup auto|dns|path] [--cacert F] [--expected-repo-id ID]
 
 ``--s3-bucket-lookup`` (repo2 on TOS, activation run sheet 2026-10-18): restic's ``-o s3.bucket-lookup=`` for an S3 store that
 answers path-style requests with an error; ``dns`` is virtual-hosted addressing (<bucket>.<endpoint>). Omitted: restic's default.
 
 ``--cacert`` (repo1 over DATA_HOST's rest-server, owner 2026-10-27): restic's ``--cacert``, the stage CA bundle the server certificate
 must chain to; restic then trusts it alone, not the system roots.
+
+HTTPS NAS repo2 requires its own ``--cacert`` and ``--expected-repo-id`` (the complete restic repository ID).
 """
 import argparse
 import hashlib
@@ -373,6 +375,39 @@ def _restic(restic, arguments, *, repository_file, password_file, environment, c
                           cwd=cwd, env=environment, capture_output=True, text=True, timeout=timeout)
 
 
+class NotRepo2(ValueError):
+    pass
+
+
+class Repo2ConfigUnavailable(ValueError):
+    pass
+
+
+class Repo2IdentityMismatch(ValueError):
+    pass
+
+
+def verify_nas_repo2(run, restic, common, *, location, cacert, expected_repo_id, s3_bucket_lookup):
+    """Check the pinned repository with the same connection used for the subsequent operation."""
+    if (not location.startswith('rest:https://') or cacert is None or not Path(cacert).is_file() or not Path(cacert).stat().st_size
+            or not _SHA256.fullmatch(expected_repo_id or '') or s3_bucket_lookup is not None):
+        raise NotRepo2('unrecognized repo2 configuration')
+    try:
+        config = run(restic, ['cat', 'config'], **common)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Repo2ConfigUnavailable('cannot read repo2 config') from error
+    if config.returncode:
+        raise Repo2ConfigUnavailable('cannot read repo2 config')
+    try:
+        identity = json.loads(config.stdout)
+    except ValueError:
+        raise Repo2ConfigUnavailable('invalid repo2 config') from None
+    if not isinstance(identity, dict) or not isinstance(identity.get('id'), str) or not _SHA256.fullmatch(identity['id']):
+        raise Repo2ConfigUnavailable('missing or invalid repo2 id')
+    if identity['id'] != expected_repo_id:
+        raise Repo2IdentityMismatch('repo2 identity mismatch')
+
+
 def _snapshot_id(stdout):
     for line in reversed(stdout.splitlines()):
         try:
@@ -418,15 +453,22 @@ def _clear_cache(cache_dir):
 
 
 def run_file_backup(*, kind, recorder_conninfo, source_root, staging_root, repository_file, password_file, environment_file=None,
-                    repo='repo1', key_ref=None, restic='restic', s3_bucket_lookup=None, cacert=None, cache_dir=None, additional_source_roots=()):
+                    repo='repo1', key_ref=None, restic='restic', s3_bucket_lookup=None, cacert=None, expected_repo_id=None, cache_dir=None, additional_source_roots=()):
     if kind not in KINDS or repo not in ('repo1', 'repo2') or (key_ref is not None and not _LABEL.fullmatch(key_ref)) \
             or (s3_bucket_lookup is not None and s3_bucket_lookup not in BUCKET_LOOKUPS) or (cacert is not None and not Path(cacert).is_file()):
         raise BackupUnavailable('file backup arguments invalid')
     manifest_kind = KINDS[kind]
-    # The repository location and the password stay in their files; reading them here only proves they are private.
-    read_private_text(repository_file, maximum=4096)
+    location = read_private_text(repository_file, maximum=4096)
     read_private_text(password_file, maximum=4096)
-    environment = _environment(environment_file)
+    nas = repo == 'repo2' and (location.startswith('rest:') or cacert is not None or expected_repo_id is not None)
+    if expected_repo_id is not None and not nas:
+        raise NotRepo2('unexpected repo2 identity option')
+    environment = _environment(None if nas else environment_file)
+    common = {'repository_file': repository_file, 'password_file': password_file, 'environment': environment,
+              'options': (('-o', 's3.bucket-lookup=' + s3_bucket_lookup) if s3_bucket_lookup else ()) + (('--cacert', str(cacert)) if cacert else ())}
+    if nas:
+        verify_nas_repo2(_restic, restic, common, location=location, cacert=cacert, expected_repo_id=expected_repo_id,
+                         s3_bucket_lookup=s3_bucket_lookup)
     _private_directory(staging_root)
     additional_source_roots = tuple(additional_source_roots)
     source_roots = (source_root, *additional_source_roots)
@@ -455,8 +497,6 @@ def run_file_backup(*, kind, recorder_conninfo, source_root, staging_root, repos
             stream.write(body)
             stream.flush()
             os.fsync(stream.fileno())
-        common = {'repository_file': repository_file, 'password_file': password_file, 'environment': environment,
-                  'options': (('-o', 's3.bucket-lookup=' + s3_bucket_lookup) if s3_bucket_lookup else ()) + (('--cacert', str(cacert)) if cacert else ())}
         # --retry-lock: repo2's daily maintenance (APP_HOST) and DATA_HOST's (repo1) prune under the exclusive lock; a round waits for it
         # instead of recording a failed row.
         # With a cache (--cache-dir, the unit's own 0700 directory; restic keeps the repository's files there as they are, encrypted)
@@ -518,6 +558,7 @@ def main(argv=None):
     parser.add_argument('--restic', default='restic')
     parser.add_argument('--s3-bucket-lookup', choices=BUCKET_LOOKUPS)
     parser.add_argument('--cacert', type=Path)
+    parser.add_argument('--expected-repo-id')
     parser.add_argument('--cache-dir', type=Path)
     args = parser.parse_args(argv)
     try:
@@ -525,7 +566,7 @@ def main(argv=None):
                                  source_root=args.source_root, staging_root=args.staging_root, repository_file=args.repository_file,
                                  password_file=args.password_file, environment_file=args.environment_file, repo=args.repo,
                                  key_ref=args.key_ref, restic=args.restic, s3_bucket_lookup=args.s3_bucket_lookup, cacert=args.cacert,
-                                 cache_dir=args.cache_dir, additional_source_roots=args.additional_source_root)
+                                 expected_repo_id=args.expected_repo_id, cache_dir=args.cache_dir, additional_source_roots=args.additional_source_root)
     except Exception as error:
         print(json.dumps({'ok': False, 'error': type(error).__name__}))
         return 1

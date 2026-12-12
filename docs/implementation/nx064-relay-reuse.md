@@ -202,3 +202,26 @@ git diff --check
 PG 测试以两种目录对象的完整字段分别调用新旧 get() 路径。配置允许和 relay-source-v1 派生允许时，两份签名均交给数据库验证，再比较返回对象及签名载荷中除各项 expires_at 外的全部字段，并要求新路径逐目标回退次数为零。无权且无派生时，要求两条路径抛出相同类型的授权异常。进程内计数器在实际调用单目标回退前递增。本轮六例均在 initdb 的 shmget 处遇到 EPERM，PG 对照结果为 not measured。
 
 **调度复核实测（12 月 7 日，Task 21）。** 开发机 PostgreSQL 18 上六个新旧路径对照用例 6 passed；连同引用对象读取模块的测试共 17 个文件 **171 passed**（`-n 3`，无 skip/xfail）。
+
+## 单条 relay 消息按调用点和租户规模剖析
+
+在能启动 PostgreSQL 18 的测试机，从仓库根目录用同一解释器串行运行两档。每次 pytest 都使用自己的临时集群。可在循环中加入第三档，例如 16。设置 `PY` 为项目已有测试解释器，若 PG 不在 fixture 默认位置，再指定 `NEXLOOP_TEST_PG_BIN`。
+
+```sh
+export PYTHONPATH=packages/eios-core/src
+node=tests/test_load_chain_pg.py::test_the_load_relay_binds_message_runs_with_context_v6_when_given_the_strategy
+capture=$(mktemp)
+for customers in 2 8; do
+  NEXLOOP_RELAY_PROFILE_CUSTOMERS=$customers "$PY" -m pytest -n 3 -rP "$node" >> "$capture" || { cat "$capture"; exit 1; }
+done
+"$PY" scripts/relay_profile.py "$capture"
+```
+
+每档只计第一条入队消息。前两个客户的合成输入固定，其他客户按固定种子装载。表中的 `enrolled` 是本次装载后返回 active 的客户数，`pre-existing objects` 是处理前该租户 real 世界的 `ontology.objects` 实际行数，包含装配对象。第二条消息用于原有 v6 回归，位于两个统计窗口之外。未设置规模变量时，原节点仍按两个客户运行并打印客户端明细。
+
+- 捕获文件内的 `sql_timings[step].by_caller` 按累计 execute 墙钟耗时降序列出 SQL 条数和毫秒数。`slowest` 按单次 execute 耗时列出该步骤最慢的五次调用，同一位置可以重复。位置来自项目代码栈，同一位置发出的不同 SQL 归在一起。`context_sql_by_caller`、`identical_call_groups`、`steps_by_time`、`client_sql`、`total_ms` 仍按原口径输出。探针只输出位置、函数签名与度量。
+- 显式指定规模时，fixture 只给临时数据库中新建的 API 角色会话配置 `track_functions=all`。消息前后逐一让 relay 池内的连接提交待上报统计，从独立的 autocommit 管理连接读取 `pg_stat_user_functions`，按函数签名作差。准备数据、认证、刷新和读取统计均在消息计时之外。表中最后一列是整条消息的函数自身耗时合计，在三个步骤行中重复显示。`function_times` 列出调用次数、含子调用的 `total_ms` 和排除被跟踪子调用的 `self_ms`。嵌套函数的 total 有重叠。
+- 先在各档对照 SQL 条数、各调用点的累计和单次耗时，再看整条消息的函数 self 排名。若相近条数下少数调用点和派生函数随规模变慢，可据此定位下一次验证。若各处平均每次 execute 耗时接近，则观察到的开销分布较均匀。execute 墙钟包含客户端适配、传输、数据库执行与等待。函数统计覆盖可跟踪的用户函数，内联 SQL 函数、普通 SQL 执行和部分内部触发器缺少独立计时。两种读数相减无法得到纯网络时延，也无法将某个函数的整条消息累计值归给单一调用点。
+- 步骤墙钟还包括 Python 工作、取结果及探针记账。SQL 条数沿用显式 Cursor.execute 口径。耗时只打印，`context_prepare` 的结构预算仍为 ≤143 条。每档为单条样本。**开发机上的探针不能解释 CI 主机上的倍数差**，跨机判断需要 CI 主机在同一版本、规模和探针下的样本。
+
+实测对照表待调度在沙箱外运行后回填。

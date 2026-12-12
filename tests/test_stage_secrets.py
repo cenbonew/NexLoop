@@ -578,6 +578,41 @@ def test_machine_key_pepper_rotation_replaces_atomically(tree, tmp_path, monkeyp
     assert oct(target.stat().st_mode)[-3:] == '600' and not list(target.parent.glob('.machine-key-peppers*'))
 
 
+@pytest.mark.parametrize('crash_at_rename', [True, False], ids=['rename-error', 'success'])
+def test_replace_private_is_durable(tmp_path, monkeypatch, crash_at_rename):
+    target = tmp_path / 'token'
+    target.touch(mode=0o600)
+    target.write_text('old')
+    synced = []
+    real_fsync, real_replace = S.os.fsync, S.os.replace
+
+    def record_sync(fd):
+        real_fsync(fd)
+        synced.append(S.os.fstat(fd).st_ino)
+
+    def replace(source, destination):
+        assert destination == target
+        assert source.read_text() == 'new'
+        assert stat.S_IMODE(source.stat().st_mode) == 0o600
+        assert synced == [source.stat().st_ino]
+        if crash_at_rename:
+            raise OSError('simulated crash at rename')
+        real_replace(source, destination)
+
+    monkeypatch.setattr(S.os, 'fsync', record_sync)
+    monkeypatch.setattr(S.os, 'replace', replace)
+    if crash_at_rename:
+        with pytest.raises(OSError, match='simulated crash at rename'):
+            S._replace_private(target, 'new')
+        assert target.read_text() == 'old'
+    else:
+        S._replace_private(target, 'new')
+        assert synced == [target.stat().st_ino, tmp_path.stat().st_ino]
+        assert target.read_text() == 'new'
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_the_browser_registration_carries_the_reset_completion_rate_policy():
     entries = S.browser_entries(browser_application_id='webchat', workbench_application_id='workbench', seal_digest='a' * 64)
     assert [p['action'] for p in entries['browser_rate_policies']] == ['local_login', 'password_reset_complete', 'invitation_accept', 'oidc_start']

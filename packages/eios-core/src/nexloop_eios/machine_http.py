@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from nexloop_eios import machine_keys as K
+from nexloop_eios.unavailable_log import log_failure
 
 PREFIX = '/machine/v1'
 CONCURRENCY = 8
@@ -46,6 +47,17 @@ def _error(code, status, headers=None):
         status_code=status,
         headers={'Cache-Control': 'no-store', **(headers or {})},
     )
+
+
+def _failed(failure, what, *, intent_constraints=()):
+    """An identified intent collision returns 409 conflict. Otherwise 503 unavailable for an outage or business refusal, 500 internal_error for a defect
+    (e.g. a missing function). Logged by type, raising line and SQLSTATE only (nexloop_eios.unavailable_log)."""
+    status = log_failure('nexloop.machine', what, failure, intent_constraints=intent_constraints)
+    if status == 409:
+        return _error('conflict', 409)
+    if status == 500:
+        return _error('internal_error', 500)
+    return _error('unavailable', 503)
 
 
 def router(*, peppers_for, pool_for, signer_for=lambda request: None):
@@ -75,8 +87,8 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                 if version is not None and version in peppers.versions:
                     digest = K.digest(key, peppers, version).hex()
                 result = db.execute('select authz.nexloop_machine_admit(%s,%s)', (key.prefix_id, digest)).fetchone()[0]
-        except psycopg.Error:
-            return None, _error('unavailable', 503)  # any database failure: never admitted, never a 500
+        except psycopg.Error as failure:
+            return None, _failed(failure, 'machine admit')  # never admitted; a defect is 500 in the realm's envelope, never a trace
         if not isinstance(result, dict):
             return None, _error('unavailable', 503)  # admission gave no verdict: fail closed
         status = result.get('status')
@@ -105,8 +117,8 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                     listed = db.execute('select authz.nexloop_machine_capability_list(%s,%s)', credential).fetchone()[0]
             except psycopg.errors.InsufficientPrivilege:
                 return _error('unauthenticated', 401)  # revoked or expired between the two statements
-            except psycopg.Error:
-                return _error('unavailable', 503)
+            except psycopg.Error as failure:
+                return _failed(failure, 'machine capabilities')
             return JSONResponse({'capabilities': listed}, headers={'Cache-Control': 'no-store'})
         finally:
             gate.release()
@@ -185,8 +197,8 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
                     'not_permitted' if 'not_permitted' in (refused.diag.message_primary or '') else 'unauthenticated',
                     403 if 'not_permitted' in (refused.diag.message_primary or '') else 401,
                 )
-            except psycopg.Error:
-                return _error('unavailable', 503)
+            except psycopg.Error as failure:
+                return _failed(failure, 'machine read')
             return JSONResponse(value, headers={'Cache-Control': 'no-store'})
         finally:
             gate.release()
@@ -206,7 +218,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             and not _refused(body['params'])
         )
 
-    def _write_error(error):
+    def _write_error(error, body):
         message = getattr(error.diag, 'message_primary', None) or ''
         code = message.split(': ', 1)[1] if message.startswith('machine write: ') or message.startswith('object note: ') else None
         state = getattr(error, 'sqlstate', None)
@@ -224,7 +236,12 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             if code in ('not_permitted', 'approval_policy_required'):
                 return _error(code, 403)
             return _error('unauthenticated', 401)
-        return _error('unavailable', 503)
+        constraints = ()
+        if body is not None:  # GET /intents also uses _write
+            constraints = ('nexloop_machine_intents_pkey',)
+            if 'prepare_digest' in body:
+                constraints += ('nexloop_action_claims_pkey',)
+        return _failed(error, 'machine write', intent_constraints=constraints)
 
     def _write(request, body, run):
         if not gate.acquire(blocking=False):
@@ -238,7 +255,7 @@ def router(*, peppers_for, pool_for, signer_for=lambda request: None):
             except psycopg.Error as error:
                 if isinstance(error, (psycopg.OperationalError, psycopg.InterfaceError)):
                     return _error('unavailable', 503)
-                return _write_error(error)
+                return _write_error(error, body)
             return JSONResponse(value, status_code=status, headers={'Cache-Control': 'no-store'})
         finally:
             gate.release()

@@ -10280,7 +10280,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:nexloop:contracts:v1:machine-error",
         "title": "machine-error",
-        "description": "NX-062 M3 (ADR-041 §2.5, threat review T-11): every refusal of the machine_key realm (/machine/v1/*). A fixed code only - never a value of the request, a key, a digest or an internal identifier; retryable is true for 429 and 503 only, and a 429 also carries the Retry-After header. Codes: unauthenticated (401: no machine key, another credential, an unknown, revoked or expired key or one of a deactivated client - one answer for all), query_not_allowed (400: a query string is never accepted, so a key never travels in a URL), rate_limited (429), rate_policy_missing (503: no rate policy is published, the realm is closed, never unlimited), unavailable (503: no pepper file or no database) busy (503: the process's machine concurrency limit), invalid_request (422: a body that is not exactly {verb, params}, an unknown parameter, or any field naming an identity - tenant, world, actor, principal, subject, on_behalf_of, client), not_permitted (403: the verb is outside the key's scope, not current in the allowlist, or not granted to the client) and not_found (404: an object that does not exist, is of another tenant or world, outside the grant's types, or whose Consumer is being erased - one answer for all, NX-062 M4a). NX-062 M5c write codes: intent_conflict, intent_committed and digest_mismatch (409: the same intent with other content, an intent already finished, a prepare digest or parameters that do not match), prepare_expired (410), note_limit and note_limit_policy_missing (429 with Retry-After: the machine note caps, W3), approval_policy_required (403: an effect capability without an approval policy). message is a fixed display text. NexLoop target contract.",
+        "description": "NX-062 M3 (ADR-041 §2.5, threat review T-11): every refusal of the machine_key realm (/machine/v1/*). A fixed code only - never a value of the request, a key, a digest or an internal identifier; retryable is true for 429 and 503 only, and a 429 also carries the Retry-After header. Codes: unauthenticated (401: no machine key, another credential, an unknown, revoked or expired key or one of a deactivated client - one answer for all), query_not_allowed (400: a query string is never accepted, so a key never travels in a URL), rate_limited (429), rate_policy_missing (503: no rate policy is published, the realm is closed, never unlimited), unavailable (503: a dependency is unavailable, including a missing pepper file or database, or a business or control check fails closed without a more specific response, including a root ValueError, KeyError, TypeError or AttributeError (or subclass) wrapped at any level by a type whose name or base class name ends in Unavailable), busy (503: the process's machine concurrency limit), invalid_request (422: a body that is not exactly {verb, params}, an unknown parameter, or any field naming an identity - tenant, world, actor, principal, subject, on_behalf_of, client), not_permitted (403: the verb is outside the key's scope, not current in the allowlist, or not granted to the client) and not_found (404: an object that does not exist, is of another tenant or world, outside the grant's types, or whose Consumer is being erased - one answer for all, NX-062 M4a). NX-062 M5c write codes: intent_conflict, intent_committed and digest_mismatch (409: the same intent with other content, an intent already finished, a prepare digest or parameters that do not match), prepare_expired (410), note_limit and note_limit_policy_missing (429 with Retry-After: the machine note caps, W3), approval_policy_required (403: an effect capability without an approval policy). internal_error (500, not retryable: an unhandled programming or SQL defect, such as a missing database function). message is a fixed display text. NexLoop target contract.",
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -10310,7 +10310,8 @@
               "note_limit",
               "note_limit_policy_missing",
               "limit",
-              "approval_policy_required"
+              "approval_policy_required",
+              "internal_error"
             ]
           },
           "message": {
@@ -16041,7 +16042,7 @@
     "evolution-evaluation-report.schema.json": "ba73327b1ee9d06d493543935c355764d90d893c71a8af791aff436d2cb6369e",
     "experiment-registration.schema.json": "c8f53e0626a304318afc1ea7fb9dcb9e8d218f98e908b98e646937fe38d30dc0",
     "machine-capabilities.schema.json": "3cef5da33e4e23b9f02f129af1c8285dd45c4398b9724600d10254bbacba9262",
-    "machine-error.schema.json": "cda4f9e66031e95269889d5adcb982b8df500d1a750f8f922b3794ace6cb58d7",
+    "machine-error.schema.json": "f50342840f6def4b35c327d518b7116b681e22271d7f112d3407855b4a82f2f3",
     "machine-intent.schema.json": "612acfd694fb80c0aa703bb6d8d2358ed175c983a3c3b65986409e2feac86c01",
     "machine-prepare.schema.json": "e5ae0e550692cee164a031fda24a14956e476842c2a14df7a4c07011faaf7f82",
     "machine-read-commitment-list.schema.json": "f54f7b1901495f1a7ebd3cf798d9d7737abe261b02264259f215fbbc2f5ba3e6",

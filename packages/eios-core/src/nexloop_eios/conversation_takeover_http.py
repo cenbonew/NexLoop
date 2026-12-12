@@ -16,7 +16,7 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
-from nexloop_eios.unavailable_log import log_unavailable
+from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure
 
 
 def router(config, *, backend_for):
@@ -38,7 +38,7 @@ def router(config, *, backend_for):
             raise PermissionError()
         store = getattr(request.app.state, 'browser_store', None)
         if store is None:
-            raise RuntimeError()
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         session = BrowserSessionService(store, store, application_id=config.application_id, operator=op).inspect(request.cookies.get(COOKIE, ''))
         backend = backend_for(request)
@@ -62,7 +62,8 @@ def router(config, *, backend_for):
         except (PermissionError, psycopg.errors.InsufficientPrivilege):
             return error('forbidden', 403)
         except Exception as failure:
-            log_unavailable('nexloop.workbench', 'conversation takeover state', failure)
+            if log_failure('nexloop.workbench', 'conversation takeover state', failure) == 500:
+                return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 
     return routes

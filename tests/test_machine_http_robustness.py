@@ -1,5 +1,6 @@
-"""The machine_key realm never answers 500 (machine_http): a deeply nested body is refused 422 before anything recurses over it, and a
-database failure or a missing admission verdict is 503, never an unhandled error. No PostgreSQL: the pool is a stub. Keys are generated
+"""The machine_key realm never answers an unhandled error (machine_http): a deeply nested body is refused 422 before anything recurses
+over it; a database outage or a missing admission verdict is 503 (retryable), a database error that is a defect (a missing function, a
+malformed value) is 500 internal_error (not retryable), both in the realm's envelope. No PostgreSQL: the pool is a stub. Keys are generated
 at run time."""
 import psycopg
 import pytest
@@ -102,28 +103,45 @@ def test_depth_within_the_cap_is_still_read_and_identity_is_found_at_any_level()
         assert len(pool.connections) == 1
 
 
-ADMISSION_FAILURES = [
+ADMISSION_OUTAGES = [
     None,                                              # the admission function gave no verdict
     'ok',                                              # ... or one that is not an object
-    psycopg.errors.UndefinedFunction('gone'),          # a database error that is not a connection error
-    psycopg.errors.InsufficientPrivilege('denied'),
     psycopg.errors.QueryCanceled('timeout'),
     psycopg.OperationalError('down'),
+    psycopg.errors.ReadOnlySqlTransaction('read only'),
+    psycopg.errors.IdleInTransactionSessionTimeout('idle timeout'),
+    psycopg.errors.InsufficientPrivilege('denied'),  # SQL failed closed
+]
+ADMISSION_DEFECTS = [
+    psycopg.errors.UndefinedFunction('gone'),          # a database error that is not an outage
+    psycopg.errors.InvalidTextRepresentation('synthetic-malformed-value'),
 ]
 
 
-@pytest.mark.parametrize('admit', ADMISSION_FAILURES, ids=lambda a: type(a).__name__ if isinstance(a, Exception) else repr(a))
-def test_admission_failure_is_503_on_every_route(admit):
-    pool = _Pool(admit, then={'never': 'reached'})
+def _every_route(pool):
     with client(pool) as c:
         h = bearer()
-        answers = [
+        return [
             c.get('/machine/v1/capabilities', headers=h),
             c.post('/machine/v1/read', headers=h, json={'verb': 'object.get', 'params': {}}),
             c.post('/machine/v1/prepare', headers=h, json={'capability': 'object.note', 'intent_id': 'intent-00000001', 'params': {}}),
             c.get('/machine/v1/intents/intent-00000001', headers=h),
         ]
-    for answer in answers:
+
+
+@pytest.mark.parametrize('admit', ADMISSION_DEFECTS, ids=lambda a: type(a).__name__)
+def test_admission_defect_is_500_on_every_route(admit):
+    pool = _Pool(admit, then={'never': 'reached'})
+    for answer in _every_route(pool):
+        refused(answer, 500, 'internal_error')
+        assert answer.json()['retryable'] is False and 'gone' not in answer.text and 'synthetic-malformed-value' not in answer.text
+    assert all(len(connection.seen) == 2 for connection in pool.connections)  # nothing ran after admission failed
+
+
+@pytest.mark.parametrize('admit', ADMISSION_OUTAGES, ids=lambda a: type(a).__name__ if isinstance(a, Exception) else repr(a))
+def test_admission_outage_is_503_on_every_route(admit):
+    pool = _Pool(admit, then={'never': 'reached'})
+    for answer in _every_route(pool):
         refused(answer, 503, 'unavailable')
         assert answer.json()['retryable'] is True
     assert all(len(connection.seen) == 2 for connection in pool.connections)  # nothing ran after admission failed
@@ -138,9 +156,12 @@ def test_unknown_verdict_is_401_and_rate_limit_without_retry_after_is_still_429(
         assert refused(c.get('/machine/v1/capabilities', headers=bearer()), 429, 'rate_limited').headers['retry-after'] == '7'
 
 
-@pytest.mark.parametrize('error', [psycopg.errors.UndefinedFunction('gone'), psycopg.errors.QueryCanceled('timeout')])
-def test_database_error_after_admission_is_503(error):
+@pytest.mark.parametrize(
+    ('error', 'status', 'code'),
+    [(psycopg.errors.UndefinedFunction('gone'), 500, 'internal_error'), (psycopg.errors.QueryCanceled('timeout'), 503, 'unavailable')],
+)
+def test_database_error_after_admission_is_500_for_a_defect_and_503_for_an_outage(error, status, code):
     with client(_Pool({'status': 'ok'}, then=error)) as c:
         h = bearer()
-        refused(c.get('/machine/v1/capabilities', headers=h), 503, 'unavailable')
-        refused(c.post('/machine/v1/read', headers=h, json={'verb': 'object.get', 'params': {}}), 503, 'unavailable')
+        refused(c.get('/machine/v1/capabilities', headers=h), status, code)
+        refused(c.post('/machine/v1/read', headers=h, json={'verb': 'object.get', 'params': {}}), status, code)

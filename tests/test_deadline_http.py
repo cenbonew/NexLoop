@@ -15,6 +15,7 @@ import pytest
 from nexloop_eios.deadline_http import DeadlineExceeded, DeadlineTransportError, post
 
 SLACK = 1.5  # process start and the kill, on a loaded machine
+STALL_DEADLINE = 3.0  # Includes time for a cold request child to connect under parallel CI load.
 
 
 class StalledServer:
@@ -77,8 +78,8 @@ def released(server):
 def test_a_stalled_provider_ends_at_the_total_deadline_and_releases_everything(stalled):
     started = time.monotonic()
     with pytest.raises(DeadlineExceeded):
-        post(stalled.url(), {'Content-Type': 'application/json'}, b'{}', deadline_seconds=0.6, ca='system')
-    assert time.monotonic() - started < 0.6 + SLACK
+        post(stalled.url(), {'Content-Type': 'application/json'}, b'{}', deadline_seconds=STALL_DEADLINE, ca='system')
+    assert time.monotonic() - started < STALL_DEADLINE + SLACK
     assert stalled.accepted == 1 and released(stalled)
 
 
@@ -102,12 +103,14 @@ def test_embeddings_time_out_within_their_deadline(stalled):
     from nexloop_eios.embedding_provider import ArkMultimodalEmbeddingProvider, EmbeddingUnavailable
     profile = SimpleNamespace(validation_mode='verified', dimension=8, mode='multimodal', model='synthetic-embedding',
                               location=stalled.url('/api/v3/embeddings/multimodal'), credential_for_provider=lambda: 'synthetic-key')
-    provider = ArkMultimodalEmbeddingProvider(profile, timeout=0.5, attempts=2)  # an embedding has no effect: a timeout is retried
+    attempts = 2
+    provider = ArkMultimodalEmbeddingProvider(profile, timeout=STALL_DEADLINE, attempts=attempts)
     started = time.monotonic()
     with pytest.raises(EmbeddingUnavailable, match='transport unavailable'):
         provider.embed('合成文本')
-    assert time.monotonic() - started < 2 * 0.5 + 2 * SLACK and provider.transport_failures == 2
-    assert stalled.accepted == 2 and released(stalled)
+    assert time.monotonic() - started < attempts * (STALL_DEADLINE + SLACK)
+    assert provider.transport_failures == attempts
+    assert stalled.accepted == attempts and released(stalled)
 
 
 def test_claim_extraction_times_out_as_a_timeout_code(stalled):

@@ -221,3 +221,32 @@ def test_customer_cookie_is_refused_and_roles_bound_the_workbench_writes(commitm
         held=act(client,csrf,'set_budget',EVOLUTION_BUDGET)
         assert held.status_code==409 and held.json()['details']=={'reason':'budget_loosen_requires_approval'},held.text
     assert admin.execute("select count(*) from control.nexloop_budget_limits where budget_kind='evolution'").fetchone()==(0,)
+
+
+def test_active_claim_conflict_then_replay(workbench, admin, monkeypatch):
+    """A second application submits the same intent between the winner's reservation and execution."""
+    from nexloop_eios import goal_controls
+
+    with workbench['app']() as first, workbench['app']() as second:
+        csrf = session(first, workbench['identity'])
+        second.cookies.update(first.cookies)
+        key = 'wb-control-concurrent'
+        body = {'scope_kind': 'tenant', 'scope_ref': '*', 'paused': True, 'reason': 'test'}
+        reserve = goal_controls.govern_published_action
+        conflicts = []
+
+        def interleave(*args, **kwargs):
+            permit = reserve(*args, **kwargs)
+            monkeypatch.setattr(goal_controls, 'govern_published_action', reserve)
+            conflicts.append(act(second, csrf, 'set_control', body, key=key))
+            return permit
+
+        monkeypatch.setattr(goal_controls, 'govern_published_action', interleave)
+        winner = act(first, csrf, 'set_control', body, key=key)
+        assert winner.status_code == 200, winner.text
+        loser, = conflicts
+        assert loser.status_code == 409 and loser.json()['code'] == 'conflict', loser.text
+        replay = act(second, csrf, 'set_control', body, key=key)
+        assert replay.status_code == 200 and replay.json()['replayed'] is True
+        assert replay.json()['outcome_id'] == winner.json()['outcome_id']
+        assert admin.execute('select count(*) from control.nexloop_control_events where intent_id=%s', ('workbench-' + key,)).fetchone() == (1,)

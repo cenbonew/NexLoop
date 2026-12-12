@@ -54,8 +54,21 @@ def test_an_erasure_of_a_revoked_owner(owners, admin):
     admin.execute("""insert into control.nexloop_workbench_reset_codes(tenant_id,request_id,target_principal,target_subject,code_hmac,issued_by_principal,
         issued_by_subject,issued_at,expires_at,state,revoked_reason) values(%s,'old-code',%s,%s,%s,%s,%s,clock_timestamp(),clock_timestamp()+interval '30 minutes','revoked','member_changed')""",
                   (TENANT, t['principal_id'], t['subject_id'], W.digest(key, W.RESET, TENANT, W.new_code()), c['owner_member']['principal_id'], c['owner_member']['subject_id']))
+    # Distinct account rows prove that erasing this member leaves the bystander's source state intact.
+    digest = b'synthetic-source-for-erasure'.ljust(32, b'!')
+    subjects = [t['subject_id'], c['second']['subject_id']]
+    for subject in subjects:
+        admin.execute("""insert into control.nexloop_browser_account_source_lockouts
+            select tenant_id,local_account_id,%s,(payload->>'session_epoch')::bigint,1,0,null,now()
+            from control.nexloop_browser_accounts where tenant_id=%s and subject_id=%s""", (digest, TENANT, subject))
+    def marked_subjects():
+        return {row[0] for row in admin.execute("""select a.subject_id from control.nexloop_browser_account_source_lockouts l
+            join control.nexloop_browser_accounts a using (tenant_id, local_account_id)
+            where l.tenant_id=%s and l.source_digest=%s""", (TENANT, digest))}
+    assert marked_subjects() == set(subjects)
     erased = erase(c, t)
     assert erased.json()['approval'] == 'consumed' and erased.json()['erased'] is True, erased.json()
+    assert marked_subjects() == {c['second']['subject_id']}
     username, password, history, payload = account(admin, t)
     assert username.startswith('erased-') and len(username) == 23 and payload['username'] == username and payload['verified_email'] == username + '@erased.invalid'
     assert (password, history, payload['status']) == (None, [], 'disabled')
@@ -255,6 +268,12 @@ def test_the_real_restore_path_keeps_the_executor(owners, admin):
         admin.execute("select set_config('eios.tenant_id',%s,true)", (TENANT,))
         admin.execute('delete from control.nexloop_workbench_member_erasures')
         admin.execute('delete from control.nexloop_approval_consumptions where approval_id=%s', (approval,))
+    # A pre-erasure backup can still have both kinds of login state.
+    account_id = admin.execute("select local_account_id from control.nexloop_browser_accounts where tenant_id=%s and subject_id=%s",
+                               (TENANT, c['third']['subject_id'])).fetchone()[0]
+    admin.execute("""insert into control.nexloop_browser_account_failure_windows values (%s,%s,now(),1)""", (TENANT, account_id))
+    admin.execute("""insert into control.nexloop_browser_account_source_lockouts values (%s,%s,%s,1,1,0,null,now())""",
+                  (TENANT, account_id, b'restored-login-source'.ljust(32, b'!')))
     started = admin.execute('select clock_timestamp()').fetchone()[0]
     owner_sql(admin, 'select runtime.nexloop_restore_begin(%s,%s,%s,%s,1)', ('erasure-restore', Jsonb({'backup_id': '20261020-010000F'}), started, started))
     base = admin.execute('select journal_from from control.nexloop_restore_state').fetchone()[0]
@@ -262,6 +281,10 @@ def test_the_real_restore_path_keeps_the_executor(owners, admin):
     admin.execute("select set_config('eios.tenant_id',%s,false)", (TENANT,))
     assert admin.execute('select erased_by_principal,approval_id::text from control.nexloop_workbench_member_erasures where subject_id=%s', (c['third']['subject_id'],)).fetchone() == (
         c['owner_member']['principal_id'], approval)
+    assert admin.execute('select count(*) from control.nexloop_browser_account_failure_windows where tenant_id=%s and local_account_id=%s',
+                         (TENANT, account_id)).fetchone() == (0,)
+    assert admin.execute('select count(*) from control.nexloop_browser_account_source_lockouts where tenant_id=%s and local_account_id=%s',
+                         (TENANT, account_id)).fetchone() == (0,)
 
 
 def test_no_column_of_the_database_keeps_an_erased_members_username_email_or_password_hash(owners, admin):
@@ -286,8 +309,14 @@ def test_no_column_of_the_database_keeps_an_erased_members_username_email_or_pas
     with TestClient(create_app(c['config']), base_url=ORIGIN) as client:
         csrf = workbench_login(client, c['owner_member']).json()['csrf_token']
         assert act(client, csrf, 'revoke_workbench_member', {'target_principal': principal, 'reason': 'synthetic departure'}).status_code == 200
+    # Use a readable marker for the source on this synthetic row, so the all-column scan also checks bytea.
+    marker = 'source-of-departed-member'.ljust(32, '!')
+    assert admin.execute('''update control.nexloop_browser_account_source_lockouts l set source_digest=%s
+        from control.nexloop_browser_accounts a where a.tenant_id=%s and a.subject_id=%s and
+        l.tenant_id=a.tenant_id and l.local_account_id=a.local_account_id returning l.local_account_id''',
+        (marker.encode(), TENANT, subject)).fetchone()
     assert erase(c, member).json()['erased'] is True
-    patterns = ['leaving-joiner', '%"leaving-joiner"%', '%' + email + '%', '%' + hashed + '%']
+    patterns = ['%' + marker + '%', 'leaving-joiner', '%"leaving-joiner"%', '%' + email + '%', '%' + hashed + '%']
 
     def hits():
         found = {}

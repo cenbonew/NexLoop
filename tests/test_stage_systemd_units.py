@@ -9,11 +9,15 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts/deploy'))
+import file_backup_install as installer  # noqa: E402
+
 UNITS = ROOT / 'deploy/stage/systemd'
 PLAN = json.loads((ROOT / 'deploy/configuration/backup.v1.json').read_text())
 BACKUP = {'nexloop-pg-full': 'data', 'nexloop-pg-diff': 'data', 'nexloop-journal': 'data', 'nexloop-journal-restic@': 'data',
@@ -21,10 +25,11 @@ BACKUP = {'nexloop-pg-full': 'data', 'nexloop-pg-diff': 'data', 'nexloop-journal
 ENCRYPTED = ('/srv/nexloop/secrets', '/srv/nexloop-backup/')
 
 
-def unit(name):
+def unit(name, text=None):
     parser = configparser.ConfigParser(strict=False, interpolation=None, delimiters=('=',))
     parser.optionxform = str
-    text = (UNITS / name).read_text()
+    if text is None:
+        text = (UNITS / name).read_text()
     # systemd allows repeated keys (several ExecStart=); keep them all.
     sections, current = {}, None
     for line in text.splitlines():
@@ -104,7 +109,11 @@ def test_the_file_backup_unit_is_the_installers_and_sandboxed_as_d3():
     assert [re.search(r'--additional-source-root (\S+)', c).group(1) for c in commands] == [
         '/srv/nexloop/data/artifacts-synthetic', '/srv/nexloop/data/artifacts-synthetic',
         '/srv/nexloop/data/runtime-synthetic', '/srv/nexloop/data/runtime-synthetic']
-    assert all(('--environment-file' in c) == ('repo2' in c) for c in commands)
+    rendered = installer.render_service(text, {'python': '/usr/bin/python3'}, '/usr/bin/restic')
+    assert all(('--environment-file' in c) == ('repo2' in c) for c in unit('nexloop-file-backup.service.example', rendered)['Service']['ExecStart'])
+    nas = installer.render_service(text, {'python': '/usr/bin/python3', 'repo2_nas': {'expected_repo_id': '1' * 64}}, '/usr/bin/restic')
+    runs = unit('nexloop-file-backup.service.example', nas)['Service']['ExecStart']
+    assert all(c.endswith(' $FILE_BACKUP_REPO2_OPTIONS') == ('--repo repo2' in c) for c in runs)
     # repo1's options (the installer's env file: --cacert <stage CA bundle> once repo1 is DATA_HOST's rest-server), on repo1 lines only.
     assert all(c.endswith(' $FILE_BACKUP_REPO1_OPTIONS') == ('repo1' in c) for c in commands)
     assert all(c.startswith('@PYTHON@ -I -B /opt/nexloop/file-backup/current/scripts/deploy/file_backup_run.py ') and c.count('--restic @RESTIC@') == 1
@@ -142,7 +151,10 @@ def test_systemd_analyze_verify_accepts_the_units(tmp_path):
     for path in UNITS.glob('*.example'):
         if path.name.endswith(('.service.example', '.timer.example')):
             # Installer tokens (@PYTHON@, @RESTIC@, @MDWE@, ...) take plausible values, as the installers fill them.
-            text = re.sub(r'@MDWE@', 'true', path.read_text())
+            text = path.read_text()
+            if path.name in {installer.SERVICE + '.example', installer.MAINT_SERVICE + '.example'}:
+                text = installer.render_service(text, {'python': '/usr/bin/true'}, '/usr/bin/true')
+            text = re.sub(r'@MDWE@', 'true', text)
             (tmp_path / path.name.removesuffix('.example')).write_text(re.sub(r'@[A-Z_]+@', '/usr/bin/true', text))
     run = subprocess.run(['systemd-analyze', 'verify', '--man=no', *sorted(str(p) for p in tmp_path.glob('nexloop-*'))],
                          capture_output=True, text=True, timeout=60)

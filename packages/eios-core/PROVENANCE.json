@@ -645,10 +645,11 @@
       "source_path": "src/eios/identity/local_accounts.py",
       "destination": "packages/eios-core/src/eios/identity/local_accounts.py",
       "upstream_sha256": "de0c5d9cd50244ebf872fb9b89d0e927574386344b8a5b720f81631c7c23bb48",
-      "nexloop_sha256": "78b773d700e2367d2aed8fb5c578038bbc61ba31c1b78dfac15276727c7e604b",
+      "nexloop_sha256": "01316847ac85455cb90188bd77439652888bc214e059f24624807076889d912c",
       "adaptations": [
         "Optional explicit durable failure-result verifier port; no timestamp fabrication or retry after an unverified committed outcome; default frozen in-package contract retained for upstream unit conformance",
-        "Optional check_membership callback run after the password is verified and before the success state is saved (NX-058): a refusal raised there leaves failure counters, lockout state and password hash untouched; default None keeps the frozen behaviour"
+        "Optional check_membership callback run after the password is verified and before the success state is saved (NX-058): a refusal raised there leaves failure counters, lockout state and password hash untouched; default None keeps the frozen behaviour",
+        "Optional source_lockout port (review 2026-12-06): when given, a source locked for the account is refused before the password is verified, failures are recorded through the port (per account and source) instead of the account-wide command, and the port is cleared after password and membership are accepted; source-aware repositories require the port; other repositories retain the frozen default"
       ]
     },
     {
@@ -658,9 +659,10 @@
       "adaptations": [
         "moved to eios.identity.client_ip (NexLoop vendors no eios.api package)",
         "the private header is X-NexLoop-Client-IP, written by the NexLoop gateway",
-        "module docstring names the upstream source"
+        "module docstring names the upstream source",
+        "accept the dotted canonical IPv4-mapped IPv6 spelling from the trusted gateway"
       ],
-      "nexloop_sha256": "747768a8a9ede7b18b81052ee6efbab1e967bdb8a3edcd726db1144622871c1a"
+      "nexloop_sha256": "13978539754b9f9ba8c637f2b2e69df691074be34804cd57078f746f268da163"
     },
     {
       "source_path": "src/eios/adapters/_deadline_http.py",

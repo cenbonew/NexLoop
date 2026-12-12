@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import Path
 from urllib.parse import urlsplit
 import uuid
@@ -21,10 +22,12 @@ WORKBENCH_COOKIE = '__Host-nexloop_workbench'
 
 
 def _unavailable(response, what, failure):
-    # A 503 says why in the log first (type, original type, raising line; never a message): nexloop_eios.unavailable_log.
-    from nexloop_eios.unavailable_log import log_unavailable
+    # 503 for an outage, 500 for a defect; either says why in the log first (type, original type, raising line; never a message):
+    # nexloop_eios.unavailable_log.
+    from nexloop_eios.unavailable_log import log_failure
 
-    log_unavailable('nexloop.workbench', what, failure)
+    if log_failure('nexloop.workbench', what, failure) == 500:
+        return response('internal_error', 500)
     return response('dependency_unavailable', 503)
 
 
@@ -85,8 +88,21 @@ def client_ip_resolver(config):
     Without them: the socket peer as before (request.client.host; it cannot be forged), every forwarding header ignored."""
     if config.trusted_proxy_peers:
         from eios.identity.client_ip import TrustedProxyIdentityClientIpResolver
+        from nexloop_eios.unavailable_log import DependencyUnavailable
 
-        return TrustedProxyIdentityClientIpResolver(config.trusted_proxy_peers)
+        trusted = TrustedProxyIdentityClientIpResolver(config.trusted_proxy_peers)
+
+        class TrustedPeer:
+            def resolve(self, request):
+                # The vendored resolver refuses an untrusted peer or header with a bare RuntimeError; that is a fail-closed refusal
+                # (503 as before), not a defect. Raised outside the except block so nothing of the original is chained to it.
+                try:
+                    return trusted.resolve(request)
+                except RuntimeError:
+                    pass
+                raise DependencyUnavailable()
+
+        return TrustedPeer()
 
     class SocketPeer:
         def resolve(self, request):
@@ -118,6 +134,17 @@ async def _bounded_body(request, limit):
     return data
 
 
+def login_source_key(host):
+    try:
+        address = ip_address(host)
+    except ValueError:
+        # ASGI can supply a non-IP peer label for a local transport.
+        return 'ip:' + host
+    if isinstance(address, IPv6Address):
+        address = address.ipv4_mapped or ip_network((address, 64), strict=False)
+    return 'ip:' + str(address)
+
+
 def login_username_key(username):
     """The username dimension of the login rate limit (L6 C11): NFKC, trimmed, case-folded, so case and width variants of one
     account share one bucket. Only an HMAC digest of it is stored (browser_rate_limits.client_digest)."""
@@ -143,7 +170,9 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
     def services(request):
         store = getattr(request.app.state, store_attribute, None)
         if store is None:
-            raise RuntimeError()
+            from nexloop_eios.unavailable_log import DependencyUnavailable
+
+            raise DependencyUnavailable()
         op = TrustedIdentityOperator(operator_principal_id='nexloop_identity', request_id=str(uuid.uuid4()), trace_id=str(uuid.uuid4()))
         return store, op, BrowserSessionService(store, store, application_id=config.application_id, operator=op)
 
@@ -172,7 +201,7 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
             def digest(identifier):
                 return client_digest(key, canonical_origin=config.origin, client_identifier=identifier)
 
-            source = 'ip:' + resolver.resolve(request)
+            source = login_source_key(resolver.resolve(request))
             refused = refuse(limiter.consume(config.tenant_id, 'local_login', digest(source), operator=op))
             if refused is not None:
                 return refused
@@ -186,6 +215,8 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
             refused = refuse(limiter.consume_login(config.tenant_id, 'name', name_only, operator=op))
             if refused is not None:
                 return refused
+            # Review 2026-12-06: the account lockout is per account and source. 5 wrong passwords lock only this source
+            # for this account; the account itself locks only at a much looser ceiling across all sources (in SQL).
             passwords = LocalAccountService(
                 store,
                 AuthenticationEvidenceAuthority(store=store),
@@ -194,6 +225,7 @@ def router(config, *, prefix='/api/v1/auth', cookie=COOKIE, store_attribute='bro
                 application_id=config.application_id,
                 operator=op,
                 failure_result_verifier=store.verify_failure_result,
+                source_lockout=store.source_lockout(digest('account-source:' + source), operator=op),
             )
             principal_id = None
 
@@ -602,8 +634,7 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             client = client_for(request)
         except Exception as failure:
-            log.warning('sso providers unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso providers', failure)
         provider = None if client is None else client.providers.get(request.query_params.get('provider', ''))
         if provider is None or set(request.query_params) != {'provider'}:
             return response('sso_unavailable', 404)
@@ -860,8 +891,7 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             return await run_in_threadpool(backchannel_work, request, provider_id, raw)
         except Exception as failure:
-            log.warning('sso back-channel unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso back-channel', failure)
 
     @routes.get('/oidc/callback')
     def oidc_callback(request: Request):
@@ -870,5 +900,4 @@ def _oidc_routes(routes, config, *, cookie, services, resolver, response):
         try:
             return callback_work(request)
         except Exception as failure:
-            log.warning('sso callback unavailable %s', {'reason': type(failure).__name__})
-            return response('dependency_unavailable', 503)
+            return _unavailable(response, 'sso callback', failure)

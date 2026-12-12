@@ -258,7 +258,7 @@ def setup(tmp_path, repo2=True, **over):
     bundle.write_text('-----BEGIN CERTIFICATE-----\nsynthetic intermediate\n-----END CERTIFICATE-----\n'
                       '-----BEGIN CERTIFICATE-----\nsynthetic root\n-----END CERTIFICATE-----\n')
     cfg = json.loads((ROOT / 'deploy/examples/file-backup-install.app-host.example.json').read_text())
-    cfg.update({'release_sha': SHA, 'release_checkout': str(checkout), 'python': venv(tmp_path), 'restic_archive': str(archive),
+    cfg.update({'release_sha': SHA, 'release_checkout': str(checkout), 'python': over.pop('python', None) or venv(tmp_path), 'restic_archive': str(archive),
                 'database': {'host': 'pg.data-host.example', 'port': 5432, 'dbname': 'nexloop_stage', 'sslrootcert': str(ca)},
                 'repo1': {'host': 'data-host.example', 'port': 8000, 'cacert': str(bundle)}, **over})
     return root, private(tmp_path / 'config.json', cfg)
@@ -674,6 +674,8 @@ def test_a_malformed_configuration_is_refused(tmp_path):
 
 @pytest.mark.parametrize('answer, why', [
     (lambda d: None, 'gave no answer'),
+    (lambda d: {'ok': False, 'error': 'Repo2ConfigUnavailable'}, 'not ok (Repo2ConfigUnavailable)'),
+    (lambda d: {'ok': False, 'error': 'Repo2IdentityMismatch'}, 'not ok (Repo2IdentityMismatch)'),
     (lambda d: {'ok': False, 'error': 'NotRepo2'}, 'not ok (NotRepo2)'),
     (lambda d: {**d, 'ok': False, 'forget': 'exit 10'}, 'not ok (exit 10)'),
     (lambda d: {**d, 'forget': 'exit 1'}, 'not ok (exit 1)'),  # ok true but forget failed: still refused
@@ -704,7 +706,7 @@ def test_a_rerun_whose_gate_fails_disables_both_timers_an_earlier_install_enable
 
 def test_the_maintenance_unit_is_the_backups_sandbox_without_what_it_does_not_need():
     """One sandbox for both units; repo2's maintenance reads no data, so it has no capability, no data root, nothing writable."""
-    read = lambda name: dict(I.sandbox((ROOT / 'deploy/stage/systemd' / name).read_text().replace('@MDWE@', 'true')))  # noqa: E731
+    read = lambda name: dict(I.sandbox(I.render_service((ROOT / 'deploy/stage/systemd' / name).read_text(), {'python': '/python'}, '/restic')))  # noqa: E731
     backup, maint = read('nexloop-file-backup.service.example'), read('nexloop-file-backup-maint.service.example')
     # L6 S1: of /srv/nexloop only repo2's three files (recorder.dsn, repo1's files unreadable), and the SSH key hidden.
     assert maint.pop('CapabilityBoundingSet') == '' and maint.pop('BindReadOnlyPaths').split() == [f'{I.SECRETS}/{n}' for n in I.REPO2]
@@ -1047,6 +1049,87 @@ def test_the_unit_reads_a_root_0700_directory_only_through_its_capability_and_th
     maint = (units / 'nexloop-file-backup-maint.service.example').read_text()
     assert 'AmbientCapabilities=CAP_DAC_READ_SEARCH\n' in backup and 'CapabilityBoundingSet=CAP_DAC_READ_SEARCH\n' in backup
     assert any(line.startswith('BindReadOnlyPaths=') and '/srv/nexloop/secrets/backup' in line.split('=', 1)[1].split() for line in backup.splitlines())
+    maint = I.render_service(maint, {'python': '/python'}, '/restic')
     [binds] = [line.split('=', 1)[1].split() for line in maint.splitlines() if line.startswith('BindReadOnlyPaths=')]
     assert '/srv/nexloop/secrets/backup' not in binds and all(b.startswith('/srv/nexloop/secrets/backup/') for b in binds)
     assert 'CapabilityBoundingSet=\n' in maint
+
+
+def test_s3_render_is_byte_identical_to_405b36b5(tmp_path):
+    # Baseline hashes include comments, option order and the trailing newline.
+    config = {'python': '/usr/bin/python3', 'key_ref': 'restic-files'}
+    for name, digest in ((I.SERVICE, 'cd8e54e3448a6ec1d211a7edd80bc8302d0d1b7b6135c30e44e93c2f8d748eb4'),
+                         (I.MAINT_SERVICE, '9eb8031d4fd441c10f968c4ad7017327699a656a6def076f03b25810da7ddd74')):
+        unit = I.render_service((ROOT / I.UNITS[name]).read_text(), config, '/usr/bin/restic')
+        assert hashlib.sha256(unit.encode()).hexdigest() == digest
+    path = I.under(tmp_path, I.ENV_FILE)
+    I.env_file(tmp_path, config)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == 'b3fb9de32cadf4e8885ab25d5366e27c4d54155c848f3483bcdeb9f2d299a43a'
+    with path.open('a') as stream:
+        stream.write('FILE_BACKUP_REPO2_OPTIONS=--s3-bucket-lookup dns\n')
+    I.env_file(tmp_path, config)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == 'bf942a8f891904130442c3f285930749287205a5b871c184d640bd0e1fb527d3'
+
+
+def test_nas_prepare_install_sandbox_and_dry_run(tmp_path):
+    pin = 'b' * 64
+    nas = {'cacert': str(tmp_path / 'pki/ca.crt'), 'expected_repo_id': pin}
+    root, config_path = setup(tmp_path, python='/usr/bin/python3', repo2_nas=nas, repo2_init=False)
+    config = I.load_config(Path(config_path))
+    runner = Runner(tmp_path)
+    out = io.StringIO()
+    trust = functools.partial(I.root_owned, owners=OWNERS)
+    I.prepare(root, config, runner, out, trust)
+    assert 'next: install_repo2_secrets.sh files-nas' in out.getvalue()
+    assert f'FILE_BACKUP_REPO2_OPTIONS=--cacert {I.NAS_CA_PATH} --expected-repo-id {pin}\n' in I.under(root, I.ENV_FILE).read_text()
+    I.write_secrets(root, config, I.read_secrets(io.StringIO(STDIN)), runner, trust)
+    ca = I.under(root, I.NAS_CA_PATH)
+    assert ca.read_bytes() == Path(nas['cacert']).read_bytes() and st.S_IMODE(ca.stat().st_mode) == 0o600
+    assert ['chown', f'{I.USER}:{I.USER}', str(ca)] in runner.calls
+    service, maint = [I.render_service((ROOT / I.UNITS[name]).read_text(), config, '/usr/bin/restic') for name in (I.SERVICE, I.MAINT_SERVICE)]
+    assert all('--environment-file' not in line for line in service.splitlines() if line.startswith('ExecStart='))
+    binds = dict(I.sandbox(maint))['BindReadOnlyPaths'].split()
+    assert binds == [*[f'{I.SECRETS}/{name}' for name in I.REPO2], I.NAS_CA_PATH]
+    assert f'--cacert {I.NAS_CA_PATH} --expected-repo-id {pin}\n' in maint
+    I.check_sandbox(root, config, service, '0.18.0', runner, out)
+    probe = runner.calls[-1]
+    assert f'repo2,{I.SECRETS}/{I.REPO2[0]},{I.SECRETS}/{I.REPO2[1]},,,{I.NAS_CA_PATH}' in probe
+    assert '--init' not in probe
+    I.maint_dry_run(root, config, maint, '0.18.0', runner, out)
+    assert runner.calls[-1][-5:] == ['--cacert', I.NAS_CA_PATH, '--expected-repo-id', pin, '--dry-run']
+
+
+@pytest.mark.parametrize('nas, init', [(None, False), ({}, False), ({'cacert': '/ca.crt'}, False),
+    ({'cacert': '/ca.crt', 'expected_repo_id': ''}, False), ({'cacert': '', 'expected_repo_id': 'a' * 64}, False),
+    ({'cacert': '/ca.crt', 'expected_repo_id': 'a' * 64}, True)])
+def test_invalid_nas_install_config_is_refused(tmp_path, nas, init):
+    _, config = setup(tmp_path, python='/usr/bin/python3', repo2_nas=nas, repo2_init=init)
+    with pytest.raises(I.Refused, match='repo2_nas'):
+        I.load_config(Path(config))
+
+
+def test_nas_missing_secret_mount_stops_prepare_before_writing_env(tmp_path):
+    root, config_path = setup(tmp_path, python='/usr/bin/python3', repo2_nas={
+        'cacert': str(tmp_path / 'pki/ca.crt'), 'expected_repo_id': 'a' * 64}, repo2_init=False)
+    (root / 'srv/nexloop/secrets').rename(root / 'srv/nexloop/unmounted')
+    config = I.load_config(Path(config_path))
+    runner = Runner(tmp_path)
+    with pytest.raises(I.Refused, match='not mounted'):
+        I.prepare(root, config, runner, io.StringIO(), functools.partial(I.root_owned, owners=OWNERS))
+    assert not I.under(root, I.ENV_FILE).exists()
+    assert all(c[0] != 'systemd-run' for c in runner.calls)
+
+
+def test_nas_install_enables_both_timers_only_after_the_pinned_dry_run(tmp_path):
+    pin = 'b' * 64
+    root, config_path = setup(tmp_path, repo2_nas={'cacert': str(tmp_path / 'pki/ca.crt'), 'expected_repo_id': pin}, repo2_init=False)
+    assert main(root, config_path, '--prepare', stdin='')[0] == 0
+    private(root / SECRETS / I.REPO2[0], None, 'rest:https://' + '.'.join(('storage', 'example')) + '/restic/\n')
+    private(root / SECRETS / I.REPO2[2], None, '# NAS uses its pinned CA\n')
+    code, text, runner = main(root, config_path)
+    assert code == 0, text
+    installed = (root / 'etc/systemd/system' / I.MAINT_SERVICE).read_text()
+    assert f'--cacert {I.NAS_CA_PATH} --expected-repo-id {pin}' in installed
+    dry = next(c for c in runner.calls if c[0] == 'systemd-run' and '--dry-run' in c)
+    assert dry[-5:] == ['--cacert', I.NAS_CA_PATH, '--expected-repo-id', pin, '--dry-run']
+    assert runner.calls.index(dry) < runner.calls.index(['systemctl', 'enable', '--now', I.TIMER, I.MAINT_TIMER])

@@ -5,18 +5,24 @@ import re
 
 import pytest
 
-from nexloop_eios.bootstrap import bootstrap
+from eios.adapters.postgres.migrations import apply_migrations
+from nexloop_eios.bootstrap import bootstrap, catalog
 
 STAFF_COLUMNS = ('principal_id', 'subject_id', 'issued_by_principal', 'issued_by_subject', 'target_principal', 'target_subject', 'accepting_subject',
                  'accepted_principal', 'username', 'issuer_source', 'acceptor_source', 'completer_source', 'requester_principal', 'requester_subject',
-                 'actor_principal', 'actor_subject', 'consumed_by_principal', 'consumed_by_subject', 'erased_by_principal', 'operator_principal_id')
+                 'actor_principal', 'actor_subject', 'consumed_by_principal', 'consumed_by_subject', 'erased_by_principal', 'operator_principal_id', 'source_digest')
 STAFF_ERASURE_BODIES = """select string_agg(p.prosrc,' ') from pg_proc p join pg_namespace n on n.oid=p.pronamespace
     where n.nspname='control' and p.proname in ('nexloop_workbench_member_erase','nexloop_governed_erase_workbench_member',
-    'nexloop_workbench_member_login_clear')"""
+    'nexloop_workbench_member_login_clear','nexloop_member_erase_account_lockouts')"""
 _ACT = 'who did what: the principal of a staff or service action, kept for audit traceability (design §2.7); no username or digest'
 _CUSTOMER = 'a customer principal (NX-029 Consumer erasure), never a workbench member'
 _SERVICE = 'a service or runtime principal, never a workbench member'
 STAFF_KEPT = {
+    # The source is a service credential, unrelated to a browser login address.
+    **{table: _SERVICE for table in (
+        'authz.nexloop_run_credentials', 'authz.nexloop_role_run_bindings', 'runtime.nexloop_context_artifact_bindings',
+        'runtime.nexloop_fallback_context_bindings', 'runtime.nexloop_role_trigger_events', 'runtime.nexloop_role_context_artifacts',
+    )},
     'control.nexloop_action_definition_revisions': _ACT + ' (NX-066: durable Action lifecycle decisions by the owner)',
     'control.nexloop_alert_silences': _ACT, 'control.nexloop_approval_consumptions': _ACT, 'control.nexloop_approval_decisions': _ACT,
     'control.nexloop_world_glossary_revisions': _ACT,  # world-model glossary (0374): who corrected a gloss
@@ -27,7 +33,7 @@ STAFF_KEPT = {
     'control.nexloop_synthetic_fault_switches': _ACT + ' (ADR-045: the owner who opened the fault switch)',
     'runtime.nexloop_synthetic_fault_events': _ACT + ' (ADR-045: the owner who opened or closed the fault switch)',
     'control.nexloop_run_goal_bindings': _ACT, 'control.nexloop_sim_clock_events': _ACT, 'runtime.nexloop_commitment_events': _ACT,
-    'runtime.nexloop_effect_query_admissions': _ACT, 'runtime.nexloop_effect_submissions': _ACT, 'runtime.nexloop_human_requests': _ACT,
+    'runtime.nexloop_effect_query_admissions': _ACT, 'runtime.nexloop_effect_submissions': 'action principal kept for audit; source_digest names the service credential', 'runtime.nexloop_human_requests': _ACT,
     'runtime.nexloop_incentive_issues': _ACT, 'runtime.nexloop_outreach_sends': _ACT, 'runtime.nexloop_workbench_read_audit': _ACT + ' (the member who read)',
     'runtime.nexloop_action_claims': _ACT + ' (claims bind a request digest, never the body)',
     'control.nexloop_consumer_identity_link_receipts': _CUSTOMER, 'control.nexloop_consumer_owners': _CUSTOMER, 'runtime.nexloop_conversations': _CUSTOMER,
@@ -83,4 +89,34 @@ def test_every_staff_identity_table_is_erased_or_has_a_reason(db):
     # bodies and its own ledger.
     assert {'control.nexloop_browser_accounts', 'control.nexloop_browser_subjects', 'control.nexloop_browser_sessions', 'control.nexloop_workbench_invitations',
             'control.nexloop_workbench_reset_codes', 'control.nexloop_approval_requests', 'control.nexloop_workbench_member_erasures',
-            'control.nexloop_initial_identity_receipts', 'control.nexloop_browser_login_events'} <= reached  # login events: the 90-day clearing  # the receipt's password fingerprint is overwritten
+            'control.nexloop_initial_identity_receipts', 'control.nexloop_browser_login_events',
+            'control.nexloop_browser_account_source_lockouts', 'control.nexloop_browser_account_failure_windows'} <= reached  # login events: the 90-day clearing  # the receipt's password fingerprint is overwritten
+
+# Scope of both erasure policies for each new persistent column. Both tables are login state
+# deleted per account by member erasure. Consumer erasure leaves credential lifecycle to
+# the identity layer (same decision as nexloop_browser_memberships in the Consumer guard).
+ACCOUNT_STATE_COLUMNS = {
+    'control.nexloop_browser_account_source_lockouts': (
+        'tenant_id', 'local_account_id', 'source_digest', 'session_epoch',
+        'failed_attempts', 'lockout_level', 'locked_until', 'updated_at',
+    ),
+    'control.nexloop_browser_account_failure_windows': ('tenant_id', 'local_account_id', 'window_started', 'failures'),
+}
+
+
+@pytest.mark.pg_empty
+def test_every_new_column_has_an_erasure_disposition(admin):
+    # Compare to the existing catalog just before the source-lockout change. Future additions
+    # to ANY persistent table need a disposition, including new names on already reviewed tables.
+    from test_erasure_whole_database_pg import COLUMNS
+
+    def columns():
+        return {(f'{schema}.{table}', column) for schema, table, column, _ in admin.execute(COLUMNS)}
+
+    migrations = catalog()
+    start = next(i for i, migration in enumerate(migrations) if migration.name == 'browser_account_source_lockout')
+    apply_migrations(admin, migrations=migrations[:start])
+    before = columns()
+    bootstrap(admin)
+    reviewed = {(table, column) for table, names in ACCOUNT_STATE_COLUMNS.items() for column in names}
+    assert columns() - before == reviewed

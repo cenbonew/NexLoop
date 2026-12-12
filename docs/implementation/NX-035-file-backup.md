@@ -195,7 +195,7 @@ nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root 
   - 以 `nexloop-file-backup` 身份运行，与文件备份共用同一个 env 文件和同样的 `@…@` 令牌。
   - 沙箱与 `nexloop-file-backup.service` 相同，包括遮住 `/srv/nexloop`、`InaccessiblePaths`、禁掉两个句柄调用。但更严：
     - 它不读数据，所以没有任何能力（`CapabilityBoundingSet=` 为空）；
-    - `/srv/nexloop` 下只露出 repo2 的三个文件（仓库、口令、`offsite.env`；L6 S1），读不到 `recorder.dsn` 和 repo1 的口令；
+    - `/srv/nexloop` 下逐个只读绑定仓库、口令和 `offsite.env`；NAS 模式额外绑定仓库 CA，读不到 `recorder.dsn` 和 repo1 的口令；
     - 服务用户的 `~/.ssh` 被 `InaccessiblePaths` 遮住；
     - 没有可写路径。
     
@@ -204,10 +204,11 @@ nexloop-file-backup --kind artifact|runtime --recorder-dsn-file F --source-root 
   1. `forget --retry-lock 10m --group-by host,tags --keep-within 14d --keep-monthly 1 --prune`：每类文件快照各自保留 D4 的窗口；
   2. `check --retry-lock 10m`；
   3. 周日（主机时间）再加 `check --read-data-subset 1/10`。
-- **只作用于 repo2**：仓库位置不是 `s3:` 就拒绝（`NotRepo2`），repo1 的 rest 位置也在拒绝之列。
+- **repo2 身份校验**。S3 使用 `s3:` 和 AWS 环境文件。HTTPS NAS 使用 `rest:https://`，每次 artifact 和 runtime 备份在读取清单、暂存和写入前，维护（含安装预演）在检查快照时间前，都用指定 CA 运行 `restic cat config`，核对完整仓库 ID。配置不可读、内容为空或缺少有效 ID 时返回 `Repo2ConfigUnavailable`；合法 ID 与预设值不符时返回 `Repo2IdentityMismatch`；仓库类型不符、参数混用或 NAS 预设 ID 缺失、为空或格式错误时返回 `NotRepo2`。均以退出码 1 拒绝操作，单行 JSON 不含仓库 ID。
+- **安装已有 NAS repo2**。在应用机的私有安装 JSON 中设置 `repo2_nas.cacert`（本机 CA 文件的绝对路径）、`repo2_nas.expected_repo_id`（从可信记录取得的 64 位小写十六进制仓库 ID），并设置 `repo2_init` 为 `false`。先安装包含本次校验的 release，用该版本执行 `file_backup_install.sh <config> --prepare`，然后才能以 root 执行 `NEXLOOP_ROOT=/srv/nexloop bash install_repo2_secrets.sh files-nas`，通过标准输入依次提供完整 HTTPS restic 仓库位置和口令，各占一行。随后按 §6 执行正式安装。安装器复制 CA，通过 `FILE_BACKUP_REPO2_OPTIONS` 给两种备份传入 `--cacert` 和 `--expected-repo-id`，维护和预演使用同一组参数。S3 保留原有 `files` 安装流程。
 - **未配置时不会静默通过**：以下情况都以非零退出，并只打印错误类型：
-  - 仓库文件、口令文件或对象存储环境文件缺失，或不是 0600 本用户所有；
-  - 环境文件里没有两个 AWS 键（`OffsiteKeysMissing`），或有三键之外的键；
+  - 仓库文件、口令文件或 S3 模式的对象存储环境文件缺失，或不是 0600 本用户所有；
+  - S3 环境文件里没有两个 AWS 键（`OffsiteKeysMissing`），或有三键之外的键；
   - 仓库不存在（restic 退出码 10）；
   - forget、check 或深度 check 任一失败。
 - **输出**：一行 JSON，只有状态和计数，不含任何秘密。
@@ -472,7 +473,7 @@ release 51（main 83c096e5）的部署门禁是 19/21，多出来的一项失败
 
 **服务用户怎么读到 root 0700 目录里的东西**：
 - 文件备份 unit 本来就以 `AmbientCapabilities=CAP_DAC_READ_SEARCH` 运行（D3：它要越过文件权限读四个数据目录），这个能力同样可以进入 root 0700 的目录、读 root 0600 的 CA 文件。restic 的 `--cacert` 和 psycopg 的 `sslrootcert` 都在这个 unit 里执行。unit 把整个目录 bind 进沙箱，D3 的可见性不变：`/srv/nexloop` 只露出 data 和 secrets，secrets 下只有 backup。
-- `nexloop-file-backup-maint` 没有任何能力。它把 repo2 的三个文件逐个 bind 进去，从不 bind 这个目录；bind 的源路径由 systemd 以 root 身份解析，沙箱里这几个文件的上级目录是 tmpfs 建的。所以它不受目录权限影响。
+- `nexloop-file-backup-maint` 没有任何能力。它把 repo2 文件逐个 bind 进去（S3 三个，NAS 多一个 CA），从不 bind 这个目录；bind 的源路径由 systemd 以 root 身份解析，沙箱里这几个文件的上级目录是 tmpfs 建的。所以它不受目录权限影响。
 - 第 5 步在 unit 自己的沙箱里逐个读一遍这个目录里的全部文件。如果哪天 unit 失去了这个能力，安装会在第 5 步失败，不会启用 timer。`test_the_unit_reads_a_root_0700_directory_only_through_its_capability_and_the_maintenance_binds_files_one_by_one` 守着这几条前提。
 - 附带的好处：在这个 unit 以外、以服务用户身份运行的进程（例如 `runuser`）读不到这些秘密。
 
