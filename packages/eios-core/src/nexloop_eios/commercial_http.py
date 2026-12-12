@@ -94,7 +94,11 @@ def router(*, rate=20.0, burst=100):
         except (StorageUnavailable, BackendClosed, psycopg.OperationalError, psycopg.InterfaceError):
             return reply(503, 'dependency_unavailable')
         except Exception as failure:
-            if log_failure('nexloop.commercial', 'commercial ingest', failure) == 500:
+            constraints = ('nexloop_commercial_events_pkey',)
+            status = log_failure('nexloop.commercial', 'commercial ingest', failure, intent_constraints=constraints)
+            if status == 409:
+                return reply(409, _STATUS[409])
+            if status == 500:
                 return reply(500, 'internal_error')
             return reply(503, 'dependency_unavailable')
         status = int(result.get('status', 503))

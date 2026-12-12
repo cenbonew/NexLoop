@@ -24,6 +24,7 @@ import psycopg
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from eios.actions.governance import ActionGovernanceError
 from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
@@ -852,12 +853,15 @@ def router(config, *, ports_for_browser):
         except Exception as failure:
             if type(failure).__name__ in ('ActionAuthorizationDenied', 'AuthorizationFactDenied'):
                 return error('forbidden', 403)
-            # ADR-039 R3 §8.4 (option b as the safety net under option a): a reservation conflict - the same request id with another body -
-            # is no retryable outage.
-            if type(failure).__name__ == 'ActionGovernanceError' and 'conflicts with immutable binding' in str(failure):
+            # ADR-039 R3 §8.4: either a different binding or a still-active reservation for this request.
+            if isinstance(failure, ActionGovernanceError) and failure.code in ('action_governance_conflict', 'action_governance_in_progress'):
                 return error('conflict', 409)
             # AuthorizationUnavailable and dependencies: cannot be verified now (same label as NX-046), never a silent success.
-            if log_failure('nexloop.workbench', 'workbench action', failure) == 500:
+            constraints = ('nexloop_action_claims_pkey',)
+            status = log_failure('nexloop.workbench', 'workbench action', failure, intent_constraints=constraints)
+            if status == 409:
+                return error('conflict', 409)
+            if status == 500:
                 return error('internal_error', 500)
             return error('unavailable', 503)
 

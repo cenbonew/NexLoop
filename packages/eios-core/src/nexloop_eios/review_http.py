@@ -87,7 +87,11 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
         except (ValueError, psycopg.errors.InvalidParameterValue):
             return error('invalid_request', 422)
         except Exception as failure:
-            if log_failure('nexloop.workbench', 'review', failure) == 500:
+            constraints = ('nexloop_review_decisions_pkey',) if write else ()
+            status = log_failure('nexloop.workbench', 'review', failure, intent_constraints=constraints)
+            if status == 409:
+                return error('candidate_changed', 409)
+            if status == 500:
                 return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 

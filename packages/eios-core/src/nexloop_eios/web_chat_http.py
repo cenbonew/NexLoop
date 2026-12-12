@@ -19,11 +19,19 @@ from eios.identity.errors import CredentialInvalid
 from eios.identity.ports import TrustedIdentityOperator
 from eios.identity.sessions import BrowserSessionService
 from nexloop_eios.browser_http import COOKIE
-from nexloop_eios.conversation_messages import ConversationConflict
+from nexloop_eios.conversation_messages import ConversationConflict, ConversationUnavailable
 from nexloop_eios.unavailable_log import DependencyUnavailable, log_failure, log_unavailable
 
 
 STREAM_FAILURES = 3
+
+# 0046: PostgreSQL shortens both generated UNIQUE names to 63 bytes.
+_MESSAGE_KEY = 'nexloop_conversation_messages_tenant_id_world_conversation__key'
+_INTENT_CONSTRAINTS = {
+    'create_conversation': ('nexloop_conversations_tenant_id_world_principal_id_idempote_key',),
+    'accept_message': (_MESSAGE_KEY,),
+    'accept_native_message': (_MESSAGE_KEY, 'nexloop_native_web_events_pkey', 'nexloop_native_web_transports_pkey'),
+}
 
 
 def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=180):
@@ -88,7 +96,17 @@ def router(config, *, ports_for_browser, execution_profile=None, stream_seconds=
         except PermissionError:
             return error('forbidden', 403)
         except Exception as failure:
-            if log_failure('nexloop.webchat', 'webchat request', failure, method=method) == 500:
+            status = log_failure(
+                'nexloop.webchat',
+                'webchat request',
+                failure,
+                method=method,
+                intent_constraints=_INTENT_CONSTRAINTS.get(method, ()),
+                intent_wrapper=ConversationUnavailable,
+            )
+            if status == 409:
+                return error('conversation_payload_conflict', 409)
+            if status == 500:
                 return error('internal_error', 500)
             return error('dependency_unavailable', 503)
 

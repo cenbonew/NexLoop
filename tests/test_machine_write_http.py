@@ -80,3 +80,35 @@ def test_prepare_commit_query_over_http(http):
         p4 = c.post('/machine/v1/prepare', headers=h, json=body(w, 'http-intent-4')).json()
         capped = check(c.post('/machine/v1/commit', headers=h, json=body(w, 'http-intent-4', prepare_digest=p4['prepare_digest'])), 'machine-error')
         assert (capped.status_code, capped.json()['code']) == (429, 'note_limit') and capped.headers['retry-after'] == '3600'
+
+
+def test_commit_collision_replays_one_note(http, monkeypatch):
+    """The SQL lock normally serializes commits. Inject a real duplicate on a second connection after the winner."""
+    from nexloop_eios import machine_writes
+
+    admin = http['admin']
+    limits(admin)
+    with http['app']() as client:
+        headers = bearer(http['key'])
+        payload = body(http, 'http-intent-race')
+        prepared = client.post('/machine/v1/prepare', headers=headers, json=payload)
+        payload['prepare_digest'] = prepared.json()['prepare_digest']
+
+        def commit():
+            return client.post('/machine/v1/commit', headers=headers, json=payload)
+
+        def duplicate(*args, **kwargs):
+            with admin.transaction(force_rollback=True):
+                admin.execute('insert into runtime.nexloop_machine_intents select * from runtime.nexloop_machine_intents where intent_id=%s',
+                              (kwargs['intent_id'],))
+
+        count = 'select count(*) from runtime.nexloop_object_notes'
+        before = admin.execute(count).fetchone()[0]
+        winner = check(commit(), 'machine-intent')
+        assert winner.status_code == 200 and winner.json()['phase'] == 'committed'
+        with monkeypatch.context() as patch:
+            patch.setattr(machine_writes, 'commit', duplicate)
+            loser = check(commit(), 'machine-error')
+            assert loser.status_code == 409 and loser.json()['code'] == 'conflict'
+        assert check(commit(), 'machine-intent').json() == {**winner.json(), 'replayed': True}
+        assert admin.execute(count).fetchone()[0] == before + 1

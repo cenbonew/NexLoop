@@ -1,4 +1,4 @@
-"""What an HTTP entry point answers, and logs, for an exception nobody named: 503 for an outage, 500 for a defect.
+"""What an HTTP entry point answers, and logs, for an exception nobody named: 409 for a known intent race, 503 for an outage, 500 for a defect.
 
 Dependency failures and intentional SQL or Python fail-closed refusals keep the entry point's 503 response.
 Unhandled programming and SQL defects return 500 internal_error. See docs/implementation/python-static-checks.md §4.1.
@@ -83,11 +83,19 @@ def log_unavailable(logger, what, failure, **fields):
     logging.getLogger(logger).warning(f'{what} unavailable %s', {**describe(failure), **fields})
 
 
-def log_failure(logger, what, failure, **fields):
-    """Log an unanswered exception and return the status to answer: 503 (warning `<what> unavailable {...}`) for an outage, 500
+def log_failure(logger, what, failure, *, intent_constraints=(), intent_wrapper=None, **fields):
+    """Log an unanswered exception and return the status to answer: 409 for an identified intent collision, 503 (warning `<what> unavailable {...}`) for an outage, 500
     (error `<what> failed {...}`) for a defect. `fields` as for log_unavailable."""
     if is_outage(failure):
         log_unavailable(logger, what, failure, **fields)
         return 503
+    # Inspect only the escaping error or a port's explicit one-layer translation.
+    # Never infer a collision from an arbitrary earlier error during cleanup.
+    error = failure
+    if type(failure) is intent_wrapper and failure.__suppress_context__:
+        error = failure.__cause__ or failure.__context__
+    if intent_constraints and isinstance(error, psycopg.Error) and error.sqlstate in ('23505', '23P01') and error.diag.constraint_name in intent_constraints:
+        logging.getLogger(logger).info(f'{what} conflict %s', {**describe(failure), **fields})
+        return 409
     logging.getLogger(logger).error(f'{what} failed %s', {**describe(failure), **fields})
     return 500

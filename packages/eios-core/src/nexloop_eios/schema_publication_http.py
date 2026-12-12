@@ -150,7 +150,11 @@ def router(config, *, ports_for_browser, cookie, store_attribute='workbench_stor
             # never a value: the stage lock timeout of 2026-11-11 (55P03, the tenant row behind an alert evaluation) left none. An outage
             # answers 503, a defect 500 (nexloop_eios.unavailable_log).
             trace_id = str(uuid.uuid4())
-            if log_failure('nexloop.workbench', 'schema publication', failure, request_id=trace_id, method=method) == 500:
+            constraints = ('nexloop_schema_publications_pkey',) if 'idempotency_key' in arguments else ()
+            status = log_failure('nexloop.workbench', 'schema publication', failure, request_id=trace_id, method=method, intent_constraints=constraints)
+            if status == 409:
+                return error('conflict', 409, trace_id)
+            if status == 500:
                 return error('internal_error', 500, trace_id)
             return error('unavailable', 503, trace_id)
 
