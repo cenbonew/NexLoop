@@ -2656,6 +2656,12 @@
         "ref": "ROADMAP §7 2026-10-14",
         "summary": "Owner confirmed the S4 exit on 2026-10-14 after AT-060 passed (load run 20261013T114458Z-fa9a71c, 200 customers, matrix v2, relay 2). Follow-up measurement on main 5aacd00 tree (b84feb2): C4-low idle dispatch p95 3194 ms with the context preparation optimizations; C4-peak with identity pool 3: ACK p95 885 ms, no regression. origin/main 5aacd00.",
         "recorded_at": "2026-10-13T22:45:00Z"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：HTTP 入口对缺陷回答 500、对中断与失败关闭的拒绝保持 503（1baa895e），其余入口模块的 500 路径冒烟测试（cda669a2），同一意图键的并发冲突在 HTTP 入口回答 409（071ea291）；仅测试的两处：运行时派发测试在 Host 就绪后再领取租约（9fa00f15），截止时间 HTTP 测试把子进程起动的等待上限由 0.6 s / 0.5 s 放宽到 3 s（3a075e8b，只改测试的等待上限，不改被测行为）。stage 尚未部署这些改动。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
@@ -3165,6 +3171,12 @@
         "ref": "496f4c469c9bfe1067125206f463f6e80ef3c027",
         "summary": "批次 216 合入后的 origin/main（同上 CI 结果）。本批含文件备份安装器修复（ad06d0fb：sandbox 检查的期望由四个数据根派生）。修复后的安装器已于 2026-12-06 在 stage 的 APP_HOST 上重装文件备份单元：sandbox 检查通过，一次真实运行 verified，随后一轮定时运行成功；两个合成车道数据根已进入备份范围（目录目前为空，快照内含合成文件的读数待车道切 enforce 后补）。",
         "recorded_at": "2026-12-06T12:02:31+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：文件备份的维护与每日备份都核对 NAS 仓库（repo2）的身份，身份不符有独立的错误类型（efcbee13、a5cfdad9）。stage 尚未部署，现役文件备份单元未变。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
@@ -4063,6 +4075,12 @@
         "ref": "sha256:d05e9baf55274ef323697498cd757016fc428f3bd9838d1b1a71d7c36d84d5a5",
         "summary": "独审核对同一轮 X7 原件：S1 五项、S2 三项通过；S7 两个报告请求均返回 422，关闭复制成功。S8 静默基准不满足，缺 S9，无法据此判整链通过。",
         "recorded_at": "2026-11-24T16:37:20+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：AT-046 与 X7 的真实数据摘要排除迁移 0452 的两张告警记账表（d007e46e）。任务状态不变。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
@@ -5242,6 +5260,12 @@
         "ref": "bd3ac34301ba88a61cb07d49520f1fea6413b503",
         "summary": "批 226e 合入 main 的哈希（check 第二次尝试 10141 passed / 0 failed / 0 skipped；第一次尝试有 1 项运行时回收测试失败，已保留记录），含本任务在该批的提交：成员口令登录拒绝事件与迁移 0468。本地、origin、控制器三端一致，origin/main..main 为 0。",
         "recorded_at": "2026-12-08T23:48:20+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：浏览器登录按账号和来源锁定，迁移 0469（518d4531）。迁移 0469 尚未在 stage 执行（stage 账本在 0468）；下一次部署须带迁移窗口，迁移之后紧接着切换应用。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
@@ -5554,6 +5578,12 @@
         "ref": "913a03cebbabedbd980e5d0aba611c41499d79bb",
         "summary": "批 225 经 LAN CI 合入 main（check 第三次 10109 项全过；前两次各因 valkey 容器端口碰撞与基线 C 类时序抖动失败，已记入 CI 基线）。",
         "recorded_at": "2026-12-08T09:51:04Z"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：凭据轮换以持久方式替换私有文件（1a0eecd6），机器域说明文档相应更正（8a982c44）。任务状态不变。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
@@ -5745,6 +5775,12 @@
         "ref": "984a0e33a23d705ee46acd04d576c65bf812748f",
         "summary": "批 230 合入后的 main（check 809：10336 passed，0 failed，0 skipped；merge seq 810）。stage 尚未开启采样。",
         "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：relay 画像探针按调用方与租户规模取样（0b84ce25）。stage 尚未开启采样，任务状态不变。",
+        "recorded_at": "2026-12-13T01:31:17Z"
       }
     ]
   },
