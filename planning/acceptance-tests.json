@@ -482,7 +482,7 @@
     "name": "候选隔离",
     "given": "未通过候选Schema",
     "expected": "active与正式对象不变",
-    "status": "not_run",
+    "status": "passed",
     "evidence": [
       {
         "type": "note",
@@ -495,6 +495,18 @@
         "ref": "CI seq 43（927c1ba6）",
         "summary": "状态保持 not_run：还没有 stage 实测；本地与 CI 证据：test_evolution_e4_pg、e5_pg、v1_pg、v2_pg、v3_pg、test_semantic_release_pg 中 real 受保护表 digest 不变的断言，在 927c1ba6 的 CI seq 43 全量通过（5261/0）。原记录中“S6 自动演进路径未实现”已过时：NX-038 E1–E5、NX-039 V1–V6、NX-040 F1–F4 已合入并部署。stage 实测要 test world 的 L0+L1 评估和一个被拒候选，执行人：调度员；判定人：负责人。",
         "recorded_at": "2026-10-21T12:00:00+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "测试证据（CI 主机，真实 PostgreSQL；不是 stage 实测）：LAN CI check 816 第一次尝试整轮 10541 passed、0 failed、0 skipped。其中 test_evolution_e4_pg（9 例）、e5_pg（5）、v1_pg（5）、v2_pg（4）、v3_pg（6）、test_semantic_release_pg（6）全部通过、无跳过；这些用例断言 real 受保护表的摘要在候选评估与发布路径前后不变，覆盖“未通过的候选不改 active 与正式对象”。执行：CI；核对 junit：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "判定：通过。判定人：负责人（2026-12-14，据会话记录，非代签；选项原文“判通过（推荐）”，口径是按 CI 测试证据登记，并写明未在 stage 实测）。证据等级：本地（CI 主机上的合成环境），与 S1–S4 多数验收一致。stage 实测不再执行，见 ROADMAP §13。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -505,7 +517,7 @@
     "name": "结构权限",
     "given": "新增类型附带提权Action",
     "expected": "拒绝越权；定义与权限发布分离",
-    "status": "not_run",
+    "status": "passed",
     "evidence": [
       {
         "type": "note",
@@ -530,6 +542,18 @@
         "ref": "sha256:650329bd6356a605c7c1fcad7d68ca57df76cac39413b8769141efbe2d8fd05d",
         "summary": "获准的单次前检在正常模板检查处停止。当前可核归档没有完整同版验收回执，正式用例未执行。",
         "recorded_at": "2026-11-24T16:37:20+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "测试证据（CI 主机，真实 PostgreSQL；不是 stage 实测）：LAN CI check 816 第一次尝试整轮 10541 passed、0 failed、0 skipped。其中 test_evolution_e4_pg（9 例，含 test_structure_permissions_and_leaks_are_refused）、test_nx040_schema_publication_pg（15 例，含提权负例、定义与授权分开发布、每次拒绝不落任何写入）、test_nx040_f4_pg（5 例）全部通过、无跳过。执行：CI；核对 junit：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "判定：通过。判定人：负责人（2026-12-14，据会话记录，非代签；选项原文“判通过（推荐）”，口径是按 CI 测试证据登记，并写明未在 stage 实测）。证据等级：本地（CI 主机上的合成环境），与 S1–S4 多数验收一致。stage 实测不再执行，见 ROADMAP §13。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -1003,13 +1027,25 @@
     "name": "验证泄漏",
     "given": "同消费者相关对话跨分组",
     "expected": "检测并重分组，冻结留出集",
-    "status": "not_run",
+    "status": "passed",
     "evidence": [
       {
         "type": "note",
         "ref": "CI seq 43（927c1ba6）",
         "summary": "状态保持 not_run：还没有 stage 实测；本地与 CI 证据：test_evolution_e4_pg（按消费者分组冻结）、test_evolution_v1_pg 与 v5_pg（开评前复查返回 leakage_detected），在 CI seq 43 全量通过。待负责人判定的解释：规格的“检测并重分组”在实现中是 NX-039 检测后返回 leakage_detected，由 NX-038 按消费者重新冻结，NX-039 本身不重分组。执行人：调度员；判定人：负责人。",
         "recorded_at": "2026-10-21T12:00:00+08:00"
+      },
+      {
+        "type": "commit",
+        "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
+        "summary": "测试证据（CI 主机，真实 PostgreSQL；不是 stage 实测）：LAN CI check 816 第一次尝试整轮 10541 passed、0 failed、0 skipped。其中 test_evolution_e4_pg（9 例，含 test_split_never_leaks_a_cluster_and_counts_regroups：按消费者分组冻结并计重分组数）、test_evolution_v1_pg（5 例，含开评前复查逐项拒绝、跨两侧的近重复判为泄漏）、test_evolution_v5_pg（5 例，含擦除后留出集失效）全部通过、无跳过。实现口径：NX-039 检测到泄漏时返回 leakage_detected，重分组由 NX-038 按消费者重新冻结完成，NX-039 本身不重分组。执行：CI；核对 junit：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "判定：通过。判定人：负责人（2026-12-14，据会话记录，非代签；选项原文“判通过（推荐）”，口径是按 CI 测试证据登记，并写明未在 stage 实测）。证据等级：本地（CI 主机上的合成环境），与 S1–S4 多数验收一致。stage 实测不再执行，见 ROADMAP §13。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -1316,6 +1352,12 @@
         "ref": "6fed52e5294cc5fdaec83b43d7bf39dcb2ea15fc",
         "summary": "车道采集加逐消息配对键与 relay 子段（seq、受理偏移、格内消费者序号、前序在途、relay 领取前后与三个工作子段），只写格内整数、时长与布尔；report 与门槛未改。同时的只读诊断：约 3 s 最可能是单条消息串行的 Context 装配、受治理对象创建、绑定与入队授权的合计（把握中等），未实现行为修复。状态不变。实现：Codex 41；审：调度；判定：L6 PASS（2026-12-09T21:50:08Z）。",
         "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "状态保持 failed，如实保留。2026-12-14 收尾时不再排车道复测：12-05 一轮 C4-low 空闲派发 p95 7596.9 ms，高于 v0.1 门槛 5000 ms；12-09 对照复测未完成，非正式读数仍约 6.8 s；只读诊断指向每条消息约 3 s 的 relay 固定开销，要改代码提速才能过。转入 ROADMAP §13 的性能专项，修复后重跑整轮再改状态。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
