@@ -8,7 +8,17 @@
 
 ## [未发布]
 
-暂无。
+### 安全
+
+- 处理 v0.2.0 发布前检查列出的 9 条高危依赖公告中的 8 条（都低于阻断门槛，v0.2.0 的源码归档里仍是旧版本）：
+  - `undici` 8.11.2 升到 8.12.4（GHSA-2m5v-pch6-74hx、GHSA-4w7w-5xrc-9h26、GHSA-qrxm-fqhp-jwvm、GHSA-xjj6-f33q-929c）；
+  - `ws` 8.22.0 升到 8.23.2（GHSA-37g9-w4hg-h9qr）；
+  - `vite` 8.0.16 升到 8.1.7，随之 `rolldown` 1.0.3 升到 1.1.8（GHSA-587h-7wmj-h5pm，只影响开发服务器，不进运行产物）；
+  - 网关重编所用模块：`golang.org/x/net` v0.60.0 升到 v0.65.0（GO-2026-6860），`klauspost/compress` v1.20.1 升到 v1.20.2（GHSA-fpmh-frq8-7rj8），`go-jose` v4 v4.1.5 升到 v4.1.9（GHSA-mgcc-cww5-fp2q）。
+
+### 已知限制
+
+- GHSA-mgcc-cww5-fp2q 在 `go-jose` v3 上没有修复版本，v3.0.5 仍编在网关二进制里（经 Caddy 的 PKI 模块所用的 smallstep 库引入，其最新版仍依赖 v3）。这条公告在解析不可信的 JWK 时才会触发；仓库提供的网关配置不启用 Caddy 的 ACME 服务端和 PKI 签发，没有接收外部 JWK 的入口。等上游发布不再依赖 v3 的版本后再去掉。
 
 ## [0.2.0] - 2026-12-14
 

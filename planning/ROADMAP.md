@@ -373,7 +373,7 @@ AT-060（负载与隔离）现在是 failed，没有改。v0.1 发版前 2026-10
 
 **没有处理、留在本版里的事项**：
 
-1. 预检列出的 9 条高危公告，低于阻断门槛：`undici` 8.11.2（4 条）、`vite` 8.0.16、`ws` 8.22.0，以及网关的 `go-jose` v3 与 v4、`klauspost/compress`、`golang.org/x/net`。除 `go-jose` v3 外都有修复版本。
+1. 预检列出的 9 条高危公告，低于阻断门槛：`undici` 8.11.2（4 条）、`vite` 8.0.16、`ws` 8.22.0，以及网关的 `go-jose` v3 与 v4、`klauspost/compress`、`golang.org/x/net`。除 `go-jose` v3 外都有修复版本。**2026-12-15 已处理 8 条**（发版后合入 main，不在 v0.2.0 的归档里）：`undici` 8.12.4、`ws` 8.23.2、`vite` 8.1.7（连带 `rolldown` 1.1.8）、`golang.org/x/net` v0.65.0、`klauspost/compress` v1.20.2、`go-jose` v4 v4.1.9。剩 `go-jose` v3 一条：没有修复版本，Caddy 的 PKI 模块所用的 smallstep 库最新版仍依赖它，去不掉；仓库提供的网关配置不启用 ACME 服务端和 PKI 签发，没有接收外部 JWK 的入口。等上游发版后再处理。
 2. 5 条旧豁免（CVE-2023-45853、CVE-2025-7458）被预检标为待清理。
 3. 发布扫描脚本对带目录前缀的源码归档报一条误报（entry ticket 开关的规则只认不带前缀的路径）；同一内容不带前缀扫描为 0 条，预检中的归档扫描通过。脚本没有改。
 4. stage 在役的仍是 `e63a6d27`，不是打标签的提交；v0.2.0 的迁移头是 0469，stage 在 0468。

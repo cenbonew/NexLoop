@@ -3295,6 +3295,12 @@
         "ref": "docs/release/v0.2.0-release-notes.md",
         "summary": "v0.2.0 public-preflight（执行：调度员，CI 主机）跑了三次：第一次（52e1602a）因漏洞库停在 2026-10-17 超过 7 天而失败；离线导入 2026-12-14 的 grype v6 漏洞库后第二次（52e1602a）查出阻断项 GHSA-6q48-6c7w-9gw2（certifi 2026.7.22，Critical，有修复版本）；升级到 2026.11.20 后第三次（74b8c6f7）九步全部通过：阻断 0、列出 9（undici、vite、ws 与网关的四个 Go 模块，低于阻断门槛，未处理）、豁免 0，5 条旧豁免待清理，源码 SBOM 277 个包，报告 sha256 d9ebcc4fa4aeb16da4e3427aefc79034cc83362cd19af07f0cdd03aa5c97ece0。发布扫描对带目录前缀的源码归档有一条误报，不带前缀为 0 条。",
         "recorded_at": "2026-12-14T13:55:05+00:00"
+      },
+      {
+        "type": "note",
+        "ref": "CHANGELOG.md",
+        "summary": "v0.2.0 public-preflight 列出的 9 条高危公告处理 8 条（2026-12-15，发版后）：undici 8.12.4（GHSA-2m5v-pch6-74hx、GHSA-4w7w-5xrc-9h26、GHSA-qrxm-fqhp-jwvm、GHSA-xjj6-f33q-929c）、ws 8.23.2（GHSA-37g9-w4hg-h9qr）、vite 8.1.7 连带 rolldown 1.1.8（GHSA-587h-7wmj-h5pm）、网关模块 golang.org/x/net v0.65.0（GO-2026-6860）、klauspost/compress v1.20.2（GHSA-fpmh-frq8-7rj8）、go-jose v4 v4.1.9（GHSA-mgcc-cww5-fp2q）。未处理 1 条：GHSA-mgcc-cww5-fp2q 在 go-jose v3 上没有修复版本，smallstep/certificates 最新版 v0.30.2 仍编入 v3（试过把 go.step.sm/crypto 升到只用 v4 的 v0.95.0，smallstep/certificates 编译失败，已撤回）。网关在锁定的 Go 构建镜像里用 -mod=readonly 编译通过、go mod verify 通过、caddy validate 通过；19 条非本平台包许可证记录按锁定制品重新下载校验后更新。执行：调度员。",
+        "recorded_at": "2026-12-14T22:21:28+00:00"
       }
     ]
   },
