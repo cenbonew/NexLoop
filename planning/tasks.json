@@ -3442,7 +3442,7 @@
       "M22"
     ],
     "deliverable": "冻结输入、归因、预算、候选隔离",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "commit",
@@ -3575,6 +3575,12 @@
         "ref": "sha256:528dd10a278961c4e1056b76ed1d57ee3cd7c66b74230283cfe87528f237599e",
         "summary": "02151276（迁移 0456–0459）已在 stage 部署并在役；合成车道模式 2026-12-07T02:41Z 由 check 切到 enforce（T0+24h 读回与抓包报告经 L6 判过；仅重建合成车道的 runtime worker）。enforce 下样本：合成顾客一条消息登记为 lane synthetic / queue synthetic / profile deterministic-test，Run 文件落在合成 Host 的目录，模型费用 0；1 小时读回通过。HostPurger 端到端：撤销该合成顾客的 WebChat 授权后擦除（05:44Z，负责人“按 A 做”，由调度以 stage 测试 owner 身份执行 erase_synthetic_consumer.py），Run 清除项 purged，合成目录文件已清，在役运行目录未动，无 run_purge_lane_missing；“清除出自合成 Host”由目录归属与时间推断，无日志直接证据。未验证：enforce 下 operations 车道尚无真实流量样本。执行：调度；判定：L6。证据为擦除读回文件（私有附录，ref 为其 sha256）。",
         "recorded_at": "2026-12-07T14:23:01+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。交付的 E1–E5（冻结输入、归因、预算、候选隔离）已在 main，并已在 stage 在役（见前述证据）。对应验收 AT-023、AT-048 同日按 CI 测试证据判通过。不再执行：stage 上的 at023、at048 重演与运行单剩余步骤，移入 ROADMAP §13 的上线前清单。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -3590,7 +3596,7 @@
       "M22"
     ],
     "deliverable": "硬门槛、留出、成本/性能限制和回退",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "commit",
@@ -3669,6 +3675,12 @@
         "ref": "7fe71c33a071509e888738884ba5ede00c440553",
         "summary": "Local AT-048 evidence correction: incomplete routes block before writes; frozen cohort matches current plan; positive opening replay cannot count as a fresh leakage check. 18 offline/disposable-local-PG tests passed. No stage execution or acceptance status change; pending dispatcher/L6 review.",
         "recorded_at": "2026-11-19T14:10:04.054152+00:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。交付的 V1–V6（硬门槛、留出、成本与性能限制、回退）已在 main，并已在 stage 在役（见前述证据）。对应验收 AT-048 同日按 CI 测试证据判通过。不再执行：stage 上的 at048 实测，移入 ROADMAP §13 的上线前清单。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -3684,7 +3696,7 @@
       "M12"
     ],
     "deliverable": "迁移/索引/工具兼容、权限不变、破坏变更关闭",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "commit",
@@ -3937,6 +3949,12 @@
         "ref": "984a0e33a23d705ee46acd04d576c65bf812748f",
         "summary": "批 230 合入后的 main（check 809 attempt-1：10336 passed，0 failed，0 skipped；merge seq 810，2026-12-09T12:44:06Z）：运行单勘误 601a070f、88e1db37 已在 main。AT-024 尚未重做。",
         "recorded_at": "2026-12-09T21:50:57Z"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。交付的 F1–F4（迁移、索引与工具兼容，权限不变，破坏变更关闭）已在 main，并已在 stage 在役（见前述证据）。对应验收 AT-024 同日按 CI 测试证据判通过。不再执行：stage 上的 at024 重做与 r8 正式发布（后者此前已记“不执行”），移入 ROADMAP §13 的上线前清单。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -4038,7 +4056,7 @@
       "M22"
     ],
     "deliverable": "候选筛选、影子/holdout、真实商业结果和停止条件",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -4081,6 +4099,12 @@
         "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
         "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：AT-046 与 X7 的真实数据摘要排除迁移 0452 的两张告警记账表（d007e46e）。任务状态不变。",
         "recorded_at": "2026-12-13T01:31:17Z"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。交付的 X1–X7（策略登记、影子世界、分配、护栏与预算、报告、验收工具）已在 main 并部署到 stage（见 2026-10-22 证据）；X7 首轮发现的 S7 报告请求 422（修复 c68ac45c）与 S8/S9（修复 448f3252）都已在 main。不再执行：stage 上的 X7 整链重跑。原因：当前是开发测试阶段，没有真实顾客，交付物里的“真实商业结果”取不到；整链重跑移入 ROADMAP §13 的上线前清单。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5030,7 +5054,7 @@
       "M17"
     ],
     "deliverable": "动作最终失败后生成“补救意图”，按规则决定直接执行或先走审批（如撤销预留、退回权益）；不一律自动执行",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -5109,6 +5133,12 @@
         "ref": "sha256:f8a4b2d58918ee984ac8f1b74a6e96a480687b5d3fd62f61eca2af26776929d1",
         "summary": "K4j 页面展示第二轮（2026-12-05，stage，合成账号；真实环境证据）：工作台展示了“补救已暂停”，条目态按路径 N 收口；写操作只有两次受治理开关并已恢复，其余全为 GET，外发 0，未触发派发。执行者：调度（读回、导航、存证）与负责人（登录、开关、退出）；判定者：L6，2026-12-05T14:10:21Z 判 K4j PASS，九项偏差均认可。ref 为结果记录文件的 sha256（判定记入后的版本）。11-24 所记“K4j 尚缺展示”至此补齐。",
         "recorded_at": "2026-12-09T05:23:26+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。补救意图的实现已在 main 并在 stage 在役；页面展示 K4j 于 2026-12-05 在 stage 用合成账号走通，L6 判 PASS（见前述证据）。没有剩余项。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5357,7 +5387,7 @@
       "M23"
     ],
     "deliverable": "B5+B9 运行结果分类与定时任务台账（主动拒绝不计失败、手工补跑不掩盖定时失败）；E4 每接口请求量/慢请求/错误数；A1 结构变更发布前列出受影响的查询、视图与动作",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -5436,6 +5466,12 @@
         "ref": "sha256:f8a4b2d58918ee984ac8f1b74a6e96a480687b5d3fd62f61eca2af26776929d1",
         "summary": "A1 展示第二轮（2026-12-05，stage，合成账号；真实环境证据）：/check 一次调用的投影可读、字段齐全、不推定 complete。执行者：调度与负责人；判定者：L6，2026-12-05T14:10:21Z 判 A1 PASS（展示层）。同轮发现 compatibility allowed=false 与 readiness pass 并存的口径问题，最小修复归在 NX-068 名下，本任务只引用。E4 的读类采样仍只有 11-24 所记的一个活动窗。",
         "recorded_at": "2026-12-09T05:23:26+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。B5+B9、E4、A1 的实现已在 main 并在 stage 在役；A1 展示于 2026-12-05 在 stage 判 PASS；同轮发现的口径问题已由 c4e776c1 修复并在 main。已知局限：E4 的读类采样只有一个活动窗的数据，不再补采。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5451,7 +5487,7 @@
       "M17"
     ],
     "deliverable": "API 密钥、MCP、SDK 的授权接入；先做“每个接口都登记了权限”的发布检查，S7 之后实施",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -5584,39 +5620,12 @@
         "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
         "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：凭据轮换以持久方式替换私有文件（1a0eecd6），机器域说明文档相应更正（8a982c44）。任务状态不变。",
         "recorded_at": "2026-12-13T01:31:17Z"
-      }
-    ]
-  },
-  {
-    "id": "NX-063",
-    "stage": "S7",
-    "title": "消费者孪生真实数据校准（D9）",
-    "dependencies": [
-      "NX-042"
-    ],
-    "modules": [
-      "M21"
-    ],
-    "deliverable": "正式上线后，用两个完整的 28 天真实窗口（约 56 天）校准一个只含可校准行为（reply_within_24h、refuse_contact）的孪生版本；冻结报告 passed/failed，passed 时 NX-043 可选用，failed 按 K=3 处理；证据注明真实数据，执行者与判定者分开记录",
-    "status": "blocked",
-    "evidence": [
-      {
-        "type": "note",
-        "ref": "docs/release/run-nx042-synthetic-calibration.md §6",
-        "summary": "从 NX-042 拆出。依赖：正式上线（真实派发、真实 Consumer）+ 两个发布后开始且已结束的 28 天窗口（约 56 天）；前置：另发一版只含可校准行为的孪生，发布日期早于第一个窗口；payment_intent 等 T4 有真实聚合后再加。执行人：L4（拆分）；决定人：负责人；判定人：调度员。",
-        "recorded_at": "2026-10-28T10:26:25+08:00"
       },
       {
         "type": "note",
-        "ref": "dispatcher 2026-10-28",
-        "summary": "沿用 S7：依赖正式上线，S7 其余任务完成后，本任务单独保持开放（S7 是最后一个阶段，无后续阶段等它收口）。实施时执行人：调度员；判定人：L6。上一条 note 中的判定人（调度员）指“拆分”这件事。",
-        "recorded_at": "2026-10-28T02:42:46Z"
-      },
-      {
-        "type": "note",
-        "ref": "owner decision 2026-12-03",
-        "summary": "负责人 2026-12-03 拍板：标 blocked，等首个真实租户。理由：本任务要用正式上线后两个已结束的 28 天真实窗口校准，当前为开发/测试阶段、无真实 Consumer 与真实派发，合成数据不能算 D9 校准。复评日 2026-12-15。决定人：负责人；记录人：调度员。",
-        "recorded_at": "2026-12-03T18:38:29+08:00"
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。API 密钥、MCP、SDK 的授权接入已在 main 并在 stage 在役；机器客户端的登记、签发、授权、撤权、吊销、停用全链 2026-12-04 在 stage 实测通过，2026-12-05 隔离环境 1–10 步与读回通过（见前述证据）。已知未覆盖：预算批准路径与带上下文的抽取路径的 stage 实测（后者的缺陷修复在迁移 0463，已随 release dec5c85b 部署，尚未实测），移入 ROADMAP §13 的上线前清单。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5630,7 +5639,7 @@
       "M23"
     ],
     "deliverable": "stage 上测得效应请求 p99；按 p99 加余量重定时限，或定下超时后的产品行为（重试、降级、告警），必要时另写 ADR；补一个高负载下的回归（优先复用 NX-031 的并发矩阵）",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "note",
@@ -5781,45 +5790,12 @@
         "ref": "485cfc5d1aef2a4ea37c2aa89ed6f99f82836690",
         "summary": "批 232 经 LAN CI 合入后的 origin/main（check 816 第一次尝试：10541 passed，0 failed，0 skipped，0 errors，十一个阶段全过；merge seq 817；本地、origin、GitHub 三端一致，origin/main..main 为 0）。本任务在该批的提交：relay 画像探针按调用方与租户规模取样（0b84ce25）。stage 尚未开启采样，任务状态不变。",
         "recorded_at": "2026-12-13T01:31:17Z"
-      }
-    ]
-  },
-  {
-    "id": "NX-065",
-    "stage": "S6",
-    "title": "企业单点登录（OIDC）在 stage 启用与合成 IdP 验收",
-    "dependencies": [
-      "NX-058"
-    ],
-    "modules": [
-      "M01"
-    ],
-    "deliverable": "按 OIDC 启用运行单（第 122 批 e53533c9；迁移 0365 已在 stage）选定 IdP 并在 stage 启用；合成 IdP 验收（登录、组映射、停用同步、会话 epoch 行为）；负责人决定 IdP 与启用时间（2026-11-09 定为从 NX-058 拆出另开任务）",
-    "status": "in_progress",
-    "evidence": [
-      {
-        "type": "commit",
-        "ref": "68a2649776f29dd9636579db94e20fbbf260b37f",
-        "summary": "OIDC 探针精确授权阳性判读，独审离线回归 36 项通过。",
-        "recorded_at": "2026-11-15T23:48:36+00:00"
-      },
-      {
-        "type": "commit",
-        "ref": "f122aa34796c67fa6090704271e146a423179424",
-        "summary": "修复验收驱动把清理失败计为成功及映射结果未知后继续登录的问题。独立运行 76 项离线与隔离 PG 检查通过。503 已落库场景仅发一次映射请求，后继登录 0 次、等待 0 秒，缺项及残留须对账。托管 IdP 的 stage 验收待执行。",
-        "recorded_at": "2026-11-24T18:41:43+08:00"
       },
       {
         "type": "note",
-        "ref": "scripts/acceptance/nx065_oidc_acceptance.py",
-        "summary": "验收驱动的组声明名改为可配置（缺省 groups，格式同产品的 group_claim 规则），以适配保留 groups 声明名的托管 IdP。执行者 Codex，判定者 L6（NX065-GROUP-CLAIM PASS）。托管 IdP 的 stage 验收仍待执行。",
-        "recorded_at": "2026-12-08T09:51:04Z"
-      },
-      {
-        "type": "commit",
-        "ref": "867c0c22edcbafa5bf8db19e4948c34418ea7b38",
-        "summary": "工作台 SSO 的 stage 部署准备四个提交：cdb01dc5、d6d16f16、909f1953、867c0c22：应用命名空间的可选 OIDC 提供方出口白名单（拒绝非全局地址，规则缺失时计数读取失败）、stage compose 的私有环境开关、SSO 文件的专用 secrets 目录（与部署门兼容）。本机相关测试通过；stage 启用仍待负责人确认部署步骤后执行。",
-        "recorded_at": "2026-12-08T23:48:20+08:00"
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项，范围收窄。已交付：超时后的产品行为（设计 v2：同体最多重试一次、告警）已在 main 并在 stage 在役；高负载回归（load-8、held-8）已在 CI；ADR-049 步骤 0 的剖析（在开发机，未在 stage）与首片已合入。未交付并移出本任务：stage 上样本数不少于 1000 的 p99 实测，以及据此重定时限。现有参考值来自 CI 车道 312 个样本（不足门槛，不作判据），时限维持 2 秒。提速与复测转入 ROADMAP §13 的性能专项。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5836,7 +5812,7 @@
       "M23"
     ],
     "deliverable": "ADR-047（负责人 2026-12-01 接受，D1–D6 按提案推荐）：workbench roles 的 follow 支持（§2.1，逐条白名单，只读 --preview 后再 apply）；F3 schema 发布之后经独立受治理步骤停用被取代的前驱 Action（D2(b)：发布事务不变，NX-040 设计 §5「发布不写授权」不改），停用前须提升 manifest_version、进行中 Run 绑定旧版本时拒绝停用（D3(a)）、写死版本的配置须先改按 stable_name（D4(a)）；§2.1 先实施，§2.3 停用仍排在 NX-038/039/040 收尾之后（D6(b) 修订 2026-11-09 的 3A）",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "commit",
@@ -5849,6 +5825,12 @@
         "ref": "59037771e642b52f7b8af8ae633b7718c3735655",
         "summary": "更正上一条“§2.3 停用未实施”：ADR-047 §2.3（Action 定义的 retire 与 reactivate，迁移 0458）已在批 201 合入 main（本条 ref 为该批的 main 哈希），并随 release 02151276 部署到 stage。stage 上的验收读回尚未单独留证，本任务保持 in_progress。",
         "recorded_at": "2026-12-09T05:23:26+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。ADR-047 §2.1（工作台角色跟随）与 §2.3（前驱 Action 的停用与重新启用，迁移 0458）都已在 main，并随 release 02151276 部署到 stage（见前述证据）。不再执行：stage 上单独的验收读回。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   },
@@ -5863,7 +5845,7 @@
       "M01"
     ],
     "deliverable": "补 NX-065 验收发现的两项缺口（负责人 2026-11-10 决定另开任务）：IdP 组映射只能收窄工作台角色清单的权限（无命中映射锁住全部 Action，映射由负责人受治理 Action 修改，清空映射恢复清单权限）；IdP 停用同步 = SSO 会话最长时长（默认 8 小时，按 provider 可调）加 OIDC back-channel logout（结束成员全部会话）；设计见 docs/design/nx067-oidc-group-roles-and-disable-sync.md；NX-065 验收脚本两项缺口检查改为真实检查",
-    "status": "in_progress",
+    "status": "done",
     "evidence": [
       {
         "type": "commit",
@@ -5876,6 +5858,12 @@
         "ref": "f122aa34796c67fa6090704271e146a423179424",
         "summary": "验收驱动分别判定未命中任何组的登录路径，以及同一成员的 OIDC 与口令会话撤销。隔离回归及独审通过，未知映射会阻止后续检查。角色上限与停用同步的 stage 验收待执行。",
         "recorded_at": "2026-11-24T18:41:43+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "ROADMAP §13 2026-12-14",
+        "summary": "结项。角色上限（组映射只降不升）与停用同步（SSO 会话最长时长、back-channel logout）的实现已在 main，隔离回归与独审通过（见前述证据）。stage 上的验收随 NX-065 一起移入 ROADMAP §13 的上线前清单（NX-065 已移出任务表）。决定人：负责人（2026-12-14 收尾指示，据会话记录，非代签；原话见 ROADMAP §13）。记录人：调度员。",
+        "recorded_at": "2026-12-14T12:03:38+08:00"
       }
     ]
   }

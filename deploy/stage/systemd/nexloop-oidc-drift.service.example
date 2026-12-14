@@ -1,8 +1,28 @@
+# NX-065 (APP_HOST): install the reviewed tool tree per docs/OPERATIONS.md before enabling the timer.
+# No Docker access or network administration here. LoadCredential keeps stage.env owner-only.
 [Unit]
 Description=Check stage OIDC provider DNS and loaded firewall rules
-After=docker.service nexloop-nft.service
+Requires=nexloop-oidc-reader.socket
+After=docker.service nexloop-nft.service nexloop-oidc-reader.socket
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /srv/nexloop/release/scripts/deploy/oidc_drift_check.py --env /srv/nexloop/config/stage.env
+User=nexloop-oidc-drift
+Group=nexloop-oidc-drift
+LoadCredential=stage.env:/srv/nexloop/config/stage.env
+ExecStart=/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/scripts/deploy/oidc_drift_check.py --env %d/stage.env --reader-socket /run/nexloop-oidc-reader.sock
+TimeoutStartSec=5min
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/srv/nexloop
+UMask=0077

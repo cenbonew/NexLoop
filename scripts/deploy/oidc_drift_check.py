@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -69,14 +70,9 @@ def drift(env, documents, chain, resolve):
         return 'oidc_loaded_allowlist_differs' if loaded else 'oidc_not_configured'
     if any(doc != documents[0] for doc in documents):
         return 'oidc_replica_configuration_differs'
-    hosts = set()
-    providers = documents[0]['providers']
-    for provider in providers:
-        for key in ('token_endpoint', 'jwks_uri'):
-            endpoint = urlsplit(provider[key])
-            if endpoint.scheme != 'https' or not endpoint.hostname or endpoint.port not in (None, 443):
-                return 'oidc_endpoint_invalid'
-            hosts.add(endpoint.hostname)
+    hosts = endpoint_hosts(documents[0])
+    if hosts is None:
+        return 'oidc_endpoint_invalid'
     for host in sorted(hosts):
         answers = resolve(host)
         if not answers:
@@ -84,6 +80,18 @@ def drift(env, documents, chain, resolve):
         if answers - allowed:
             return 'oidc_address_outside_allowlist'
     return 'oidc_no_drift' if loaded == allowed else 'oidc_loaded_allowlist_differs'
+
+
+def endpoint_hosts(document):
+    hosts = set()
+    providers = document['providers']
+    for provider in providers:
+        for key in ('token_endpoint', 'jwks_uri'):
+            endpoint = urlsplit(provider[key])
+            if endpoint.scheme != 'https' or not endpoint.hostname or endpoint.port not in (None, 443):
+                return None
+            hosts.add(endpoint.hostname)
+    return hosts
 
 
 def replica_resolver(containers, host):
@@ -121,23 +129,48 @@ def read_document(container):
     return document
 
 
+def read_sample(path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(290)
+        client.connect(path)
+        with client.makefile('rb') as stream:
+            try:
+                sample = json.load(stream)
+            except ValueError as error:
+                raise OSError('invalid reader response') from error
+    if not isinstance(sample, dict):
+        raise OSError('invalid reader response')
+    if 'error' in sample:
+        raise ValueError(sample['error'])
+    if not isinstance(sample.get('documents'), list) or len(sample['documents']) != 2:
+        raise OSError('invalid replica count')
+    return sample
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--env', required=True)
     parser.add_argument('--project', default='nexloop-app')
     parser.add_argument('--counter', action='store_true', help='read only the loaded application OIDC counter')
+    parser.add_argument('--reader-socket', help='receive a fresh stage sample instead of calling Docker and nft')
     args = parser.parse_args()
+    if args.reader_socket and (args.counter or args.project != 'nexloop-app'):
+        parser.error('reader requires the default project and a full check')
     status = 'oidc_configuration_invalid'
     try:
         env = stage_render.load_env(args.env)
-        chain = output('nft', '-n', 'list', 'chain', 'inet', 'nexloop_stage', 'forward')
-        if args.counter:
-            _, counter = loaded_rule(chain, env)
-            print(json.dumps(counter if counter is not None else {'result': 'oidc_rule_not_loaded'}))
-            return int(counter is None and bool(env.get('OIDC_PROVIDER_ALLOWLIST')))
-        containers = [api_container(args.project, name) for name in ('api-1', 'api-2')]
-        documents = [read_document(container) for container in containers]
-        status = drift(env, documents, chain, lambda host: replica_resolver(containers, host))
+        if args.reader_socket:
+            sample = read_sample(args.reader_socket)
+            status = drift(env, sample['documents'], sample['chain'], lambda host: set(sample['answers'][host]))
+        else:
+            chain = output('nft', '-n', 'list', 'chain', 'inet', 'nexloop_stage', 'forward')
+            if args.counter:
+                _, counter = loaded_rule(chain, env)
+                print(json.dumps(counter if counter is not None else {'result': 'oidc_rule_not_loaded'}))
+                return int(counter is None and bool(env.get('OIDC_PROVIDER_ALLOWLIST')))
+            containers = [api_container(args.project, name) for name in ('api-1', 'api-2')]
+            documents = [read_document(container) for container in containers]
+            status = drift(env, documents, chain, lambda host: replica_resolver(containers, host))
     except ValueError as error:
         if str(error).startswith('oidc_') and re.fullmatch(r'oidc_[a-z_]+', str(error)):
             status = str(error)
