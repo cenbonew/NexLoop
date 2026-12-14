@@ -13,7 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/deploy'))
 import oidc_drift_check as oidc
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/stage'))
+_write_bytecode = sys.dont_write_bytecode
+sys.dont_write_bytecode = True  # deploy/stage is read as text by test_connection_budget: leave no __pycache__ there
 import oidc_drift_reader as reader  # noqa: E402
+
+sys.dont_write_bytecode = _write_bytecode
 
 CIDR = '203.0.113.24/29'
 A, B = (str(ipaddress.IPv4Address(bytes((192, 0, 3, last)))) for last in (110, 111))
