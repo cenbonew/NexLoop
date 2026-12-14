@@ -8,7 +8,7 @@ import sys
 from .client import Client, MachineError, allowed_name
 
 VERSION = "2024-11-05"
-INFO = {"name": "nexloop-machine-mcp", "version": "0.1.0"}
+INFO = {"name": "nexloop-machine-mcp", "version": "0.2.0"}
 
 
 def catalog(client):

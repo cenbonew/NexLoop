@@ -61,7 +61,7 @@
       "note": "Not installed as a package: three files ported or rewritten into nexloop_eios.evolution (see upstream_sources.evoontology.provenance); no runtime dependency."
     },
     "nexloop-eios-core": {
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source_commit": "1e363db982daeca74058453ad12fc4a6cac333da",
       "provenance": "packages/eios-core/PROVENANCE.json",
       "test_provenance": [
@@ -92,7 +92,7 @@
       "purpose": "Python HTTP API foundation"
     },
     "@nexloop/web": {
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependency_lock": "pnpm-lock.yaml",
       "dependencies": {
         "react": "19.3.0",
@@ -104,7 +104,7 @@
       "status": "verified_https_browser_login_reload_logout_and_responsive_fidelity"
     },
     "@nexloop/agent-host": {
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependency_lock": "pnpm-lock.yaml",
       "runtime": "Node.js 24",
       "dependencies": {

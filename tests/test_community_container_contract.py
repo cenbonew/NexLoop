@@ -71,7 +71,7 @@ def test_build_context_contains_only_wheel_lock_export_and_docker_files(request)
 def check_build_context(prepare,output):
     report=prepare(output)
     assert not report['container_built']
-    assert {p for p in report['sha256'] if not p.startswith('web/')}=={'.dockerignore','Dockerfile','requirements.txt','nexloop_eios_core-0.1.0-py3-none-any.whl'}
+    assert {p for p in report['sha256'] if not p.startswith('web/')}=={'.dockerignore','Dockerfile','requirements.txt','nexloop_eios_core-0.2.0-py3-none-any.whl'}
     assert 'web/index.html' in report['sha256'] and any(p.endswith('.js') for p in report['sha256'])
     assert '--hash=sha256:' in (output/'requirements.txt').read_text()
     assert 'MODEL_API_KEY' not in (output/'requirements.txt').read_text()

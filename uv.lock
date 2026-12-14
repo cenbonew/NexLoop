@@ -295,7 +295,7 @@ wheels = [
 
 [[package]]
 name = "nexloop"
-version = "0.1.0"
+version = "0.2.0"
 source = { virtual = "." }
 dependencies = [
     { name = "nexloop-eios-core" },
@@ -332,7 +332,7 @@ dev = [
 
 [[package]]
 name = "nexloop-eios-core"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/eios-core" }
 dependencies = [
     { name = "argon2-cffi" },

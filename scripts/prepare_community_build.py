@@ -22,7 +22,7 @@ def prepare(output):
         owned=Path(temporary)
         subprocess.run(['uv','build','--package','nexloop-eios-core','--wheel','--offline','--out-dir',str(owned)],cwd=ROOT,env=env,check=True,capture_output=True,timeout=60)
         wheels=list(owned.glob('*.whl'))
-        if len(wheels)!=1 or wheels[0].name!='nexloop_eios_core-0.1.0-py3-none-any.whl':
+        if len(wheels)!=1 or wheels[0].name!='nexloop_eios_core-0.2.0-py3-none-any.whl':
             raise RuntimeError('unexpected core wheel')
         exported=subprocess.run(['uv','export','--frozen','--offline','--no-dev','--no-emit-workspace'],cwd=ROOT,env=env,check=True,capture_output=True,timeout=30)
         output.mkdir(mode=0o700,parents=True)
@@ -37,9 +37,9 @@ def prepare(output):
         if not public or problems(web):raise ValueError('public frontend output required')
         for p in public:
             target=output/'web'/p.relative_to(web);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
-        (output/'.dockerignore').write_text('**\n!Dockerfile\n!requirements.txt\n!nexloop_eios_core-0.1.0-py3-none-any.whl\n!web/\n!web/**\n')
+        (output/'.dockerignore').write_text('**\n!Dockerfile\n!requirements.txt\n!nexloop_eios_core-0.2.0-py3-none-any.whl\n!web/\n!web/**\n')
     files=sorted(str(p.relative_to(output)) for p in output.rglob('*') if p.is_file())
-    if set(name for name in files if not name.startswith('web/'))!={'.dockerignore','Dockerfile','nexloop_eios_core-0.1.0-py3-none-any.whl','requirements.txt'}:
+    if set(name for name in files if not name.startswith('web/'))!={'.dockerignore','Dockerfile','nexloop_eios_core-0.2.0-py3-none-any.whl','requirements.txt'}:
         raise RuntimeError('unexpected Docker context contents')
     return {'scope':'core-test-build-context-only','container_built':False,
         'sha256':{name:hashlib.sha256((output/name).read_bytes()).hexdigest() for name in files}}
