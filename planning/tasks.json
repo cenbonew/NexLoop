@@ -3071,6 +3071,18 @@
         "ref": "local-only/evidence/deploy-20261015/release9-deploy-20261017.txt",
         "summary": "Release 52 (main 933bc1a2): deployed to stage, gate 20/21, promote ok. Executor: dispatcher.",
         "recorded_at": "2026-10-28T09:00:00+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "https://github.com/cenbonew/NexLoop/releases/tag/v0.2.0",
+        "summary": "v0.2.0 发布（2026-12-14，负责人决定带已知限制发版，原话与记录见 ROADMAP §13.7）：负责人在开发机签 SSH tag（指向 74b8c6f76e0ea4eea4a11684802dc292c7cfc956），以 maintainer 推入 LAN 仓库，pre-receive 验签接受；同步服务再验后推 GitHub；GitHub 干净克隆 verify-tag Good，指向同一提交。GitHub Release 由调度员按负责人要求发布，附件 4 个（源码归档、源码 SBOM、allowed_signers、SHA256SUMS），发布后重新下载校验通过。只发布源码：没有为打标签的提交构建或部署发布，没有公开版发布清单和镜像 SBOM。执行：调度员；签名与推送 tag：负责人。",
+        "recorded_at": "2026-12-14T13:55:05+00:00"
+      },
+      {
+        "type": "commit",
+        "ref": "74b8c6f76e0ea4eea4a11684802dc292c7cfc956",
+        "summary": "main at the v0.2.0 tag. 52e1602a (package versions 0.2.0, CHANGELOG, release notes, README status) and 74b8c6f7 (certifi 2026.11.20) each passed a full local CI round, 11 stages, no failures.",
+        "recorded_at": "2026-12-14T13:55:05+00:00"
       }
     ]
   },
@@ -3277,6 +3289,12 @@
         "ref": "15f071c0308a85305bab1d3bae05a9c42268ecb3",
         "summary": "main at the v0.1.0 close-out (15f071c0308a); task done.",
         "recorded_at": "2026-10-20T12:00:00+08:00"
+      },
+      {
+        "type": "note",
+        "ref": "docs/release/v0.2.0-release-notes.md",
+        "summary": "v0.2.0 public-preflight（执行：调度员，CI 主机）跑了三次：第一次（52e1602a）因漏洞库停在 2026-10-17 超过 7 天而失败；离线导入 2026-12-14 的 grype v6 漏洞库后第二次（52e1602a）查出阻断项 GHSA-6q48-6c7w-9gw2（certifi 2026.7.22，Critical，有修复版本）；升级到 2026.11.20 后第三次（74b8c6f7）九步全部通过：阻断 0、列出 9（undici、vite、ws 与网关的四个 Go 模块，低于阻断门槛，未处理）、豁免 0，5 条旧豁免待清理，源码 SBOM 277 个包，报告 sha256 d9ebcc4fa4aeb16da4e3427aefc79034cc83362cd19af07f0cdd03aa5c97ece0。发布扫描对带目录前缀的源码归档有一条误报，不带前缀为 0 条。",
+        "recorded_at": "2026-12-14T13:55:05+00:00"
       }
     ]
   },
