@@ -36,8 +36,13 @@ def test_the_lock_pins_a_go_and_x_net_at_or_above_the_fixed_versions_and_keeps_t
     assert re.search(r'^go ' + re.escape(go['go_version']) + '$', GO_MOD, re.M)
     assert re.search(r'^require github.com/caddyserver/caddy/v2 v' + re.escape(gateway['caddy_version']) + '$', GO_MOD, re.M)
     xnet = re.search(r'^\tgolang.org/x/net (v[0-9.]+) // indirect$', GO_MOD, re.M).group(1)
-    assert xnet == gateway['rebuild']['golang.org/x/net'] and version(xnet) >= (0, 60, 0)   # GO-2026-6612 (x/net)
+    assert xnet == gateway['rebuild']['golang.org/x/net'] and version(xnet) >= (0, 62, 0)   # GO-2026-6612, GO-2026-6860 (x/net)
     assert f'golang.org/x/net {xnet} h1:' in GO_SUM and f'golang.org/x/net {xnet}/go.mod h1:' in GO_SUM
+    # the High findings the v0.2.0 preflight listed: go-jose/v4 (GHSA-mgcc-cww5-fp2q), klauspost/compress (GHSA-fpmh-frq8-7rj8)
+    for module, fixed in (('github.com/go-jose/go-jose/v4', (4, 1, 6)), ('github.com/klauspost/compress', (1, 20, 2))):
+        pinned = re.search(r'^\t' + re.escape(module) + r' (v[0-9.]+) // indirect$', GO_MOD, re.M).group(1)
+        assert pinned == gateway['rebuild'][module] and version(pinned) >= fixed
+        assert f'{module} {pinned} h1:' in GO_SUM and f'{module} {pinned}/go.mod h1:' in GO_SUM
 
 
 def test_the_release_config_builds_the_gateway_from_both_locked_images_and_the_exact_versions():

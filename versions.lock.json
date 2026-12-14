@@ -98,7 +98,7 @@
         "react": "19.3.0",
         "react-dom": "19.3.0",
         "@tanstack/react-query": "5.104.1",
-        "vite": "8.0.16",
+        "vite": "8.1.7",
         "typescript": "6.0.2"
       },
       "status": "verified_https_browser_login_reload_logout_and_responsive_fidelity"
@@ -198,9 +198,11 @@
       "pinned_at": "2026-10-14",
       "caddy_version": "2.11.7",
       "rebuild": {
-        "reason": "NX-036 (docs/release/run-gateway-rebuild-20261018.md): the upstream caddy 2.11.7 release binary is built with go1.26.8 and golang.org/x/net v0.59.0 (fixed Critical GO-2026-6604, GO-2026-6612); no newer Caddy release. deploy/gateway rebuilds Caddy 2.11.7 with go1.26.9 and x/net v0.60.0 (go.sum in deploy/gateway/caddy).",
+        "reason": "NX-036 (docs/release/run-gateway-rebuild-20261018.md): the upstream caddy 2.11.7 release binary is built with go1.26.8 and golang.org/x/net v0.59.0 (fixed Critical GO-2026-6604, GO-2026-6612); no newer Caddy release. deploy/gateway rebuilds Caddy 2.11.7 with go1.26.9 and x/net v0.60.0 (go.sum in deploy/gateway/caddy). 2026-12-15: x/net v0.65.0 (GO-2026-6860), go-jose/v4 v4.1.9 (GHSA-mgcc-cww5-fp2q) and klauspost/compress v1.20.2 (GHSA-fpmh-frq8-7rj8), the High findings listed by the v0.2.0 preflight; go-jose/v3 v3.0.5 stays (no fixed v3 release; smallstep/certificates v0.30.2, the latest, still compiles it in).",
         "module": "deploy/gateway/caddy",
-        "golang.org/x/net": "v0.60.0"
+        "golang.org/x/net": "v0.65.0",
+        "github.com/go-jose/go-jose/v4": "v4.1.9",
+        "github.com/klauspost/compress": "v1.20.2"
       }
     },
     "go-build-base": {

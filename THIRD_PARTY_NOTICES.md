@@ -179,9 +179,9 @@ source releases.
 | tslib | 2.8.1 | 0BSD |
 | typebox | 1.3.27 | MIT |
 | undici-types | 7.16.0 | MIT |
-| undici | 8.11.2 | MIT |
+| undici | 8.12.4 | MIT |
 | web-streams-polyfill | 3.3.3 | MIT |
-| ws | 8.22.0 | MIT |
+| ws | 8.23.2 | MIT |
 
 ## Node packages (pnpm-lock.yaml): dev
 
@@ -196,28 +196,28 @@ source releases.
 | @csstools/css-parser-algorithms | 4.0.2 | MIT |
 | @csstools/css-syntax-patches-for-csstree | 1.1.15 | MIT-0 |
 | @csstools/css-tokenizer | 4.0.2 | MIT |
-| @emnapi/core | 1.10.0 | MIT |
-| @emnapi/runtime | 1.10.0 | MIT |
-| @emnapi/wasi-threads | 1.2.1 | MIT |
+| @emnapi/core | 1.11.1 | MIT |
+| @emnapi/runtime | 1.11.1 | MIT |
+| @emnapi/wasi-threads | 1.2.2 | MIT |
 | @exodus/bytes | 1.16.0 | MIT |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT |
-| @napi-rs/wasm-runtime | 1.2.5 | MIT |
-| @oxc-project/types | 0.133.0 | MIT |
-| @rolldown/binding-android-arm64 | 1.0.3 | MIT |
-| @rolldown/binding-darwin-arm64 | 1.0.3 | MIT |
-| @rolldown/binding-darwin-x64 | 1.0.3 | MIT |
-| @rolldown/binding-freebsd-x64 | 1.0.3 | MIT |
-| @rolldown/binding-linux-arm-gnueabihf | 1.0.3 | MIT |
-| @rolldown/binding-linux-arm64-gnu | 1.0.3 | MIT |
-| @rolldown/binding-linux-arm64-musl | 1.0.3 | MIT |
-| @rolldown/binding-linux-ppc64-gnu | 1.0.3 | MIT |
-| @rolldown/binding-linux-s390x-gnu | 1.0.3 | MIT |
-| @rolldown/binding-linux-x64-gnu | 1.0.3 | MIT |
-| @rolldown/binding-linux-x64-musl | 1.0.3 | MIT |
-| @rolldown/binding-openharmony-arm64 | 1.0.3 | MIT |
-| @rolldown/binding-wasm32-wasi | 1.0.3 | MIT |
-| @rolldown/binding-win32-arm64-msvc | 1.0.3 | MIT |
-| @rolldown/binding-win32-x64-msvc | 1.0.3 | MIT |
+| @napi-rs/wasm-runtime | 1.1.6 | MIT |
+| @oxc-project/types | 0.139.0 | MIT |
+| @rolldown/binding-android-arm64 | 1.1.8 | MIT |
+| @rolldown/binding-darwin-arm64 | 1.1.8 | MIT |
+| @rolldown/binding-darwin-x64 | 1.1.8 | MIT |
+| @rolldown/binding-freebsd-x64 | 1.1.8 | MIT |
+| @rolldown/binding-linux-arm-gnueabihf | 1.1.8 | MIT |
+| @rolldown/binding-linux-arm64-gnu | 1.1.8 | MIT |
+| @rolldown/binding-linux-arm64-musl | 1.1.8 | MIT |
+| @rolldown/binding-linux-ppc64-gnu | 1.1.8 | MIT |
+| @rolldown/binding-linux-s390x-gnu | 1.1.8 | MIT |
+| @rolldown/binding-linux-x64-gnu | 1.1.8 | MIT |
+| @rolldown/binding-linux-x64-musl | 1.1.8 | MIT |
+| @rolldown/binding-openharmony-arm64 | 1.1.8 | MIT |
+| @rolldown/binding-wasm32-wasi | 1.1.8 | MIT |
+| @rolldown/binding-win32-arm64-msvc | 1.1.8 | MIT |
+| @rolldown/binding-win32-x64-msvc | 1.1.8 | MIT |
 | @rolldown/pluginutils | 1.0.1 | MIT |
 | @standard-schema/spec | 1.1.0 | MIT |
 | @tybys/wasm-util | 0.10.4 | MIT |
@@ -277,7 +277,7 @@ source releases.
 | postcss | 8.5.29 | MIT |
 | punycode | 2.3.1 | MIT |
 | require-from-string | 2.0.2 | MIT |
-| rolldown | 1.0.3 | MIT |
+| rolldown | 1.1.8 | MIT |
 | saxes | 6.0.0 | ISC |
 | siginfo | 2.0.0 | ISC |
 | source-map-js | 1.2.2 | BSD-3-Clause |
@@ -293,7 +293,7 @@ source releases.
 | tr46 | 6.0.0 | MIT |
 | tr46 | 7.0.0 | MIT |
 | typescript | 6.0.2 | Apache-2.0 |
-| vite | 8.0.16 | MIT |
+| vite | 8.1.7 | MIT |
 | vitest | 4.1.11 | MIT |
 | w3c-xmlserializer | 5.0.0 | MIT |
 | webidl-conversions | 8.0.1 | BSD-2-Clause |
@@ -306,7 +306,7 @@ source releases.
 
 ## Declared license without license text in the published artifact
 
-- @napi-rs/wasm-runtime 1.2.5 (MIT): the published artifact ships no license text; package.json declares MIT (napi-rs repository, wasm-runtime directory)
+- @napi-rs/wasm-runtime 1.1.6 (MIT): the published artifact ships no license text; package.json declares MIT (napi-rs repository, wasm-runtime directory)
 
 ## Deployment tools (installed on hosts from their official releases; not redistributed)
 
