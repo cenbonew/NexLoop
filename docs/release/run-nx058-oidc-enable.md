@@ -42,6 +42,8 @@ IdP 侧需要满足的条件：
 4. 本批镜像已部署，`GET /api/v1/workbench/auth/oidc/providers` 返回 `{"providers": []}`，`GET /api/v1/workbench/auth/oidc/start?provider=x` 返回 404。
 5. 按部署单做好备份（虽然本单不迁移，但启用后会写入绑定和事件表）。
 
+**APP_HOST 漂移检查安装（NX-065）**。按[安装与停线检查](../../deploy/stage/oidc-drift-install.md)先用 `useradd --system --user-group --no-create-home --shell /usr/sbin/nologin nexloop-oidc-drift` 建专用账号，已有账号核对专组、无 Docker 权限。管理员从已核验的独立发行包准备 `/opt/nexloop/oidc-drift`，目录和读取器 root:root 0755，其余 Python 文件和单元 root:root 0644。安装单元前，以实际发布账号和分析账号逐项验证工具、导入依赖和所有父目录不可写、不可替换，任何失败立即停止。stage.env 保持 0600，通过 LoadCredential 交给分析服务。安装 drift 服务、timer、reader socket 和 reader@ 模板，试跑通过后才启用 timer。手动计数也只从受信工具树执行。
+
 ## 3. 启用步骤
 
 1. **在合成 IdP 上建 client**：回调地址按第 0 节登记；记下 issuer、client_id 和四个地址；client secret 直接存进 Keychain。
@@ -59,7 +61,7 @@ IdP 侧需要满足的条件：
    docker inspect --format '{{json .Config.Cmd}}' "$container_id" |
      jq -e '[.[] | select(startswith("--workbench-oidc-providers-file="))] | if length == 1 then map(select(. != "--workbench-oidc-providers-file=")) | length else error("unexpected argument count") end'
    ```
-7. 运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV"`，确认结果为 `oidc_no_drift` 后再启用 back-channel logout，该端点需要出站获取 JWKS。每小时运行的 `nexloop-oidc-drift.timer` 未接入主机健康检查，也没有告警规则。名单非空期间，运维人员须每日手动运行上述漂移检查并记录结果，再手动运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，记录 packets 和 bytes。两次检查的输出分别留作证据。计数器汇总整个应用命名空间匹配该规则的流量，无法区分 API 和 worker。比较增量时须结合规则重载时间。若 API 登录与 JWKS 刷新无法解释观察到的流量，立即清空名单、重新渲染并重载防火墙。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。漂移时核实地址，更新私有配置后重新渲染并重载规则。
+7. 运行 `systemctl start nexloop-oidc-drift.service` 并用 `journalctl -u nexloop-oidc-drift.service -n 10 -o cat` 读取当次 JSON，确认结果为 `oidc_no_drift` 后再启用 back-channel logout，该端点需要出站获取 JWKS。每小时运行的 `nexloop-oidc-drift.timer` 未接入主机健康检查，也没有告警规则。名单非空期间，运维人员须每日手动运行上述漂移检查并记录结果，再手动运行 `/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/scripts/deploy/oidc_drift_check.py --env /srv/nexloop/config/stage.env --counter`，记录 packets 和 bytes。两次检查的输出分别留作证据。计数器汇总整个应用命名空间匹配该规则的流量，无法区分 API 和 worker。比较增量时须结合规则重载时间。若 API 登录与 JWKS 刷新无法解释观察到的流量，立即清空名单、重新渲染并重载防火墙。最后运行 `/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/scripts/deploy/oidc_drift_check.py --env /srv/nexloop/config/stage.env --counter`，确认返回 `oidc_rule_not_loaded`。漂移时核实地址，更新私有配置后重新渲染并重载规则。
 
 ## 4. 合成 IdP 验收（逐条，只用合成成员和合成 IdP 用户）
 
@@ -92,7 +94,7 @@ select mode,count(*) from control.nexloop_workbench_external_identity_events gro
 
 - **关闭 SSO**：清空或移除私有 `compose.app.env` 的 `WORKBENCH_OIDC_PROVIDERS_FILE`，按 §3 第 6 步重建两个 API 并核对计数。确认 `oidc/start` 和 `oidc/callback` 均返回 404 `sso_unavailable`，`oidc/providers` 返回空列表，按钮消失。已经用 SSO 建立的会话**不会因为关闭而失效**；要踢掉它们，就逐个解绑（解绑会让会话失效），或者走改密码或重置。
 - **`sso_only` 成员**：关闭 SSO 之后，这些成员既不能用 SSO，也不能用密码登录，重置码也签不出来。关闭之前，先由负责人把他们解绑；解绑后签发重置码，成员用重置码设密码。待绑定（仅 SSO 邀请）的成员同理：撤销后重新用普通邀请。
-- **收回出站权限**：停用提供方时清空 `OIDC_PROVIDER_ALLOWLIST`、重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。两个副本移除 provider 配置后，漂移检查应返回 `oidc_not_configured`。最后运行 `python3 scripts/deploy/oidc_drift_check.py --env "$STAGE_ENV" --counter`，确认返回 `oidc_rule_not_loaded`。
+- **收回出站权限**：停用提供方时清空 `OIDC_PROVIDER_ALLOWLIST`、重新渲染 APP_HOST 防火墙并重载 `nexloop-nft`。两个副本移除 provider 配置后，漂移检查应返回 `oidc_not_configured`。最后运行 `/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/scripts/deploy/oidc_drift_check.py --env /srv/nexloop/config/stage.env --counter`，确认返回 `oidc_rule_not_loaded`。
 - **绑定数据**：关闭不会删除绑定。重新启用时，绑定照常生效。要彻底清理，就逐个解绑，不要直接删表。
 - **secrets 文件**：关闭后可以删除两个文件，并在 IdP 上作废 client secret；Keychain 里的条目标记为作废。
 - 不回退迁移 0365 和 0371：没有 provider 时，它们的表、函数和触发器不改变任何行为。

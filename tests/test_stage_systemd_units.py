@@ -149,7 +149,7 @@ def test_the_pgbackrest_tls_server_serves_repo1_to_the_data_host_client_only():
 @pytest.mark.skipif(shutil.which('systemd-analyze') is None, reason='systemd-analyze is not installed here; the static checks above apply')
 def test_systemd_analyze_verify_accepts_the_units(tmp_path):
     for path in UNITS.glob('*.example'):
-        if path.name.endswith(('.service.example', '.timer.example')):
+        if path.name.endswith(('.service.example', '.timer.example', '.socket.example')):
             # Installer tokens (@PYTHON@, @RESTIC@, @MDWE@, ...) take plausible values, as the installers fill them.
             text = path.read_text()
             if path.name in {installer.SERVICE + '.example', installer.MAINT_SERVICE + '.example'}:
@@ -160,3 +160,35 @@ def test_systemd_analyze_verify_accepts_the_units(tmp_path):
                          capture_output=True, text=True, timeout=60)
     errors = [l for l in run.stderr.splitlines() if 'Unknown' in l or 'Invalid' in l or 'Failed to parse' in l]
     assert not errors, errors
+
+
+def test_oidc_timer_separates_analysis_from_privileged_reads():
+    drift = unit('nexloop-oidc-drift.service.example')
+    analysis = drift['Service']
+    reader = unit('nexloop-oidc-reader@.service.example')['Service']
+    listener = unit('nexloop-oidc-reader.socket.example')['Socket']
+    account = ['nexloop-oidc-drift']
+    assert analysis['User'] == analysis['Group'] == account
+    assert analysis['CapabilityBoundingSet'] == analysis['AmbientCapabilities'] == ['']
+    assert analysis['LoadCredential'] == ['stage.env:/srv/nexloop/config/stage.env']
+    assert drift['Unit']['Requires'] == ['nexloop-oidc-reader.socket']
+    assert listener['SocketGroup'] == account and listener['SocketUser'] == ['root']
+    assert listener['SocketMode'] == ['0660'] and listener['Accept'] == ['yes']
+    assert listener['ListenStream'] == ['/run/nexloop-oidc-reader.sock']
+    assert reader['User'] == reader['Group'] == ['root']
+    assert reader['CapabilityBoundingSet'] == ['CAP_NET_ADMIN'] and 'AmbientCapabilities' not in reader
+    assert reader['StandardInput'] == ['socket'] and reader['StandardOutput'] == ['inherit']
+    assert reader['RuntimeDirectory'] == ['nexloop-oidc-reader-%i']
+    assert reader['RuntimeDirectoryMode'] == ['0700']
+    assert reader['Environment'] == ['PATH=/usr/sbin:/usr/bin DOCKER_HOST=unix:///run/docker.sock '
+                                     'DOCKER_CONFIG=/run/' + reader['RuntimeDirectory'][0]]
+    base = '/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/'
+    assert reader['ExecStart'] == [base + 'deploy/stage/oidc_drift_reader.py']
+    assert analysis['ExecStart'] == [base + 'scripts/deploy/oidc_drift_check.py --env %d/stage.env --reader-socket '
+                                     + listener['ListenStream'][0]]
+    for service in (analysis, reader):
+        assert 'docker' not in ' '.join(service.get('SupplementaryGroups', [])).split()
+        assert service['NoNewPrivileges'] == service['PrivateTmp'] == service['ProtectHome'] == ['true']
+        assert service['ProtectSystem'] == ['strict'] and service['UMask'] == ['0077']
+        assert {key for key in service if key.startswith('Exec')} == {'ExecStart'}
+        assert all('/srv/nexloop/release' not in command for command in service['ExecStart'])

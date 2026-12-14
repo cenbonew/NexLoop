@@ -1,0 +1,12 @@
+# NX-065: one fresh sample per connection. Only the drift account's private group can connect.
+[Unit]
+Description=Private stage OIDC inspection socket
+
+[Socket]
+ListenStream=/run/nexloop-oidc-reader.sock
+SocketUser=root
+SocketGroup=nexloop-oidc-drift
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+RemoveOnStop=true

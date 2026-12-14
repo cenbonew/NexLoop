@@ -1,0 +1,29 @@
+# NX-065: Docker socket access is root-equivalent. Only the reviewed /opt tree may run here.
+# Accept=yes supplies the connected socket. Never log the sample or take instructions from the client.
+[Unit]
+Description=Read stage OIDC replicas and nft chain
+
+[Service]
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -ISB /opt/nexloop/oidc-drift/deploy/stage/oidc_drift_reader.py
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+RuntimeDirectory=nexloop-oidc-reader-%i
+RuntimeDirectoryMode=0700
+Environment=PATH=/usr/sbin:/usr/bin DOCKER_HOST=unix:///run/docker.sock DOCKER_CONFIG=/run/nexloop-oidc-reader-%i
+RuntimeMaxSec=5min
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+InaccessiblePaths=-/srv/nexloop
+UMask=0077
