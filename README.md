@@ -18,22 +18,13 @@ NexLoop is an open-source **continuous-operations system** for enterprises. An o
 
 ## Current status
 
-*As of 2026-10-20 (`main` `7a153a29`); counts are read from [`planning/`](planning). Items marked "in integration" are not deployed yet.*
+*As of 2026-12-14 (the `v0.2.0` tag); counts are read from [`planning/`](planning).*
 
-- **v0.1.0 released (2026-10-20)**: a tag signed by the owner, and a GitHub Release with the source archive, the public release manifest, image and source SBOMs, the allowed signers and `SHA256SUMS`. v0.1 is the controlled real closed loop: all 68 S1–S5 acceptance tests passed, including a controlled trial on a two-host stage with 36/36 real-model interactions and real deliveries (AT-071), and a release-and-restore drill by a maintainer who had not taken part in development (AT-072). See the [v0.1.0 release notes](docs/release/v0.1.0-release-notes.md) and the [known risks](docs/release/known-risks-v0.1.md) (Chinese).
-- **Current stage: S6** (controlled evolution of semantics and compatible schema). Numbers: tasks 47 done / 2 in progress / 4 not started (53); acceptance tests 68 passed / 4 not run (72); the 4 not run belong to S6/S7.
-- **Deployed on the stage (release 23)**:
-  - the **enterprise world model** pages in the workbench. Their final structure follows EIOS: a sidebar with expandable groups for Object Type, Object, Property, Link, Function and Action, with Table and Graph as secondary views inside the Object Type page; this structure ships with release 24;
-  - the capability catalog and data assets pages;
-  - **operator personas and contact preferences**: persona versions and assignment, AI-identity disclosure switches; contact preferences stated by the consumer are enforced at dispatch;
-  - **proactive outreach slices 1–2**: outreach candidates with a dispatch dry run that gives a verdict for each gate, and tenant-level outreach controls. **Nothing is sent for real**;
-  - **NX-038 E1–E3**: a port of EvoOntology's evaluation logic with provenance, trajectory reads, and per-access semantic records;
-  - **connection pool fix**: the first request after a PostgreSQL restart no longer returns 503.
-- **In integration (second batch, planned for release 24)**:
-  - NX-038 E4–E5: attribution and candidates, isolation and hand-over;
-  - proactive outreach slices 3–6: a purpose list, the send Action (real dispatch switch closed by default), re-evaluation Runs, and optional approval (owner only; the approver cannot be the requester);
-  - NX-039 V1: an independent evaluator role and evaluation runs.
-- **S6 progress**: NX-038 is in progress; the NX-039 and NX-040 designs and their decisions are settled (owner 2026-10-20: "all of S6 as recommended").
+- **v0.2.0 released (2026-12-14)**: controlled self-evolution of semantics and compatible schema, the first part of simulation and strategy experiments, account self-service, access for an enterprise's own agents and programs, and security hardening. It is a **source-only** release with a tag signed by the owner. See the [release notes](docs/release/v0.2.0-release-notes.md).
+- **Released with known limitations**: the load acceptance test AT-060 fails (idle dispatch p95 about 7.6 s against a 5 s gate); the three evolution acceptance tests are recorded on CI test evidence, not a stage run; enterprise single sign-on is prepared but not enabled anywhere; the consumer twin is not calibrated against real data.
+- **Numbers**: 65 tasks done; acceptance tests 71 passed / 1 failed (72).
+- **v0.1.0 (2026-10-20)** was the controlled real closed loop: 68 acceptance tests for S1–S5 passed, including a controlled trial on a two-host stage with a real model and real deliveries. See the [v0.1.0 release notes](docs/release/v0.1.0-release-notes.md).
+- **Next**: a performance track (idle dispatch latency, the effect request time limit) and a pre-launch list (single sign-on on the stage, full stage rehearsals of the evolution chain); both are in section 13 of the roadmap.
 - **Contribution flow**: changes are pushed to the local Git queue on the LAN and merged by the merge controller after CI; the GitHub repository is a mirror advanced by the sync job.
 - **Demo**: [product page and interactive demo](https://www.zingnex.com/nexloop/).
 

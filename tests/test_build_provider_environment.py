@@ -35,7 +35,7 @@ def test_real_build_children_exclude_provider_environment(monkeypatch,builder,fu
         assert {Path(args[0]).name for args in observed}==expected
         if builder=='prepare_community_build':
             assert [args[:2] for args in observed if args[0]=='uv']==[('uv','build'),('uv','export')]
-            assert (output/'nexloop_eios_core-0.1.0-py3-none-any.whl').is_file()
+            assert (output/'nexloop_eios_core-0.2.0-py3-none-any.whl').is_file()
         else:assert (output/'runtime.tar').is_file()
         assert all(marker.encode() not in path.read_bytes() for path in output.rglob('*') if path.is_file())
     finally:
