@@ -350,7 +350,8 @@ def sbom(release_dir, root=ROOT):
         image['sbom_sha256'] = sha256_file(target)
         scan['images'][image['name']] = {'counts': counts, 'critical_with_fix': fixable}
         scan['db'] = built
-    verdict = evaluate_vulnerabilities(all_findings, load_vulnerability_policy(root), 'stage', scan.get('db'))
+    verdict = evaluate_vulnerabilities(all_findings, load_vulnerability_policy(root), 'stage', scan.get('db'),
+                                       scanned_scopes={'image:' + name for name in scan['images']})
     scan['policy'] = verdict['summary']
     manifest['scan'] = scan  # counts and identifiers only; never vulnerability text (D2: reported, not blocking)
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
@@ -397,7 +398,7 @@ def _waiver_problem(waiver, policy, today):
     return None
 
 
-def evaluate_vulnerabilities(rows, policy, category, db_built, today=None):
+def evaluate_vulnerabilities(rows, policy, category, db_built, today=None, scanned_scopes=None):
     """Apply the thresholds of one category ('stage' or 'public'). Returns problems (each a refusal) and a summary of ids."""
     today = today or datetime.now(UTC).date()
     rules = policy['thresholds'][category]
@@ -433,8 +434,17 @@ def evaluate_vulnerabilities(rows, policy, category, db_built, today=None):
             built = None
         if built is None or (today - built).days > max_age:
             problems.append('vulnerability database missing or older than allowed')
+    scopes = None if scanned_scopes is None else set(scanned_scopes)
+    cleanup, not_scanned = [], []
+    for waiver in valid:
+        if id(waiver) in used:
+            continue
+        if scopes is None or any(scope.startswith(waiver['scope']) for scope in scopes):
+            cleanup.append(waiver['id'])
+        else:
+            not_scanned.append(waiver['id'])
     summary = {'category': category, 'blocking': sorted(set(blocking)), 'listed': sorted(set(listed)), 'waived': sorted(set(waived)),
-               'cleanup': sorted(w['id'] for w in valid if id(w) not in used), 'database': db_built}
+               'cleanup': sorted(cleanup), 'not_scanned': sorted(not_scanned), 'database': db_built}
     return {'problems': problems, 'summary': summary}
 
 
@@ -569,13 +579,20 @@ def public_preflight(ref, out, *, previous_public=None, release_dir=None, root=R
         record('source_sbom', False, {'refused': str(error)})
     if 'findings' in state:
         rows, missing = list(state['findings']), []
+        scanned_scopes = {'source'}
         if release_dir is not None:
             image_findings = sorted((Path(release_dir) / 'sbom').glob('*.findings.json'))
             missing = [] if image_findings else ['release directory has no image findings (run release.py sbom)']
+            # Even an empty report proves coverage. Recover slashes from the manifest when available.
+            manifest_path = Path(release_dir) / 'manifest.json'
+            images = json.loads(manifest_path.read_text()).get('images', []) if manifest_path.is_file() else []
+            names = {image['name'].replace('/', '_'): image['name'] for image in images}
             for path in image_findings:
+                stem = path.name.removesuffix('.findings.json')
+                scanned_scopes.add('image:' + names.get(stem, stem))
                 rows += json.loads(path.read_text())
         policy_root = checkout if (checkout / 'deploy/compliance/vulnerability-policy.v1.json').is_file() else root
-        verdict = evaluate_vulnerabilities(rows, load_vulnerability_policy(policy_root), 'public', state['db'], today)
+        verdict = evaluate_vulnerabilities(rows, load_vulnerability_policy(policy_root), 'public', state['db'], today, scanned_scopes=scanned_scopes)
         record('vulnerabilities', not (verdict['problems'] or missing), {'problems': missing + verdict['problems'], **verdict['summary']})
     else:
         record('vulnerabilities', False, {'refused': 'no source scan'})
@@ -583,6 +600,7 @@ def public_preflight(ref, out, *, previous_public=None, release_dir=None, root=R
     detail = steps['vulnerabilities']['detail']
     record('summary', ok, {'for_owner_confirmation': {
         'blocking': detail.get('blocking'), 'listed': detail.get('listed'), 'waived': detail.get('waived'), 'waiver_cleanup': detail.get('cleanup'),
+        'waiver_not_scanned': detail.get('not_scanned'),
         'conditional_licenses': sorted(f"{r['name']} {r['version']} ({r['license']}, {r['scope']})" for r in state.get('inventory', [])
                                        if r.get('category') == 'conditional')}})
     report = {'ref': ref, 'commit': sha, 'category': 'public', 'ok': ok, 'steps': {name: steps[name] for name in PREFLIGHT_STEPS}}
@@ -678,7 +696,7 @@ def stage_preflight(ref, out, *, root=ROOT, runner=None, sbom_maker=None, today=
         record('source_sbom', False, {'refused': str(error)})
     if 'findings' in state:
         policy_root = checkout if (checkout / 'deploy/compliance/vulnerability-policy.v1.json').is_file() else root
-        verdict = evaluate_vulnerabilities(state['findings'], load_vulnerability_policy(policy_root), 'stage', state['db'], today)
+        verdict = evaluate_vulnerabilities(state['findings'], load_vulnerability_policy(policy_root), 'stage', state['db'], today, scanned_scopes={'source'})
         record('vulnerabilities', not verdict['problems'], {'problems': verdict['problems'], **verdict['summary']})
     else:
         record('vulnerabilities', False, {'refused': 'no source scan'})

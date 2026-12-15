@@ -75,6 +75,17 @@ def test_a_valid_waiver_clears_exactly_its_finding_and_an_unused_one_is_listed_f
     assert other_version['summary']['blocking'] == ['CVE-2026-0001']
 
 
+def test_unused_waivers_follow_scan_prefixes_and_default_to_all_scopes():
+    rules = policy(waivers=[waiver(scope='image:'), waiver(id='CVE-2026-0002', scope='image:other')])
+    for scopes, cleanup, unseen in [
+        (None, ['CVE-2026-0001', 'CVE-2026-0002'], []),
+        (iter(['source']), [], ['CVE-2026-0001', 'CVE-2026-0002']),
+        ({'image:backend'}, ['CVE-2026-0001'], ['CVE-2026-0002']),
+    ]:
+        summary = release.evaluate_vulnerabilities([], rules, 'stage', None, TODAY, scanned_scopes=scopes)['summary']
+        assert summary['cleanup'] == cleanup and summary['not_scanned'] == unseen
+
+
 @pytest.mark.parametrize('changes,reason', [({'expires': '2026-10-10'}, 'expired'), ({'created': '2026-08-01', 'expires': '2026-11-15'}, 'outside the allowed period'),
                                             ({'created': '2026-10-20'}, 'outside the allowed period'), ({'reason': ''}, 'malformed'),
                                             ({'version_pattern': '('}, 'malformed'), ({'expires': 'soon'}, 'malformed')])
@@ -172,6 +183,8 @@ def test_public_preflight_passes_only_when_all_nine_steps_pass_and_summarises_fo
     report = preflight(tmp_path, runner)
     assert report['ok'] is True and list(report['steps']) == list(release.PREFLIGHT_STEPS) and len(release.PREFLIGHT_STEPS) == 9
     summary = report['steps']['summary']['detail']['for_owner_confirmation']
+    assert summary['waiver_cleanup'] == []
+    assert summary['waiver_not_scanned'] == sorted(w['id'] for w in release.load_vulnerability_policy()['waivers'])
     assert summary['listed'] == ['CVE-2026-0001'] and summary['conditional_licenses'] == ['liba 1.0 (LGPL-3.0-only, runtime)']
     assert (tmp_path / 'out/checkout/scripts/check_publication.py').is_file() and (tmp_path / 'out/source.tar').is_file()
     assert not (tmp_path / 'out/checkout/.git').exists()  # tracked files only
@@ -180,6 +193,21 @@ def test_public_preflight_passes_only_when_all_nine_steps_pass_and_summarises_fo
     assert len(report['report_sha256']) == 64
     with pytest.raises(release.InputError):
         preflight(tmp_path, Runner())  # never reuses an earlier preflight's checkout
+
+
+def test_public_preflight_counts_empty_reports_but_not_unscanned_manifest_images(tmp_path, monkeypatch):
+    directory = tmp_path / 'release'
+    (directory / 'sbom').mkdir(parents=True)
+    images = [{'name': 'team/backend'}, {'name': 'postgres'}]
+    (directory / 'manifest.json').write_text(json.dumps({'images': images}))
+    (directory / 'sbom/team_backend.findings.json').write_text('[]')
+    rules = policy(waivers=[waiver(scope='image:team/backend'), waiver(id='CVE-2026-0002', scope='image:postgres')])
+    monkeypatch.setattr(release, 'load_vulnerability_policy', lambda root: rules)
+    report = preflight(tmp_path, Runner(), release_dir=directory)
+    assert report['ok']
+    owner = report['steps']['summary']['detail']['for_owner_confirmation']
+    assert owner['waiver_cleanup'] == ['CVE-2026-0001']
+    assert owner['waiver_not_scanned'] == ['CVE-2026-0002']
 
 
 @pytest.mark.parametrize('failing,step', [('uv sync', 'clean_checkout'), ('check_licenses.py', 'licenses'), ('check_public_files.py', 'public_files'),

@@ -16,6 +16,11 @@
   - `vite` 8.0.16 升到 8.1.7，随之 `rolldown` 1.0.3 升到 1.1.8（GHSA-587h-7wmj-h5pm，只影响开发服务器，不进运行产物）；
   - 网关重编所用模块：`golang.org/x/net` v0.60.0 升到 v0.65.0（GO-2026-6860），`klauspost/compress` v1.20.1 升到 v1.20.2（GHSA-fpmh-frq8-7rj8），`go-jose` v4 v4.1.5 升到 v4.1.9（GHSA-mgcc-cww5-fp2q）。
 
+### 修复
+
+- 发布前检查（public-preflight）不再把"本次没有扫描的范围"里的豁免报成待清理。只发布源码时不扫镜像，5 条只作用于镜像的豁免（CVE-2023-45853 × 3、CVE-2025-7458 × 2）以前被列为"待清理"，其实镜像扫描仍在用它们；现在它们单列为 `waiver_not_scanned`。扫了某个镜像但零发现时，它的豁免仍算待清理。
+- 公开性扫描（`check_publication.py --archive`）能正确检查带目录前缀的源码归档（如发布附件里的 `nexloop-<版本>/…`）。以前路径规则只认不带前缀的路径，`deploy/stage/compose.app.example.yaml` 会被误报一条。现在只有当共同顶层目录下同时有 `AGENTS.md` 和 `versions.lock.json` 时才去掉前缀再判断，报告里仍显示归档中的原名；只打包了某一个目录的归档照旧按原名检查，不会因此漏报。
+
 ### 已知限制
 
 - GHSA-mgcc-cww5-fp2q 在 `go-jose` v3 上没有修复版本，v3.0.5 仍编在网关二进制里（经 Caddy 的 PKI 模块所用的 smallstep 库引入，其最新版仍依赖 v3）。这条公告在解析不可信的 JWK 时才会触发；仓库提供的网关配置不启用 Caddy 的 ACME 服务端和 PKI 签发，没有接收外部 JWK 的入口。等上游发布不再依赖 v3 的版本后再去掉。
