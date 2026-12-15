@@ -115,6 +115,33 @@ def build(tmp_path, ci_result, docker, sequence, **kw):
                          now=datetime(2026, 10, 11, tzinfo=UTC), checkout_check=lambda root, sha: None, **kw)
 
 
+@pytest.mark.parametrize('environ, expected', [
+    ({}, []),
+    ({'NEXLOOP_PIP_INDEX_MIRROR': 'https://pypi.example/simple/'}, ['PIP_INDEX_MIRROR=https://pypi.example/simple']),
+])
+def test_backend_passes_only_configured_pip_mirror(tmp_path, ci_result, environ, expected):
+    docker = Docker()
+    build(tmp_path, ci_result, docker, 611 + len(expected), only=['backend'], environ=environ)
+    built = next(call for call in docker.calls if call[0] == 'build')
+    args = [built[i + 1] for i, arg in enumerate(built) if arg == '--build-arg']
+    assert [arg for arg in args if arg.startswith('PIP_INDEX_MIRROR=')] == expected
+
+
+@pytest.mark.parametrize('mirror, extra', [
+    ('', []),
+    ('https://pypi.example/simple', ['--index-url', 'https://pypi.example/simple/']),
+    ('https://pypi.example/simple/', ['--index-url', 'https://pypi.example/simple/']),
+])
+def test_backend_pip_install_keeps_hash_checks(mirror, extra):
+    dockerfile = (ROOT / 'deploy/community/Dockerfile').read_text()
+    assert dockerfile.index('FROM ${PYTHON_IMAGE}') < dockerfile.index('ARG PIP_INDEX_MIRROR=\n') < dockerfile.index('RUN ')
+    # Capture argv from the actual shell command without downloading dependencies.
+    install = dockerfile.split(' && ', 1)[1].split('\\\n', 1)[0]
+    script = 'python() { printf "%s\\n" "$@"; }\n' + install
+    args = subprocess.check_output(['/bin/sh', '-c', script], env={'PIP_INDEX_MIRROR': mirror}, text=True)
+    assert args.splitlines() == ['-m', 'pip', 'install', '--no-cache-dir', '--require-hashes', *extra, '-r', '/tmp/requirements.txt']
+
+
 def test_build_saves_each_image_under_the_reference_the_deploy_dry_run_renders(tmp_path, ci_result):
     docker = Docker()
     result = build(tmp_path, ci_result, docker, 101)

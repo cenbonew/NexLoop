@@ -220,6 +220,8 @@ PY
 > **发布 17 起本节只作历史记录。** gateway 改为从源码构建：最终阶段仍是锁定的 `caddy` 镜像，只把 `/usr/bin/caddy` 换成用锁定 Go 版本重编的二进制（见 [gateway 重编记录](../release/run-gateway-rebuild-20261018.md)）。以后 gateway 的 digest 与 postgres 一样，直接改 `versions.lock.json` 并经评审合入，不再用 `pin-upstream`；`pin-upstream` 只用于仍是 upstream 类型的镜像。
 >
 > **Go 模块下载**：构建 gateway 时 `go mod download` 需要访问 Go 模块代理（默认 `proxy.golang.org`）。CI 主机可以设置 `NEXLOOP_GOPROXY_MIRROR` 指向一个可达的代理镜像；发布 17 时 CI 主机配置的是公共镜像 `https://goproxy.cn`。不论用哪个代理，模块内容都按仓库里的 `go.sum` 校验，构建还会断言 Go 与 Caddy 的版本，所以换代理不改变产物。没有可达的代理时，放行出站属于 **[主机配置变更]**。
+>
+> **Python 依赖下载**：发布构建 backend 时可设 `NEXLOOP_PIP_INDEX_MIRROR=https://pypi.example/simple`，地址不能含凭据或查询串。未设置时沿用 pip 默认索引，始终按 `--require-hashes` 校验依赖。
 
 在首个发布之前做一次，产生一个改动 `versions.lock.json` 的提交，经评审合入 main。
 
