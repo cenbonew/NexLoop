@@ -49,35 +49,44 @@ def violation(name, raw):
 
 
 def tree_blobs(ref):
-    """(path, bytes) for every blob in the commit's tree; submodules and symlinks are reported, not followed."""
+    """(display path, rule path, bytes, problem) for every blob in the commit's tree; submodules and symlinks are reported, not followed."""
     listing = subprocess.check_output(['git','ls-tree','-r','-z','--full-tree',ref]).decode().split('\0')
     for entry in filter(None, listing):
         meta, _, name = entry.partition('\t')
         mode, kind, obj = meta.split()
         if kind == 'commit':
-            yield name, None, 'submodule in a public tree'
+            yield name, name, None, 'submodule in a public tree'
         elif mode == '120000':
-            yield name, None, 'symbolic link in a public tree'
+            yield name, name, None, 'symbolic link in a public tree'
         else:
-            yield name, subprocess.check_output(['git','cat-file','blob',obj]), None
+            yield name, name, subprocess.check_output(['git','cat-file','blob',obj]), None
 
 
 def archive_members(path):
     with tarfile.open(path) as archive:
-        for member in archive.getmembers():
-            if member.isdir() or member.name == 'pax_global_header':
+        members = [m for m in archive.getmembers() if m.name != 'pax_global_header']
+        roots = {m.name.partition('/')[0] for m in members}
+        prefix = ''
+        if len(roots) == 1 and all(m.isdir() or '/' in m.name for m in members):
+            # A partial archive (e.g. docs/ alone) can also have a single root.
+            candidate = roots.pop() + '/'
+            markers = {candidate + 'AGENTS.md', candidate + 'versions.lock.json'}
+            if markers.issubset(m.name for m in members if m.isfile()):
+                prefix = candidate
+        for member in members:
+            if member.isdir():
                 continue
             if not member.isfile():
-                yield member.name, None, 'non-regular archive member'
+                yield member.name, member.name.removeprefix(prefix), None, 'non-regular archive member'
                 continue
-            yield member.name, archive.extractfile(member).read(), None
+            yield member.name, member.name.removeprefix(prefix), archive.extractfile(member).read(), None
 
 
 def scan(entries, label):
     errors, count = [], 0
-    for name, raw, problem in entries:
+    for name, rule_name, raw, problem in entries:
         count += 1
-        reason = problem or violation(name, raw)
+        reason = problem or violation(rule_name, raw)
         if reason:
             errors.append((name, reason))
     for name, reason in errors:

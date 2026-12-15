@@ -204,3 +204,55 @@ def test_tree_and_archive_modes_scan_every_tracked_file_not_only_the_diff(reposi
         tar.add(repository / 'a.txt', arcname='a.txt')
     assert scan(repository, '--archive', clean).returncode == 0
     assert scan(repository, '--tree').returncode == 2
+
+
+@pytest.mark.parametrize('prefix', ['', 'nexloop-0.2.0/'])
+def test_archive_rules_use_repository_paths_and_report_original_names(tmp_path, prefix):
+    archive = tmp_path / 'source.tar'
+    template = tmp_path / 'template'
+    template.write_text('NEXLOOP_ENTRY_TICKETS: ""\n')
+    with tarfile.open(archive, 'w') as tar:
+        if prefix:
+            tar.addfile(tarfile.TarInfo('pax_global_header'))
+            directory = tarfile.TarInfo(prefix)
+            directory.type = tarfile.DIRTYPE
+            tar.addfile(directory)
+            tar.addfile(tarfile.TarInfo(prefix + 'AGENTS.md'))
+            tar.addfile(tarfile.TarInfo(prefix + 'versions.lock.json'))
+        tar.add(template, arcname=prefix + 'README.md')
+        tar.add(template, arcname=prefix + 'deploy/stage/compose.app.example.yaml')
+    clean = scan(tmp_path, '--archive', archive)
+    count = 4 if prefix else 2
+    assert clean.returncode == 0 and f'{count} entries, 0 violations' in clean.stdout
+    with tarfile.open(archive, 'a') as tar:
+        tar.add(template, arcname=prefix + 'docs/tmp/x')
+        tar.add(template, arcname=prefix + 'deploy/other.yaml')
+        template.write_text('synthetic_model_fault\n')
+        tar.add(template, arcname=prefix + 'deploy/other.conf')
+    result = scan(tmp_path, '--archive', archive)
+    assert result.returncode == 1 and f'{count + 3} entries, 3 violations' in result.stdout
+    assert prefix + 'docs/tmp/x (archive): private path' in result.stdout
+    assert prefix + 'deploy/other.yaml (archive): entry ticket switch outside the stage compose' in result.stdout
+    assert prefix + 'deploy/other.conf (archive): stage-only capability outside deploy/stage' in result.stdout
+
+
+def test_docs_only_archive_keeps_private_path(tmp_path):
+    archive = tmp_path / 'docs.tar'
+    with tarfile.open(archive, 'w') as tar:
+        tar.addfile(tarfile.TarInfo('docs/tmp/x'))
+    result = scan(tmp_path, '--archive', archive)
+    assert result.returncode == 1 and 'docs/tmp/x (archive): private path' in result.stdout
+
+
+@pytest.mark.parametrize('marker', ['AGENTS.md', 'versions.lock.json'])
+def test_one_root_marker_does_not_strip_archive_prefix(tmp_path, marker):
+    archive = tmp_path / 'partial.tar'
+    template = tmp_path / 'template'
+    template.write_text('NEXLOOP_ENTRY_TICKETS: ""\n')
+    name = 'partial/deploy/stage/compose.app.example.yaml'
+    with tarfile.open(archive, 'w') as tar:
+        tar.addfile(tarfile.TarInfo('partial/' + marker))
+        tar.add(template, arcname=name)
+    result = scan(tmp_path, '--archive', archive)
+    assert result.returncode == 1 and '2 entries, 1 violations' in result.stdout
+    assert name + ' (archive): entry ticket switch outside the stage compose' in result.stdout
