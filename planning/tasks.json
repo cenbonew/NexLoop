@@ -3301,6 +3301,18 @@
         "ref": "CHANGELOG.md",
         "summary": "v0.2.0 public-preflight 列出的 9 条高危公告处理 8 条（2026-12-15，发版后）：undici 8.12.4（GHSA-2m5v-pch6-74hx、GHSA-4w7w-5xrc-9h26、GHSA-qrxm-fqhp-jwvm、GHSA-xjj6-f33q-929c）、ws 8.23.2（GHSA-37g9-w4hg-h9qr）、vite 8.1.7 连带 rolldown 1.1.8（GHSA-587h-7wmj-h5pm）、网关模块 golang.org/x/net v0.65.0（GO-2026-6860）、klauspost/compress v1.20.2（GHSA-fpmh-frq8-7rj8）、go-jose v4 v4.1.9（GHSA-mgcc-cww5-fp2q）。未处理 1 条：GHSA-mgcc-cww5-fp2q 在 go-jose v3 上没有修复版本，smallstep/certificates 最新版 v0.30.2 仍编入 v3（试过把 go.step.sm/crypto 升到只用 v4 的 v0.95.0，smallstep/certificates 编译失败，已撤回）。网关在锁定的 Go 构建镜像里用 -mod=readonly 编译通过、go mod verify 通过、caddy validate 通过；19 条非本平台包许可证记录按锁定制品重新下载校验后更新。执行：调度员。",
         "recorded_at": "2026-12-14T22:21:28+00:00"
+      },
+      {
+        "type": "commit",
+        "ref": "b07b13168121197d7f87ccbf84ed221d05dd2e5a",
+        "summary": "依赖更新合入 main（origin/main 与 GitHub main 均为 b07b1316）。CI 检查 835 失败后未合入：serial-build 24 项为 CI 主机 CI 账户的 pnpm 版本元数据缓存停在 2026-10，测试阶段离线运行，解析不到新版本；integration-parallel 1 项为端口占用。刷新该缓存并离线复验后，同一提交重跑检查 836，11 个阶段全部通过，失败清单为空，端口占用未复现。执行：调度员。",
+        "recorded_at": "2026-12-15T01:57:19+00:00"
+      },
+      {
+        "type": "test_report",
+        "ref": "local-only/ops/v020-release/public-preflight-b07b13168121.json",
+        "summary": "CI 主机上对 b07b1316 重跑 public-preflight（漏洞库 2026-12-14T06:33:18Z，与发版时同一份）：ok=true，9 个步骤全部通过，blocking 0，listed 由 9 降为 0。注意：扫描器没有列出 go-jose v3 v3.0.5，但 GHSA-mgcc-cww5-fp2q 的公告范围包含 v3 ≤ 3.0.5 且无修复版本，网关二进制仍编入该模块，这一条仍按已知限制保留，不因扫描结果为 0 而视为已消除。报告 sha256 2ce3f08bd6d1bb046b9b1094740099fa49930db62317b4a336dc669fc5bdb083。执行：调度员；判定：预检脚本。",
+        "recorded_at": "2026-12-15T01:57:19+00:00"
       }
     ]
   },
