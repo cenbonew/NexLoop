@@ -16,6 +16,10 @@
   - `vite` 8.0.16 升到 8.1.7，随之 `rolldown` 1.0.3 升到 1.1.8（GHSA-587h-7wmj-h5pm，只影响开发服务器，不进运行产物）；
   - 网关重编所用模块：`golang.org/x/net` v0.60.0 升到 v0.65.0（GO-2026-6860），`klauspost/compress` v1.20.1 升到 v1.20.2（GHSA-fpmh-frq8-7rj8），`go-jose` v4 v4.1.5 升到 v4.1.9（GHSA-mgcc-cww5-fp2q）。
 
+### 变更
+
+- 发布构建 backend 镜像时可以用构建主机的 `NEXLOOP_PIP_INDEX_MIRROR` 指定 PyPI 镜像（与已有的 `NEXLOOP_GOPROXY_MIRROR`、`NEXLOOP_APT_*_MIRROR` 同一做法）。依赖仍按 `--require-hashes` 校验，换源不改变安装内容；未设置时与原来相同。起因：2026-12-15 构建时 PyPI 从构建主机读超时，certifi 升级后依赖层没有缓存可用。
+
 ### 修复
 
 - 发布前检查（public-preflight）不再把"本次没有扫描的范围"里的豁免报成待清理。只发布源码时不扫镜像，5 条只作用于镜像的豁免（CVE-2023-45853 × 3、CVE-2025-7458 × 2）以前被列为"待清理"，其实镜像扫描仍在用它们；现在它们单列为 `waiver_not_scanned`。扫了某个镜像但零发现时，它的豁免仍算待清理。
