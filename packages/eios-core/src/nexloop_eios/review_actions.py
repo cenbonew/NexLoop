@@ -217,38 +217,47 @@ class ReviewReflowWorker:
     def run_pending(self):
         results={}
         for item in self.port.call('nexloop_review_reflow',{'verb':'pending'}):
-            if item['outcome']=='published' and item.get('kind')=='object_type':
-                # New type: reindex its definition, then hand the dependent Claims back to the matcher through
-                # the claim-match feed (full four-layer chain; nothing is applied here). Idempotent per run.
-                owner=next(r.rsplit(':',1)[1] for r in item['publication']['published_refs'] if r.count(':')==2 and r.startswith('eios:object_type:'))
-                self.gluer.indexer.index_object_type(owner)
-                results[item['decision_id']]=self.port.call('nexloop_review_reflow',{'verb':'release','decision_id':item['decision_id']})
-                continue
-            if item['outcome']=='published' and item.get('kind')=='object_instance':
-                results[item['decision_id']]=self._instance(item);continue
+            decision_id=item['decision_id']
             try:
-                if item['outcome']=='merged':outcome=self.gluer.reflow_merged(item['candidate_id'])
-                elif item['outcome']=='published':outcome=self.gluer.reflow_published(item['candidate_id'])
-                else:continue
-                rematched=outcome.rematched or {}
+                result=self._reflow(item)
             except Exception as error:
-                # Typically the successor Action / new property is not granted yet: keep waiting, retry later.
                 reason='awaiting_grants' if type(error).__name__ in AUTHORITY_ERRORS else 'reflow_error'
                 report={'applied':0,'claims':{},'reason':reason,'error':type(error).__name__}
-                self.port.call('nexloop_review_reflow',{'verb':'record','decision_id':item['decision_id'],'status':'waiting','report':report})
-                results[item['decision_id']]={'status':'waiting',**report};continue
-            if item['outcome']=='published' and item.get('kind') in ('property','vocabulary_value'):
-                # Entity Claims of the publication go back to the full matcher (instance layer included, NX-050).
-                released=self.port.call('nexloop_review_reflow',{'verb':'release','decision_id':item['decision_id']})['released']
-                rematched={k:v for k,v in rematched.items() if k not in released}
-            applied=sum(1 for r in rematched.values() if r.get('applied')=='applied')
-            # A Claim not applied yet (e.g. successor Action / new property grant not configured) keeps waiting.
-            status='done' if applied==len(rematched) else 'waiting'
-            reason=None if status=='done' else ('awaiting_grants' if any(r.get('applied')=='awaiting_grant' for r in rematched.values()) else 'claims_not_applied')
-            report={'applied':applied,'claims':rematched,'published_refs':(item.get('publication') or {}).get('published_refs',[]),**({'reason':reason} if reason else {})}
-            self.port.call('nexloop_review_reflow',{'verb':'record','decision_id':item['decision_id'],'status':status,'report':report})
-            results[item['decision_id']]={'status':status,**report}
+                try:
+                    self.port.call('nexloop_review_reflow',{'verb':'record','decision_id':decision_id,'status':'waiting','report':report})
+                except Exception:
+                    # No confirmed status to count. A still-pending decision will be read again next interval.
+                    continue
+                result={'status':'waiting',**report}
+            if result is not None:results[decision_id]=result
         return results
+
+    def _reflow(self,item):
+        if item['outcome'] not in ('published','merged'):return None
+        if item.get('kind')=='object_type':
+            # Type decisions require the full matching chain, including instance resolution.
+            if item['outcome']=='merged':
+                self.gluer.index_merged_alias(item['candidate_id'])
+            else:
+                owner=next(r.rsplit(':',1)[1] for r in item['publication']['published_refs'] if r.count(':')==2 and r.startswith('eios:object_type:'))
+                self.gluer.indexer.index_object_type(owner)
+            return self.port.call('nexloop_review_reflow',{'verb':'release','decision_id':item['decision_id']})
+        if item['outcome']=='published' and item.get('kind')=='object_instance':
+            return self._instance(item)
+        if item['outcome']=='merged':outcome=self.gluer.reflow_merged(item['candidate_id'])
+        else:outcome=self.gluer.reflow_published(item['candidate_id'])
+        rematched=outcome.rematched or {}
+        if item['outcome']=='published' and item.get('kind') in ('property','vocabulary_value'):
+            # Entity Claims of the publication go back to the full matcher (instance layer included, NX-050).
+            released=self.port.call('nexloop_review_reflow',{'verb':'release','decision_id':item['decision_id']})['released']
+            rematched={k:v for k,v in rematched.items() if k not in released}
+        applied=sum(1 for r in rematched.values() if r.get('applied')=='applied')
+        # A Claim not applied yet (e.g. successor Action / new property grant not configured) keeps waiting.
+        status='done' if applied==len(rematched) else 'waiting'
+        reason=None if status=='done' else ('awaiting_grants' if any(r.get('applied')=='awaiting_grant' for r in rematched.values()) else 'claims_not_applied')
+        report={'applied':applied,'claims':rematched,'published_refs':(item.get('publication') or {}).get('published_refs',[]),**({'reason':reason} if reason else {})}
+        self.port.call('nexloop_review_reflow',{'verb':'record','decision_id':item['decision_id'],'status':status,'report':report})
+        return {'status':status,**report}
 
     def _instance(self,item):
         """NX-050: create the approved instance through the governed <Type>.create (idempotent per decision), bind it,
@@ -262,14 +271,8 @@ class ReviewReflowWorker:
         plan=self.port.call('nexloop_review_reflow',{'verb':'instance_plan','decision_id':item['decision_id']})
         if plan.get('returned_to_review'):return plan
         name,version=plan['create_action'].removeprefix('eios:action:').rsplit(':',1)
-        try:
-            created=GovernedObjectCreator(self.port.pool,self.port.session,self.port.signer).create(action_name=name,action_version=int(version),
-                intent_id=str(uuid.uuid5(NAMESPACE,'instance:'+item['decision_id'])),type_name=plan['type_name'],properties=dict(plan['properties']))
-        except Exception as error:
-            reason='awaiting_grants' if type(error).__name__ in AUTHORITY_ERRORS else 'reflow_error'
-            report={'applied':0,'claims':{},'reason':reason,'error':type(error).__name__}
-            self.port.call('nexloop_review_reflow',{'verb':'record','decision_id':item['decision_id'],'status':'waiting','report':report})
-            return {'status':'waiting',**report}
+        created=GovernedObjectCreator(self.port.pool,self.port.session,self.port.signer).create(action_name=name,action_version=int(version),
+            intent_id=str(uuid.uuid5(NAMESPACE,'instance:'+item['decision_id'])),type_name=plan['type_name'],properties=dict(plan['properties']))
         self.port.call('nexloop_review_reflow',{'verb':'instance_created','decision_id':item['decision_id'],'object_id':created['object_id']})
         return {**self.port.call('nexloop_review_reflow',{'verb':'release','decision_id':item['decision_id']}),'object_id':created['object_id']}
 
