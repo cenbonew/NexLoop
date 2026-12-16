@@ -102,6 +102,7 @@ export const CANDIDATE_KIND: LabelMap = {
   "property": "新 Property",
   "vocabulary_value": "新词表值",
   "alias": "别名",
+  "relation_type": "新关系类型",
   "object_instance": "新 Object",
 };
 

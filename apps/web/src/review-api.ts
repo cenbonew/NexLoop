@@ -4,9 +4,9 @@ export type Score={lexical_similarity:number;core_term_containment:number;vector
 export type RecallHit={ref:string;method:string;score:number};
 export type Decision='approve'|'merge_into'|'reject';
 export type Decisions={enabled:boolean;reason:string;actions:Decision[]};
-export type DecisionResult={replay:boolean;decision_id:string;outcome:'rejected'|'merged'|'published'|'publication_failed';reflow_status:'none'|'pending'|'done'|'waiting';
+export type DecisionResult={replay:boolean;decision_id:string;outcome:'approved'|'rejected'|'merged'|'published'|'publication_failed';reflow_status:'none'|'pending'|'done'|'waiting';
   gate_failures:string[];schema_revision_after:string|null};
-export type QueueItem={candidate_id:string;kind:string;status:'pending_review';revision:number;display_name:string;recall:RecallHit[];merge_scores:Score;config_version:string;created_at:string;dependent_claim_count:number};
+export type QueueItem={relationApproved?:boolean;relation?:Record<string,unknown>;candidate_id:string;kind:string;status:'pending_review';revision:number;display_name:string;recall:RecallHit[];merge_scores:Score;config_version:string;created_at:string;dependent_claim_count:number};
 export type Evidence={claim_id:string;quote:string;source_message_id:string|null;span_start:number|null;span_end:number|null;predicate:string;resolution_state:string};
 export type Similar={candidate_id:string;status:string;display_name:string;merge_scores:Score|null};
 /** 0084: who would automatically read/write a new property once approved; null = could not be verified. */
@@ -25,7 +25,7 @@ export const WORKBENCH_REVIEW:ReviewEndpoints={base:'/api/v1/workbench/review-de
   const token=(await response.json() as {csrf_token?:unknown}).csrf_token;if(typeof token!=='string'||!token)throw new Error('响应无效');return token;}};
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const kinds=['object_type','property','vocabulary_value','alias','object_instance'];
+const kinds=['relation_type','object_type','property','vocabulary_value','alias','object_instance'];
 function object(value:unknown):Record<string,unknown>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('响应无效');return value as Record<string,unknown>;}
 function text(value:unknown):string{if(typeof value!=='string'||!value)throw new Error('响应无效');return value;}
 function unit(value:unknown):number{if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1)throw new Error('响应无效');return value;}
@@ -42,7 +42,7 @@ export function queueItem(value:unknown):QueueItem{
   const v=object(value);const candidate=object(v.candidate);
   if(!uuid.test(text(v.candidate_id))||!kinds.includes(text(v.kind))||v.status!=='pending_review'||!Number.isSafeInteger(v.revision)||!Number.isFinite(Date.parse(text(v.created_at))))throw new Error('响应无效');
   const recall=Array.isArray(candidate.recall)?candidate.recall.map(h=>{const r=object(h);return {ref:text(r.ref),method:text(r.method),score:unit(r.score)};}):[];
-  return {candidate_id:text(v.candidate_id),kind:text(v.kind),status:'pending_review',revision:Number(v.revision),display_name:displayName(candidate),recall,
+  return {candidate_id:text(v.candidate_id),kind:text(v.kind),status:'pending_review',revision:Number(v.revision),display_name:displayName(candidate),...(v.kind==='relation_type'?{relation:object(candidate.proposed),relationApproved:v.relation_approved===true}:{}),recall,
     merge_scores:score(v.merge_scores),config_version:text(v.config_version),created_at:text(v.created_at),dependent_claim_count:count(v.dependent_claim_count)};
 }
 export function derivationImpact(value:unknown):DerivationImpact|null{
@@ -88,7 +88,7 @@ export async function readMergeTargets(candidateId:string,q='',endpoints:ReviewE
 }
 export function decisionResult(value:unknown):DecisionResult{
   const v=object(value);const outcome=v.outcome;const reflow=v.reflow_status;
-  if(typeof v.replay!=='boolean'||!uuid.test(text(v.decision_id))||!['rejected','merged','published','publication_failed'].includes(String(outcome))||!['none','pending','done','waiting'].includes(String(reflow)))throw new Error('响应无效');
+  if(typeof v.replay!=='boolean'||!uuid.test(text(v.decision_id))||!['approved','rejected','merged','published','publication_failed'].includes(String(outcome))||!['none','pending','done','waiting'].includes(String(reflow)))throw new Error('响应无效');
   const publication=v.publication===null||v.publication===undefined?null:object(v.publication);
   const gates=publication&&Array.isArray(publication.gate_failures)?publication.gate_failures.map(text):[];
   if(outcome==='publication_failed'&&!gates.length)throw new Error('响应无效');
@@ -106,6 +106,8 @@ export async function decide(candidateId:string,body:{decision:Decision;expected
 }
 export function decisionMessage(result:DecisionResult):string{
   const prefix=result.replay?'（重复提交，已返回首次结果）':'';
+  if(result.outcome==='approved')return prefix+'已批准送评，须通过 Schema 评估并取得许可后人工发布。';
+  if(result.outcome==='merged'&&result.reflow_status==='done')return prefix+'已并入关系类型并记录别名。';
   if(result.outcome==='rejected')return prefix+'已拒绝：依赖 Claim 保留为原文证据，同文本在冷却期内不再排队。';
   if(result.outcome==='merged')return prefix+'已并入已有定义：别名已记录，依赖 Claim 将由服务回流后自动应用。';
   if(result.outcome==='published')return prefix+`已发布（${result.schema_revision_after??'新版本'}）：依赖 Claim 仍为等待状态；新版本 Action 与新属性的授权经可信配置授予并完成回流后才会应用。`;
@@ -133,7 +135,7 @@ export function impactMessage(kind:string,impact:DerivationImpact|null):string|n
   const who=impact.auto_access.map(a=>`${a.principal_id}（${a.operations.map(o=>OPERATION_LABELS[o]).join('、')}）`).join('；');
   return `注意：批准后，以下服务主体将自动读写全部 ${impact.type_name} 对象的此属性，无需逐对象授权：${who}。所属组：${group}，非受限组。`;
 }
-export const KIND_LABELS:Record<string,string>={object_type:'新对象类型',property:'新属性',vocabulary_value:'新词表值',alias:'别名',object_instance:'新实例'};
+export const KIND_LABELS:Record<string,string>={relation_type:'新关系类型',object_type:'新对象类型',property:'新属性',vocabulary_value:'新词表值',alias:'别名',object_instance:'新实例'};
 export const DECISION_LABELS:Record<string,string>={approve:'批准发布',merge_into:'并入已有定义',reject:'拒绝'};
 
 export type AwaitingItem={decision_id:string;candidate_id:string;decision:Decision;outcome:'merged'|'published';display_name:string;reflow_status:'pending'|'waiting';reason:string|null;published_refs:string[];waiting_claim_count:number};

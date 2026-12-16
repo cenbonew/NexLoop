@@ -5,7 +5,7 @@ Pure: no database, network or effect. A change is judged against the Parent (the
 on four dimensions - migration, index, tool signature, contract - and classified for NX-039's `classify_change` (39 design §12.3):
 
 - Whitelist (§4.1): add_optional_property, add_vocabulary_value (minor, may be published automatically later, D22), and
-  add_object_type (minor, human publication only, D22). add_relation_type is refused (D24). Everything else is major and closed
+  add_object_type (minor, human publication only, D22). add_relation_type is manual only (ADR-050). Everything else is major and closed
   (reason breaking_change) with a fine code (§6).
 - The vendored `eios.ontology.semantics.assert_object_compatible` is applied unchanged to the Parent and the candidate definition; the
   library adds the stricter rules it does not have (an enum may only grow, the new property must be optional with a default or
@@ -16,11 +16,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from eios.ontology.models import ObjectTypeDefinition, PropertyDefinition, PropertyValueType, PropertyVisibility
+from eios.ontology.models import RelationTypeDefinition, ObjectTypeDefinition, PropertyDefinition, PropertyValueType, PropertyVisibility
 from eios.ontology.semantics import SchemaCompatibilityError, assert_object_compatible
 
-WHITELIST = {'add_optional_property': ('minor', True), 'add_vocabulary_value': ('minor', True), 'add_object_type': ('minor', False)}
-REFUSED_OPS = ('add_relation_type',)
+WHITELIST = {'add_optional_property': ('minor', True), 'add_vocabulary_value': ('minor', True), 'add_object_type': ('minor', False), 'add_relation_type': ('minor', False)}
+
 SCALARS = {PropertyValueType.STRING, PropertyValueType.INTEGER, PropertyValueType.NUMBER, PropertyValueType.BOOLEAN, PropertyValueType.DATETIME}
 MIGRATION_LIMIT = 10_000  # D25: objects migrated by one publication
 # The one composite shape a new property may have (migration schema_structured_property, L6 condition C1): a closed-vocabulary struct
@@ -287,8 +287,25 @@ def judge(change: dict, parent: dict) -> dict:
     op = change.get('op') if isinstance(change, dict) else None
     out = {'op': op, 'change_class': 'major', 'allowed': False, 'reason': 'breaking_change', 'codes': [], 'dimensions': {}, 'auto_publish_eligible': False,
            'candidate_definition': None}
-    if op in REFUSED_OPS:
-        return {**out, 'change_class': 'refused', 'reason': 'refused', 'codes': ['relation_type_closed']}
+    if op == 'add_relation_type':
+        # Closed shape: no property derivation, ownership flags, successor Actions or authority.
+        name = change.get('type_name')
+        body = change.get('change')
+        names = (name, body.get('inverse_name') if isinstance(body, dict) else None)
+        if (set(change) != {'op', 'type_name', 'change'} or not isinstance(body, dict)
+                or set(body) != {'inverse_name', 'source_type', 'target_type', 'cardinality'}
+                or any(type(k) is not str or not 1 <= len(k) <= 64 or k[0] not in _NAME_FIRST or not set(k) <= _NAME_REST for k in names)
+                or name == names[1] or any(k in parent.get('relation_names', ()) for k in names)
+                or any(type(body[k]) is not str or body[k] not in parent.get('types', {}) for k in ('source_type', 'target_type'))
+                or body['cardinality'] not in ('one_to_one', 'one_to_many', 'many_to_one', 'many_to_many')):
+            return {**out, 'change_class': 'refused', 'reason': 'refused', 'codes': ['relation_type_closed']}
+        try:
+            definition = RelationTypeDefinition(relation_name=name, **body).model_dump(mode='json')
+        except ValueError:
+            return {**out, 'change_class': 'refused', 'reason': 'refused', 'codes': ['relation_type_closed']}
+        return {**out, 'change_class': 'minor', 'allowed': True, 'reason': None,
+                'dimensions': {key: _dimension([], ['relation_type:add_only']) for key in ('migration', 'index', 'tool_signature', 'contract')},
+                'candidate_definition': {**definition, 'origin': 'tenant_review'}}
     if op not in WHITELIST:
         # Closed. When the change carries the next version of an existing type, the fine codes say what it breaks (§6).
         fine = []

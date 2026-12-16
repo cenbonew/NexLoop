@@ -16,7 +16,8 @@ def test_the_example_is_valid():
     VALIDATOR.validate(EXAMPLE)
 
 
-@pytest.mark.parametrize('change', [{'operation': 'add_relation_type'}, {'operation': 'remove_property'}, {'status': 'evaluating'},
+@pytest.mark.parametrize('change', [{'target_ref': 'eios:object_type:Enterprise'}, {'parent_schema_version': 1},
+    {'source': {**EXAMPLE['source'], 'candidate_definition_ids': []}}, {'operation': 'remove_relation_type'}, {'operation': 'remove_property'}, {'status': 'evaluating'},
     {'status': 'accepted_for_release'}, {'target_ref': 'eios:action:Grant.issue:1'}, {'parent_schema_digest': 'abc'}, {'definition': {'x': 1}},
     {'source': {**EXAMPLE['source'], 'quote': '客户原话'}}, {'permit_ref': ''}, {'parent_schema_version': -1}])
 def test_closed_values_and_unknown_fields_are_refused(change):

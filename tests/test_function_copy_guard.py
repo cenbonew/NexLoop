@@ -23,6 +23,7 @@ from support.schema_structured_property_edits import EDITS as SSP_EDITS
 from support.s_dup_edits import FEED as SDUP_FEED, RECORDER as SDUP_RECORDER
 from support.nx068_edits import EDITS as NX068_EDITS
 from support.alert_split_edits import EDITS as ALERT_SPLIT_EDITS
+from support.relation_type_edits import EDITS as RELATION_EDITS
 from support.task_b_m2_edits import EDITS as TASK_B_M2_EDITS
 
 BASE = '0259'
@@ -323,6 +324,11 @@ REGISTRY = [
       for name, edits in AW_EDITS.items()],
     # Claim → Consumer phase two (schema_structured_property): a new optional property may be a closed-vocabulary struct array and
     # carries the proposal's display name and description.
+    *[Allowed('relation_type_candidates', name, 'ADR-050: tenant relation review, scope, freeze and governed publication',
+              tuple((re.escape(new), old.replace(chr(92), chr(92)*2)) for old, new in reversed(edits)),
+              PG_TEMP if name in ('authz.nexloop_review_decide_v0082', 'ontology.nexloop_candidate_merge_effects',
+                                  'authz.nexloop_read_candidate_glue', 'authz.nexloop_record_candidate_glue') else ())
+      for name, edits in RELATION_EDITS.items()],
     *[Allowed('schema_structured_property', name, 'structured property: the change check and the gate accept the closed-vocabulary struct array and the proposal text; nothing else',
               tuple((re.escape(new), old.replace('\\', '\\\\')) for old, new in reversed(edits)))
       for name, edits in SSP_EDITS.items()],

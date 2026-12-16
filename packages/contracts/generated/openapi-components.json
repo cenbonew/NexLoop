@@ -230,7 +230,8 @@
               "property",
               "vocabulary_value",
               "alias",
-              "object_instance"
+              "object_instance",
+              "relation_type"
             ]
           },
           "extraction_ref": {
@@ -334,6 +335,33 @@
               },
               "strong_identifier": {
                 "type": "boolean"
+              },
+              "source_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+              },
+              "target_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+              },
+              "inverse_name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "cardinality": {
+                "enum": [
+                  "one_to_one",
+                  "many_to_one",
+                  "one_to_many",
+                  "many_to_many",
+                  null
+                ]
               }
             },
             "required": [
@@ -619,6 +647,58 @@
               "required": [
                 "merge_scores"
               ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "relation_type"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "proposed": {
+                  "required": [
+                    "name",
+                    "display_name",
+                    "source_type",
+                    "target_type",
+                    "inverse_name",
+                    "cardinality"
+                  ],
+                  "properties": {
+                    "name": {
+                      "maxLength": 64
+                    },
+                    "description": false,
+                    "owner_type_ref": false,
+                    "property_ref": false,
+                    "canonical_ref": false,
+                    "type_ref": false,
+                    "value_type": false,
+                    "closed_vocabulary": false,
+                    "property_group": false,
+                    "value": false,
+                    "alias_text": false,
+                    "identifying_properties": false,
+                    "strong_identifier": false
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "proposed": {
+                  "properties": {
+                    "source_type": false,
+                    "target_type": false,
+                    "inverse_name": false,
+                    "cardinality": false
+                  }
+                }
+              }
             }
           }
         ]
@@ -12186,6 +12266,44 @@
           "permit_ref",
           "frozen_at"
         ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "add_relation_type"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "target_ref": {
+                  "pattern": "^eios:relation_type:[a-z][a-z0-9_]{0,63}$"
+                },
+                "parent_schema_version": {
+                  "const": 0
+                },
+                "source": {
+                  "properties": {
+                    "candidate_definition_ids": {
+                      "minItems": 1,
+                      "maxItems": 1
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "target_ref": {
+                  "not": {
+                    "pattern": "^eios:relation_type:"
+                  }
+                }
+              }
+            }
+          }
+        ],
         "properties": {
           "schema_version": {
             "const": "1.0"
@@ -12207,19 +12325,20 @@
             "enum": [
               "add_optional_property",
               "add_vocabulary_value",
-              "add_object_type"
+              "add_object_type",
+              "add_relation_type"
             ],
-            "description": "§4.1 whitelist; anything else is refused (add_relation_type is out of scope, D24)."
+            "description": "§4.1 whitelist; anything else is refused (ADR-050)."
           },
           "target_ref": {
             "type": "string",
-            "pattern": "^eios:(object_type|property):[A-Za-z][A-Za-z0-9_.]{0,200}$",
+            "pattern": "^eios:(object_type|property|relation_type):[A-Za-z][A-Za-z0-9_.]{0,200}$",
             "maxLength": 512
           },
           "parent_schema_version": {
             "type": "integer",
             "minimum": 0,
-            "description": "The Object Type version the change applies to, fixed at freeze; 0 for a new Object Type."
+            "description": "The Object Type version the change applies to, fixed at freeze; 0 for a new Object Type or Relation Type."
           },
           "parent_schema_digest": {
             "type": "string",
@@ -16024,7 +16143,7 @@
   },
   "x-canonical-source-sha256": {
     "action-intent.schema.json": "6f47127f8847c6c6055212d7f08cc7dc7f64398bc9a3e16562bb3a76df1f0a90",
-    "candidate-definition.schema.json": "7900c8937715c5a2ec892b978c907b059467efe1a1f437848dfc819097c5863f",
+    "candidate-definition.schema.json": "15635cf1966e5eb857a055c45a1ca2dd355cd9fa1d1eac29704bf7905ebb71c9",
     "claim.schema.json": "80bd9df31049ea74bab2187156b3c6e0297e00025153446edc91ab6cdbc85d48",
     "commitment-view.schema.json": "e0f9f5acc84268282e036e265d70393a95bebc8edf45982e13dab048a4ec9e82",
     "consumer-port-event.schema.json": "b74c8b1b7e5b3386934405b201af8d1c5068f1b1e22f745b2990486dbea973c3",
@@ -16056,7 +16175,7 @@
     "review-decision.schema.json": "0697e40727889a919f0909a44091d5f65f3081d4906c00f6dd02d65d93d59d57",
     "run-command.schema.json": "1d3be1a2316247e3ca7d1a80bd51bd0fdf2fa490293c1ab1036880f8dc530b22",
     "run-outcome.schema.json": "d1d360172b352ccacbdeca9ba8f93c93b33cfa9f26335e7069712ac0034ac2ad",
-    "schema-proposal.schema.json": "034fa3bf47735e115ef2ffbf86d281332790b9ccd5f43a927bd080187f1836df",
+    "schema-proposal.schema.json": "8dd84c65c30c980e4e506b7cf50886ef8a25f556f3fe3675e29f4cf9b71ab45e",
     "strategy-version.schema.json": "edf78631c7f3676b81579e0ab364fb78f7c3cc7d372ce17156f43334a258ef9f",
     "trajectory-sample.schema.json": "0edf634efeb3811dbf267b4874ded44ccc2b35ad7bb8d8a7cc5dbb0f2a130d5c",
     "twin-calibration-report.schema.json": "084b286b41aa09d82beeab75927fc5823dc2c063e1eb3d9fa9763ffc8915d88a",

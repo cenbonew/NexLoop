@@ -32,6 +32,7 @@ def test_all_canonical_examples_are_typed_and_roundtrip(path):
 
 
 KINDS={
+ 'relation_type':{'name':'works_for','source_type':'Person','target_type':'Enterprise','inverse_name':'employs','cardinality':None},
  'object_type':{'name':'sample_type'},
  'property':{'name':'sample_property','owner_type_ref':'eios:ObjectType/Consumer','value_type':'boolean','closed_vocabulary':False,'property_group':'needs_intent'},
  'vocabulary_value':{'property_ref':'eios:Property/Consumer.preference','value':'synthetic'},

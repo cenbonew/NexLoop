@@ -137,3 +137,11 @@ test('browser target search encodes literal input and requires a checked recall 
   vi.stubGlobal('fetch',async()=>Response.json({items:[row]}));
   await expect(readMergeTargets(id)).rejects.toThrow('响应无效');
 });
+
+test('relation review shows direction and uncertainty and distinguishes approval from publication',()=>{
+  const relation=candidateDetail({...detail,kind:'relation_type',candidate:{recall:[],proposed:{
+    name:'works_for',display_name:'任职于',source_type:'Person',target_type:'Enterprise',inverse_name:'employs',cardinality:null}}});
+  const html=renderToStaticMarkup(withClient(createElement(CandidateView,{detail:relation})));
+  for(const word of ['新关系类型','Person','Enterprise','employs','待确认'])expect(html).toContain(word);
+  expect(decisionMessage(decisionResult({decision_id:id,outcome:'approved',replay:false,reflow_status:'none'}))).toContain('送评');
+});

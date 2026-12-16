@@ -6,7 +6,7 @@ const percent=(value:number)=>`${Math.round(value*100)}%`;
 
 /** Merge targets: existing definitions of the same kind seen in recall / glue scores. */
 export function mergeTargets(detail:CandidateDetail):string[]{
-  const prefix=detail.kind==='property'?'eios:property:':detail.kind==='vocabulary_value'?'nexloop:vocabulary:':detail.kind==='object_type'?'eios:object_type:':null;
+  const prefix=detail.kind==='relation_type'?'eios:relation_type:':detail.kind==='property'?'eios:property:':detail.kind==='vocabulary_value'?'nexloop:vocabulary:':detail.kind==='object_type'?'eios:object_type:':null;
   if(!prefix)return [];
   return [...new Set([detail.merge_scores.best_match_ref,...detail.recall.map(h=>h.ref)].filter((r):r is string=>!!r&&r.startsWith(prefix)))];
 }
@@ -34,7 +34,7 @@ function DecisionForm({detail,endpoints}:{detail:CandidateDetail;endpoints:Revie
     const timer=setTimeout(()=>setQuery(input),250);
     return ()=>clearTimeout(timer);
   },[input]);
-  const searchable=['property','object_type','vocabulary_value'].includes(detail.kind)&&detail.decisions.actions.includes('merge_into');
+  const searchable=['relation_type','property','object_type','vocabulary_value'].includes(detail.kind)&&detail.decisions.actions.includes('merge_into');
   const search=useQuery({
     queryKey:['review-merge-targets',endpoints.base,detail.candidate_id,detail.revision,q],
     queryFn:()=>readMergeTargets(detail.candidate_id,q,endpoints),enabled:searchable,retry:false,gcTime:0,
@@ -81,7 +81,7 @@ function DecisionForm({detail,endpoints}:{detail:CandidateDetail;endpoints:Revie
         </label>)}
       </div>
     </div>}
-    <div className="decision-actions">{detail.decisions.actions.map(action=><button key={action} type="button" disabled={blocked||(action==='merge_into'&&!target)||(action==='approve'&&unverified)}
+    <div className="decision-actions">{detail.decisions.actions.map(action=><button key={action} type="button" disabled={blocked||(action==='merge_into'&&!target)||(action==='approve'&&(unverified||detail.relationApproved===true))}
       aria-describedby={action==='approve'&&impact?'approve-impact':undefined} onClick={()=>mutation.mutate(action)}>
       {mutation.isPending&&mutation.variables===action?'正在提交…':DECISION_LABELS[action]}</button>)}</div>
     {!rationale.trim()&&<p className="note">填写理由后才能提交决定。</p>}
@@ -93,6 +93,11 @@ function DecisionForm({detail,endpoints}:{detail:CandidateDetail;endpoints:Revie
 export function CandidateView({detail,endpoints=BROWSER_REVIEW}:{detail:CandidateDetail;endpoints?:ReviewEndpoints}){
   return <article className="candidate" aria-labelledby="candidate-heading">
     <h3 id="candidate-heading">{KIND_LABELS[detail.kind]??detail.kind}：{detail.display_name}</h3>
+    {detail.relation&&<section aria-label="关系定义">
+      <p>关系名 {String(detail.relation.name)} · 反向名 {String(detail.relation.inverse_name)}</p>
+      <p>源类型 {String(detail.relation.source_type??'待确认')} → 目标类型 {String(detail.relation.target_type??'待确认')} · 基数 {String(detail.relation.cardinality??'待确认')}</p>
+      <p>{detail.relationApproved?'已批准送评，等待 Schema 评估和人工发布。':'批准后送交 Schema 评估，不会自动发布或创建关系实例。'}</p>
+    </section>}
     <p className="note">依赖 Claim：{detail.dependent_claim_count} 条 · 粘合配置版本：{detail.config_version}</p>
     <h4>原文证据</h4>
     {detail.evidence.length?<ol className="evidence">{detail.evidence.map(e=><li key={e.claim_id}><q>{e.quote||'（推断，无原文）'}</q>

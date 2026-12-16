@@ -80,7 +80,7 @@ class SchemaPublicationPorts:
                 'status': basis['status'],
                 'proposal_parent_version': basis['parent_schema_version'],
                 'parent_version': (basis.get('schema') or {}).get('version'),
-                'next_version': publication['schema'].get('version'),
+                'next_version': (publication['schema'] or {}).get('version'),
                 'successor_actions': len(publication['actions']),
                 'compatibility': report,
                 'impact': impact(p.dependents(proposal_id)),

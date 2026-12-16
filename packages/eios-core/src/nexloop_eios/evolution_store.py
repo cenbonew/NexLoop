@@ -8,7 +8,9 @@ diagnosis or candidate `incomplete/budget_exhausted` and returns ``reserved: Fal
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
+import json
 import uuid
 from typing import Any
 
@@ -57,6 +59,45 @@ class CandidateStore:
         if out.get('candidate'):
             out['candidate'] = Candidate.from_contract(out['candidate']).to_contract()  # the stored value is the contract value
         return out
+
+    def freeze_relation(self, draft: CandidateDraft, review_basis: dict, *, permission_proof_digest: str,
+                        parent: dict) -> dict:
+        """Bind a reviewed definition to an actual diagnosis draft. SQL checks approval and scope.
+
+        The writer cannot grant a permit or publish. Retries of the same diagnosis/definition
+        use the same two ids, including after an interrupted propose/freeze pair.
+        """
+        from nexloop_eios.evolution.schema_compat import judge
+
+        if review_basis['kind'] != 'relation_type':
+            raise ValueError('relation candidate required')
+        proposed = review_basis['candidate']['proposed']
+        name = proposed['name']
+        change = {k: proposed[k] for k in ('source_type', 'target_type', 'cardinality', 'inverse_name')}
+        verdict = judge({'op': 'add_relation_type', 'type_name': name, 'change': change}, parent)
+        if not verdict['allowed']:
+            raise ValueError('relation_type_closed')
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+        definition_id = review_basis['candidate_id']
+        target = 'eios:relation_type:' + name
+        snapshot = draft.candidate['input_snapshot_digest']
+        cid = uuid.uuid5(uuid.NAMESPACE_URL, f'nexloop:relation:{snapshot}:{definition_id}:{digest(change)}')
+        candidate = {**draft.candidate, 'candidate_id': str(cid), 'dimension': 'ontology_schema',
+                     'candidate_revision': f"{draft.candidate['parent_revision']}+cand.{str(cid)[:8]}",
+                     'allowed_change_scope': [target]}
+        patch = {'change_kind': 'add_relation_type', 'target_refs': [target], 'term_hashes': [digest(change)],
+                 'run_ids': draft.patch['run_ids']}
+        result = self.propose(diagnosis_id(snapshot), replace(draft, candidate=candidate, patch=patch))
+        if not result['proposed']:
+            return {'frozen': False, 'reason': result['reason']}
+        body = {'candidate_id': str(cid), 'proposal_id': str(uuid.uuid5(cid, 'schema-proposal')),
+                'operation': 'add_relation_type', 'type_name': name, 'change': change, 'claim_ids': [],
+                'candidate_definition_ids': [definition_id], 'permission_proof_digest': permission_proof_digest,
+                'compatibility_report_digest': digest({k: verdict[k] for k in ('op', 'allowed', 'change_class', 'reason', 'codes')})}
+        return self._call('select authz.nexloop_schema_proposal_freeze(%s,%s)', (Jsonb(body),))
 
     def close(self, diagnosis: str) -> dict:
         return self._call('select authz.nexloop_evo_diagnosis_close(%s,%s)', (diagnosis,))

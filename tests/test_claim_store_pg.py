@@ -341,6 +341,11 @@ def test_claims_are_not_wired_into_context_or_formal_projection():
         # Claim → Consumer phase three: 0417 workbench_property_sources - 工作台画像页按属性 READ 只给出来源 Claim 的 id 和时间，不给原文，也不进
         # Context (it reads claim_id, conversation_id, source_message_id and valid_time's anchor of the latest applied proposal's Claim).
         '_claim_rematch','_claim_auto_write','_workbench_property_sources',
+        # NX-040 0472 (ADR-050) relation type candidates: the review item copies the 0074/0470 evidence view (quote, predicate, value
+        # shown to the reviewer only as raw evidence), merge and repoint copy the 0074 release of awaiting_definition Claims to unresolved
+        # (resolution_state only), the glue read returns Claim locators (id, conversation) only, the merge refuses an erased source, and
+        # an after-update trigger on an erased Claim value blanks the derived candidate text. No Claim value becomes formal or is projected.
+        '_relation_type_candidates',
         '_claim_extraction_context_purpose.sql','_review_reflow_merged_type.sql')) for name in migrations)
 
 
