@@ -4,7 +4,11 @@ import pytest
 from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 
+from psycopg_pool import ConnectionPool
+
 from authority_fixture import seed_authority
+from eios.adapters.postgres.ontology_registry import PostgresOntologyRegistry
+from eios.ontology.semantics import schema_contract_digest
 from nexloop_eios.evolution_store import EvaluatorStore
 from nexloop_eios.schema_gates import evaluate_schema
 from support.tenants import TENANT_OTHER
@@ -134,11 +138,21 @@ def test_approved_definition_requires_current_permit_and_live_source(review, evo
     args = dict(rationale='审核发布', idempotency_key='synthetic-relation-publication')
     out = port(f).publish(pid, **args)
     assert out['published'] is not redact
-    rows = admin.execute("""select version,definition->>'origin' from ontology.relation_type_versions
+    rows = admin.execute("""select version,definition from ontology.relation_type_versions
                             where tenant_id=%s and relation_name='referred_by'""", (TENANT,)).fetchall()
-    assert rows == ([] if redact else [(1, 'tenant_review')])
+    stored = {**CHANGE, 'relation_name': 'referred_by', 'version': 1, 'description': '', 'properties': [], 'origin': 'tenant_review'}
+    assert rows == ([] if redact else [(1, stored)])
     assert candidates(admin)[cid][2] == ('pending_review' if redact else 'published')
     if not redact:
-        assert port(f).publish(pid, **args)['replayed']
+        with ConnectionPool(e['pg'], min_size=1, max_size=1) as pool:
+            registry = PostgresOntologyRegistry(pool)
+            loaded = registry.get_relation_type(TENANT, 'referred_by')
+            assert loaded.origin == 'tenant_review'
+            assert loaded.model_dump(mode='json') == rows[0][1]
+            digest = schema_contract_digest(loaded)
+            assert port(f).publish(pid, **args)['replayed']
+            reloaded = registry.get_relation_type(TENANT, 'referred_by')
+            assert reloaded.model_dump(mode='json') == rows[0][1]
+            assert schema_contract_digest(reloaded) == digest
         assert out['objects_migrated'] == 0 and out['successor_actions'] == []
     assert admin.execute('select count(*) from ontology.relations').fetchone() == (0,)

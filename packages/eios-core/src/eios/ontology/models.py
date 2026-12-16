@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 import re
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
@@ -591,8 +591,14 @@ class RelationTypeDefinition(BaseModel):
     # relation metadata jsonb into a schema-constrained payload.
     properties: tuple[PropertyDefinition, ...] = ()
 
+    # 0472 marks tenant publications. Legacy definitions omit the key entirely
+    # (0016 compares the full JSON, including the presence of keys).
+    origin: Literal["tenant_review"] | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @model_validator(mode="after")
     def validate_definition(self) -> RelationTypeDefinition:
+        if self.origin is None and "origin" in self.model_fields_set:
+            raise ValueError("origin must be omitted or tenant_review")
         object.__setattr__(
             self, "relation_name", _assert_name(self.relation_name, "relation_name")
         )

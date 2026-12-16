@@ -551,9 +551,10 @@
       "upstream_sha256": "6b3958f07cf22868adbbc7dd7dcb21a7bceb7f5f4a49d7e453ed6a7e66e6254f",
       "adaptations": [
         "Optional array max_items added to PropertyTypeDescriptor; omitted from dumps while unset so existing definitions keep their digests; array values longer than it are refused on write (Claim to Consumer delivery_windows)",
-        "Visibility docstring notes ADR-019 amendment A1 (migration 0450): HIDDEN in the latest version also retires the property in the semantic layer; documentation only, no behaviour change in this file."
+        "Visibility docstring notes ADR-019 amendment A1 (migration 0450): HIDDEN in the latest version also retires the property in the semantic layer; documentation only, no behaviour change in this file.",
+        "ADR-051: Preserve tenant_review origin on relation definitions and omit the key for legacy definitions."
       ],
-      "nexloop_sha256": "a3f2a9d47c26791aefb48006d75c71b4374df4f2175c9e6e1a49c62352617096"
+      "nexloop_sha256": "7bbc49dcb90dc9bde77deaef52a0a1390f8cdeb84a2ed90dbbfc13b093a1a88a"
     },
     {
       "source_path": "src/eios/ontology/registry.py",
@@ -566,8 +567,10 @@
       "source_path": "src/eios/ontology/semantics.py",
       "destination": "packages/eios-core/src/eios/ontology/semantics.py",
       "upstream_sha256": "22d668581cfe1f90c0143552479e508027e2096cabe2dd3c9838da4f1d475ec4",
-      "adaptations": [],
-      "nexloop_sha256": "22d668581cfe1f90c0143552479e508027e2096cabe2dd3c9838da4f1d475ec4"
+      "adaptations": [
+        "ADR-051: Prune default relation origin to preserve existing digests and revisions."
+      ],
+      "nexloop_sha256": "6b83e1001bcd3a0128d40b691ed4b033aa7dcc6fec2a5d4f48379e36f9ab7d4c"
     },
     {
       "source_path": "src/eios/ontology/store.py",
