@@ -42,9 +42,9 @@
   4. 发布前后会比对本租户授权事实的指纹，不一致即整体回滚。**发布不写任何授权。**
   5. 门槛不通过：候选保持 pending_review，记录 `status_reason` 和一条 `publication_failed` 决定（含 gate_failures），不自动重试。
 - **回流**（服务凭据，`ReviewReflowWorker.run_pending`）：
-  - merged：执行 `reflow_merged`。
-  - published：执行 `reflow_published`。
-  - 全部 Claim 都已应用时记为 done；否则记为 waiting，并在报告中给出原因（例如后继 Action 或新属性未授权），之后可再次执行，已建立的提案会幂等地恢复应用。
+  - `claim-matcher` 每 60 秒运行一次回流。合并 `object_type` 时，先索引别名，再通过 `release` 将依赖 Claim 所在的会话交回匹配器。
+  - 属性和词表值合并后执行 `reflow_merged`，发布后执行 `reflow_published`。
+  - 直接重匹配的 Claim 全部应用时记为 done；否则记为 waiting，并在报告中给出原因（例如后继 Action 或新属性未授权），之后可再次执行，已建立的提案会幂等地恢复应用。
 
 ## 3. 授权决定（调度员已确认方案 B，见 §7）
 发布后要应用等待中的 Claim，需要对新 resource 的授权：后继 Action（`eios:action:Consumer.edit:2`），以及新属性的定义级 READ 和逐对象的 READ/EDIT。按 ADR-020 §3，这些授权由可信配置授予；发布本身不改变任何授权，这一点由门槛保证。

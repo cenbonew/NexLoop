@@ -16,6 +16,8 @@ from eios.authz.errors import AuthorizationUnavailable
 from nexloop_eios.authorization import authority_request_scoped
 from nexloop_eios.candidate_merge import MergeConfigurationMissing
 from nexloop_eios.claim_matching import EditActionStale,MatchProviderUnavailable,MatchRejected
+from nexloop_eios.review_actions import ReviewReflowWorker
+from nexloop_eios.structured_log import failure_detail
 from nexloop_eios.work_feed import WorkFeed,WorkFeedDenied,retry_delay
 
 FEED='claim-match'
@@ -27,6 +29,16 @@ MISSING_LOG_SECONDS=600
 STALE_DEFER_SECONDS=60
 STALE_MAX_DEFER_SECONDS=7*24*3600
 _missing_logged_at=None
+REFLOW_INTERVAL_SECONDS=60
+_reflow_started_at=None
+
+
+def _reflow_due():
+    global _reflow_started_at
+    now=time.monotonic()
+    if _reflow_started_at is not None and now-_reflow_started_at<REFLOW_INTERVAL_SECONDS:return False
+    _reflow_started_at=now
+    return True
 
 
 def _note_missing():
@@ -39,7 +51,7 @@ def _note_missing():
 
 class ClaimMatchWorker:
     def __init__(self,pool,session,signer,*,matcher,gluer=None,batch=10,lease_seconds=300,max_attempts=5,retry_base_seconds=30):
-        self.pool,self.session=pool,session
+        self.pool,self.session,self.signer=pool,session,signer
         self.feed=WorkFeed(pool,session,signer,feed=FEED)
         self.matcher,self.gluer=matcher,gluer
         self.batch,self.lease_seconds,self.max_attempts,self.retry_base_seconds=batch,lease_seconds,max_attempts,retry_base_seconds
@@ -90,4 +102,11 @@ class ClaimMatchWorker:
             try:summary['glued']=len(self.gluer.process_staged())
             except MergeConfigurationMissing:
                 summary['glue']=MergeConfigurationMissing.code;_note_missing()
+            if _reflow_due():
+                try:
+                    results=ReviewReflowWorker(self.pool,self.session,self.signer,gluer=self.gluer).run_pending()
+                    summary['reflow']={state:sum(r['status']==state for r in results.values()) for state in ('done','waiting')}
+                except Exception as error:
+                    log.warning('claim-matcher reflow failed %s',{**failure_detail(error),'stage':'reflow'})
+                    summary['reflow']='failed'
         return summary

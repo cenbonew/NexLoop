@@ -55,6 +55,12 @@ TWIN_POS = ((r"runtime\.nexloop_experiment_twin_ok\(p_tenant,(\w+(?:\.\w+)?)\)",
 
 
 REGISTRY = [
+    Allowed('review_reflow_merged_type', 'authz.nexloop_review_reflow',
+            'Release unresolved Claims of reviewed type merges under a separate cause',
+            ((re.escape("and (outcome='published' or (c->>'verb'='release' and outcome='merged')) and reflow_status"), "and outcome='published' and reflow_status"),
+             (re.escape("if ((c->>'verb'='release_type' or v_dec.outcome='merged') and x.kind"), "if (c->>'verb'='release_type' and x.kind"),
+             (re.escape("when 'object_type' then case when v_dec.outcome='merged' then 'merge:' else 'type:' end"), "when 'object_type' then 'type:'"),
+             (re.escape("cl.resolution_state=case when v_dec.outcome='merged' then 'unresolved' else 'awaiting_definition' end"), "cl.resolution_state='awaiting_definition'"))),
     # NX-068 defect A+B: the alert evaluation runs over a snapshot taken in its own transaction (tests/test_alert_evaluate_split_pg.py).
     *[Allowed('alert_evaluate_split', name, 'NX-068 defect A+B: maintenance and snapshot leave the authorized transaction; the snapshot is checked, '
               'consumed and its taken_at is the observation time, monotonic per state; a body without snapshot_id keeps the old path; nothing else',

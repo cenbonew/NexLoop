@@ -24,6 +24,7 @@ def _worker(gluer):
 
 def test_missing_configuration_is_idle_and_logged_once_per_interval(caplog, monkeypatch):
     monkeypatch.setattr(W, '_missing_logged_at', None)
+    monkeypatch.setattr(W, '_reflow_due', lambda: False)
     run = W.ClaimMatchWorker.run_once.__wrapped__ if hasattr(W.ClaimMatchWorker.run_once, '__wrapped__') else W.ClaimMatchWorker.run_once
     with caplog.at_level(logging.WARNING, logger=W.__name__):
         first, second = run(_worker(_Gluer())), run(_worker(_Gluer()))
