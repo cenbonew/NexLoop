@@ -36,7 +36,8 @@
         "property",
         "vocabulary_value",
         "alias",
-        "object_instance"
+        "object_instance",
+        "relation_type"
       ]
     },
     "extraction_ref": {
@@ -140,6 +141,33 @@
         },
         "strong_identifier": {
           "type": "boolean"
+        },
+        "source_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+        },
+        "target_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+        },
+        "inverse_name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "cardinality": {
+          "enum": [
+            "one_to_one",
+            "many_to_one",
+            "one_to_many",
+            "many_to_many",
+            null
+          ]
         }
       },
       "required": [
@@ -425,6 +453,58 @@
         "required": [
           "merge_scores"
         ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "relation_type"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "proposed": {
+            "required": [
+              "name",
+              "display_name",
+              "source_type",
+              "target_type",
+              "inverse_name",
+              "cardinality"
+            ],
+            "properties": {
+              "name": {
+                "maxLength": 64
+              },
+              "description": false,
+              "owner_type_ref": false,
+              "property_ref": false,
+              "canonical_ref": false,
+              "type_ref": false,
+              "value_type": false,
+              "closed_vocabulary": false,
+              "property_group": false,
+              "value": false,
+              "alias_text": false,
+              "identifying_properties": false,
+              "strong_identifier": false
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "proposed": {
+            "properties": {
+              "source_type": false,
+              "target_type": false,
+              "inverse_name": false,
+              "cardinality": false
+            }
+          }
+        }
       }
     }
   ]

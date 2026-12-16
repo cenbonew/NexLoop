@@ -72,6 +72,11 @@ def successors(basis, new_schema: dict) -> list[dict]:
 def build(basis: dict, kind: str, property_name: str | None = None, *, batch: bool = False) -> tuple[dict, dict]:
     """(publication {schema, actions}, compatibility report) for publish or hide. batch (D25): more than 10 000 objects move in batches."""
     op, change, name, old = basis['operation'], basis['change'], basis['type_name'], basis['schema']
+    if op == 'add_relation_type':
+        verdict = judge({'op': op, 'type_name': name, 'change': change if kind == 'publish' else None},
+                        {'types': dict.fromkeys(basis.get('endpoint_types', ())), 'relation_names': basis.get('relation_names', ())})
+        return ({'schema': verdict['candidate_definition'], 'actions': []},
+                {k: verdict[k] for k in ('op', 'allowed', 'change_class', 'reason', 'codes')})
     parent = {'types': {name: old} if old else {}, 'object_counts': {name: basis.get('object_count') or 0},
               'actions': _f1_actions(basis['actions']), 'restricted_names': basis.get('restricted_names') or []}
     if kind == 'hide':

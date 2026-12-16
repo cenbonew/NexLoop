@@ -205,7 +205,7 @@ class CandidateGluer:
         for candidate in self._read({'verb':'candidates','status':['merged']}):
             # Type merges need full matching. Repoint would reset Claims now waiting on a
             # different definition, even though release already consumed this merge cause.
-            if candidate['kind']=='object_type':continue
+            if candidate['kind'] in ('object_type','relation_type'):continue
             result=self._record({'candidate_id':candidate['candidate_id'],'to':'repoint'})
             if result['claims']:
                 outcomes.append(GlueOutcome(candidate['candidate_id'],'merged',candidate['merge_scores'],
@@ -230,7 +230,9 @@ class CandidateGluer:
     def _targets(self,candidate):
         """Same-kind existing definitions (+ their aliases) as {ref: texts}."""
         p=candidate['candidate']['proposed'];kind=candidate['kind']
-        if kind=='property':
+        if kind=='relation_type':
+            targets=self._read({'verb':'relation_targets','candidate_id':candidate['candidate_id']})
+        elif kind=='property':
             owner=p['owner_type_ref'].rsplit(':',1)[1]
             targets={r:t for r,t in self._definition_texts(owner).items() if r.startswith(f'eios:property:{owner}/')}
         elif kind=='vocabulary_value':
@@ -269,7 +271,7 @@ class CandidateGluer:
         base={'candidate_id':candidate_id,'config_version':config['config_version']}
         # 1. Similar open candidate of the same kind and scope (beyond exact-text dedupe).
         mine=self._texts(candidate)
-        peers=[c for c in candidates.values() if c['candidate_id']!=candidate_id and c['kind']==candidate['kind']
+        peers=[] if candidate['kind']=='relation_type' else [c for c in candidates.values() if c['candidate_id']!=candidate_id and c['kind']==candidate['kind']
                and self._scope(c)==self._scope(candidate) and c['created_at']<=candidate['created_at']]
         best_peer=None
         for peer in peers:
@@ -288,7 +290,7 @@ class CandidateGluer:
         for ref,texts in sorted(self._targets(candidate).items()):
             f=scorer.features(mine,texts,ref);total=weighted(f,config['weights'])
             if best is None or total>best[0]:best=(total,f,ref)
-        if best is None or best[0]<float(config['merge_threshold']):
+        if candidate['kind']=='relation_type' or best is None or best[0]<float(config['merge_threshold']):
             scores=self._scores(best[1] if best else dict.fromkeys(FEATURES,0.0),config,best[2] if best else None)
             self._record({**base,'to':'pending_review','merge_scores':scores})
             return GlueOutcome(candidate_id,'pending_review',scores)

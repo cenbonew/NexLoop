@@ -78,7 +78,7 @@ def build_publication(basis):
     """Next schema version + successor Actions through the EIOS models; failures become gate reasons."""
     kind=basis['kind'];p=basis['candidate']['proposed']
     try:
-        if kind=='object_instance':
+        if kind in ('relation_type','object_instance'):
             # NX-050: nothing to build; SQL checks the approved identity against the published Schema.
             return {'schema':None,'actions':[]}
         if kind=='object_type':
