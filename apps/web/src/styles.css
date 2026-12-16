@@ -666,6 +666,10 @@ code.term-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:v
 .workbench .decisions>*{margin:0}
 .workbench .decision-field{display:flex;flex-direction:column;gap:var(--space-1)}
 .workbench .decision-field textarea,.workbench .decision-field select{width:100%}
+.decisions .merge-options{max-height:18rem;overflow:auto;overflow-wrap:anywhere}
+.decisions .merge-options .choice-option{display:flex;gap:8px;padding:6px;cursor:pointer}
+.decisions .merge-options .choice-option:has(:checked){background:var(--surface-2)}
+.decisions .merge-options .choice-hint{display:block;color:var(--muted);font-size:13px}
 .workbench .decision-actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}.workbench .decision-actions button{margin:0}
 .workbench section[aria-labelledby="review-decisions-heading"]{margin-top:var(--space-5);padding-top:var(--space-4);border-top:1px solid var(--border)}
 .workbench .world-list-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2) var(--space-3);margin-bottom:var(--space-3)}

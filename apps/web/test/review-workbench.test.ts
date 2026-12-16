@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+import {act} from 'react';
+import {createRoot} from 'react-dom/client';
+import {DecisionBar} from '../src/Review';
 import {afterEach,expect,test,vi} from 'vitest';
 import {createElement as h,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -45,4 +49,55 @@ test('the evidence page shows the three decisions to a reviewer and nothing to a
   expect(html).toContain('审核决定');for(const label of ['批准发布','并入已有定义','拒绝'])expect(html).toContain(label);
   expect(render(client(),h(ReviewDecisionsView,{state:{status:'error',error:new ApiError(403)}}))).toBe('');
   expect(render(client(),h(ReviewDecisionsView,{state:{status:'error',error:new ApiError(503)}}))).toContain('暂不可用');
+});
+
+test('only verified recall leads, one selection survives failed searches and is submitted in the workbench',async()=>{
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+  const box=document.createElement('div');
+  document.body.append(box);
+  const root=createRoot(box);
+  const best={ref:scores.best_match_ref,display_name:'喜欢的运动'};
+  const other={ref:'eios:property:Consumer/budget_level',display_name:'预算',matched_alias:'消费档位'};
+  const denied={ref:'eios:property:Product/name',method:'fts',score:0.3};
+  const parsed=candidateDetail({...detail,candidate:{...detail.candidate,recall:[denied,...detail.candidate.recall]}});
+  const queries:string[]=[];
+  let submitted;
+  vi.stubGlobal('fetch',async(url:string,init?:RequestInit)=>{
+    if(url.endsWith('/csrf'))return Response.json({csrf_token:'synthetic-csrf'});
+    if(url.endsWith('/decisions')){
+      submitted=JSON.parse(String(init?.body));
+      return Response.json({replay:false,decision_id:id,outcome:'merged',reflow_status:'pending'});
+    }
+    queries.push(url);
+    return queries.length===1?Response.json({items:[other,best,other],recall:[best]}):new Response(null,{status:503});
+  });
+  const wait=async(ms=10)=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,ms));});
+  const type=(el:HTMLInputElement|HTMLTextAreaElement,value:string)=>act(()=>{
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  const radios=()=>Array.from(box.querySelectorAll<HTMLInputElement>('input[type=radio]'));
+  try{
+    act(()=>root.render(h(QueryClientProvider,{client:client()},h(DecisionBar,{detail:parsed,endpoints:WORKBENCH_REVIEW}))));
+    await wait();await wait();
+    expect(radios().map(r=>r.value)).toEqual([best.ref,other.ref]);
+    expect(box.textContent).toContain('召回 · 9%');
+    expect(box.textContent).toContain('消费档位');
+    const merge=Array.from(box.querySelectorAll('button')).find(b=>b.textContent==='并入已有定义')!;
+    type(box.querySelector('textarea')!,'已有定义');
+    expect(merge.disabled).toBe(true);
+    act(()=>radios()[0].click());
+    act(()=>radios()[1].click());
+    expect(radios().map(r=>r.checked)).toEqual([false,true]);
+    const input=box.querySelector<HTMLInputElement>('input[type=search]')!;
+    type(input,'a');type(input,'ab');
+    expect(queries).toHaveLength(1);
+    await wait(300);await wait();await wait();
+    expect(queries).toEqual(['','ab'].map(q=>`${WORKBENCH_REVIEW.base}/candidates/${id}/merge-targets?q=${q}&limit=20`));
+    expect(box.querySelector('[role=alert]')?.textContent).toContain('搜索失败');
+    expect(radios().find(r=>r.checked)?.value).toBe(other.ref);
+    expect(merge.disabled).toBe(false);
+    act(()=>merge.click());await wait();
+    expect(submitted).toEqual({decision:'merge_into',expected_revision:2,rationale:'已有定义',merge_target_ref:other.ref});
+  }finally{act(()=>root.unmount());box.remove();}
 });

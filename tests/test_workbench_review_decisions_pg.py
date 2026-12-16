@@ -25,6 +25,7 @@ def test_reviewer_decides_in_the_workbench_and_the_operator_gets_403(workbench):
     configure(w, *members)
     write_facts(admin, compile_members(ROLES, members_file(*members)))
     candidate = pending_item(w)
+    search = f'{BASE}/candidates/{candidate}/merge-targets'
     path = f'{BASE}/candidates/{candidate}/decisions'
     body = {'decision': 'reject', 'expected_revision': 1, 'rationale': '不是业务概念'}
     # The operator holds no ontology.schema.review: no detail, no decision, nothing written. (The owner holds it since NX-028 D2
@@ -33,6 +34,7 @@ def test_reviewer_decides_in_the_workbench_and_the_operator_gets_403(workbench):
         with w['client']() as client:
             assert workbench_login(client, member).status_code == 200
             assert client.get(f'{BASE}/candidates/{candidate}').status_code == 403
+            assert client.get(search).status_code == 403
             headers = {'Origin': ORIGIN, 'X-CSRF-Token': csrf_of(client), 'Idempotency-Key': 'synthetic-wb-denied-0001'}
             denied = client.post(path, headers=headers, json=body)
             assert denied.status_code == 403 and denied.json()['code'] == 'forbidden'
@@ -41,6 +43,7 @@ def test_reviewer_decides_in_the_workbench_and_the_operator_gets_403(workbench):
     with w['client']() as client:
         assert login(client, w['f']['base']['identity']).status_code == 200
         assert client.get(f'{BASE}/candidates/{candidate}').status_code == 401
+        assert client.get(search).status_code == 401
     # Even logged into the workbench realm, a customer is never a member and holds no review grant.
     with w['client']() as client:
         assert workbench_login(client, w['customer']).status_code == 200
@@ -50,6 +53,9 @@ def test_reviewer_decides_in_the_workbench_and_the_operator_gets_403(workbench):
     # The reviewer: detail with the decisions enabled, then a real reject with CSRF, idempotency and CAS.
     with w['client']() as client:
         assert workbench_login(client, w['outsider']).status_code == 200
+        assert client.get(search, params={'q': '_', 'limit': 50}).status_code == 200
+        for query in ('limit=-1', 'limit=51', 'q=' + 201 * 'x', 'world=other'):
+            assert client.get(search + '?' + query).status_code == 422
         detail = client.get(f'{BASE}/candidates/{candidate}')
         assert detail.status_code == 200 and detail.json()['revision'] == 1 and detail.json()['decisions']['enabled'] is True
         headers = {'Origin': ORIGIN, 'X-CSRF-Token': csrf_of(client), 'Idempotency-Key': 'synthetic-wb-reject-0001'}
@@ -60,6 +66,7 @@ def test_reviewer_decides_in_the_workbench_and_the_operator_gets_403(workbench):
         assert decided.json()['outcome'] == 'rejected' and decided.json()['record']['reviewer_ref'] == 'human:' + w['outsider']['principal_id']
         assert client.post(path, headers=headers, json=body).json()['replay'] is True
         assert client.post(path, headers={**headers, 'Idempotency-Key': 'synthetic-wb-reject-0002'}, json=body).status_code == 409
+        assert client.get(search).status_code == 409
         # The evidence page now says the review ended.
         assert client.get('/api/v1/workbench/review/' + candidate).json()['status'] == 'ended'
     assert admin.execute('select status from ontology.nexloop_candidate_definitions where candidate_id=%s', (candidate,)).fetchone()[0] == 'rejected'

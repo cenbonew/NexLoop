@@ -308,6 +308,18 @@
    "source_task": "NX-046"
   },
   {
+   "method": "GET",
+   "path": "/api/v1/review/candidates/{candidate_id}/merge-targets",
+   "handler": "nexloop_eios.review_http:merge_targets",
+   "realm": "consumer_session",
+   "authorization": {
+    "kind": "port",
+    "port": "nexloop_eios.review_actions.ReviewWorkbenchPorts.review_merge_targets"
+   },
+   "purpose": "Search live review merge targets (NX-046)",
+   "source_task": "NX-046"
+  },
+  {
    "method": "POST",
    "path": "/api/v1/review/candidates/{candidate_id}/decisions",
    "handler": "nexloop_eios.review_http:decide",
@@ -1096,6 +1108,18 @@
     "port": "nexloop_eios.review_actions.ReviewWorkbenchPorts.review_candidate"
    },
    "purpose": "One review candidate, workbench realm",
+   "source_task": "NX-046"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/workbench/review-decisions/candidates/{candidate_id}/merge-targets",
+   "handler": "nexloop_eios.review_http:merge_targets",
+   "realm": "workbench_session",
+   "authorization": {
+    "kind": "port",
+    "port": "nexloop_eios.review_actions.ReviewWorkbenchPorts.review_merge_targets"
+   },
+   "purpose": "Search live review merge targets, workbench realm",
    "source_task": "NX-046"
   },
   {

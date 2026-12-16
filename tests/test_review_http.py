@@ -104,6 +104,7 @@ def test_without_review_permission_the_queue_is_invisible(review_app):
         denied=client.get('/api/v1/review/queue')
         assert denied.status_code==403 and denied.json()['code']=='forbidden' and '常用付款方式' not in denied.text
         detail=client.get('/api/v1/review/candidates/'+f['pending'])
+        assert client.get('/api/v1/review/candidates/'+f['pending']+'/merge-targets').status_code==403
         assert detail.status_code==403 and f['pending'] not in detail.text
 
 
@@ -118,6 +119,13 @@ def test_reviewer_sees_queue_detail_and_disabled_decisions(review_app):
         assert [i['candidate_id'] for i in body['items']]==[f['pending']]  # simulation and superseded are not in the real queue
         assert body['items'][0]['dependent_claim_count']==2 and body['items'][0]['config_version']=='nx045-glue-v1-test64'
         assert body['decisions']=={'enabled':True,'reason':'governed_human_review_action','actions':['approve','merge_into','reject']}
+        path='/api/v1/review/candidates/'+f['pending']+'/merge-targets'
+        search=client.get(path,params={'q':'%','limit':1})
+        assert search.status_code==200 and search.headers['cache-control']=='no-store'
+        assert set(search.json())=={'items','recall'}
+        for query in ('limit=0','limit=51','limit=x','q='+201*'x','q=x&q=y','tenant_id=other'):
+            assert client.get(path+'?'+query).status_code==422
+        assert client.get('/api/v1/review/candidates/invalid/merge-targets').status_code==422
         detail=client.get('/api/v1/review/candidates/'+f['pending']).json()
         assert {e['quote'] for e in detail['evidence']}=={'我一般用花呗付款','付款方式是花呗'}
         assert detail['candidate']['recall'][0]['ref']=='eios:property:Consumer/favorite_sport' and detail['merge_scores']['weighted_total']==0.06
@@ -180,3 +188,40 @@ def test_reviewer_approves_through_http_and_sees_the_wait_for_grants(review_app)
         assert waiting.status_code==200
         assert [(i['candidate_id'],i['reflow_status'],i['waiting_claim_count']) for i in waiting.json()['items']]==[(f['pending'],'pending',2)]
     assert f['admin'].execute("select resolution_state from ontology.nexloop_claims where claim_id=%s",(f['first'],)).fetchone()[0]=='awaiting_definition'
+
+
+@pytest.mark.parametrize('workbench', [False, True])
+def test_merge_search_router_boundary_without_database(monkeypatch, workbench):
+    """In-process HTTP contract only. The production app tests above exercise real session inspection."""
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from nexloop_eios import review_http
+    from nexloop_eios.browser_http import COOKIE, WORKBENCH_COOKIE
+
+    app = FastAPI()
+    prefix, cookie, store = (('/api/v1/workbench/review-decisions', WORKBENCH_COOKIE, 'workbench_store')
+                             if workbench else ('/api/v1/review', COOKIE, 'browser_store'))
+    setattr(app.state, store, object())
+    monkeypatch.setattr(review_http.BrowserSessionService, 'inspect',
+                        lambda self, token: SimpleNamespace(restricted=token != 'synthetic'))
+    calls = []
+
+    def search(**kwargs):
+        calls.append(kwargs)
+        return {'items': [], 'recall': []}
+
+    app.include_router(review_http.router(SimpleNamespace(application_id='synthetic', origin=ORIGIN),
+        prefix=prefix, cookie=cookie, store_attribute=store,
+        ports_for_browser=lambda request, session: SimpleNamespace(review_merge_targets=search)))
+    cid = str(uuid.uuid4())
+    path = f'{prefix}/candidates/{cid}/merge-targets'
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.cookies.set(COOKIE if workbench else WORKBENCH_COOKIE, 'synthetic')
+        assert client.get(path).status_code == 403
+        client.cookies.set(cookie, 'synthetic')
+        assert client.get(path, headers={'Origin': 'https://other.example'}).status_code == 403
+        for query in ('limit=51', 'limit=0', 'limit=x', 'q=%00', 'q=one&q=two', 'world=other'):
+            assert client.get(path + '?' + query).status_code == 422
+        assert client.get(path).status_code == 200
+        assert client.get(path, params={'q': '%_运动', 'limit': 50}).json() == {'items': [], 'recall': []}
+        assert calls == [{'candidate_id': cid, 'q': '', 'limit': 20}, {'candidate_id': cid, 'q': '%_运动', 'limit': 50}]

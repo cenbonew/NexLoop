@@ -2350,6 +2350,11 @@
       "version": "0470",
       "name": "0470_review_reflow_merged_type.sql",
       "sha256": "c53cf4aac9e07e73b119a75a3c75648ec0cdc535a73fb73910daef2e31b42a3a"
+    },
+    {
+      "version": "0471",
+      "name": "0471_review_merge_targets.sql",
+      "sha256": "8f6e2dbb4b569c62298cd4fb2ee170e3593849559cd85c64def44fbe6e3e2ebb"
     }
   ]
 }
