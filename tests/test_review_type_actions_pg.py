@@ -154,10 +154,12 @@ def reflow_worker(f,*,suffix):
     return worker(f,suffix=suffix)
 
 
-def test_approved_type_hands_claims_back_to_the_full_matching_chain(review):
+def test_approved_type_hands_claims_back_to_the_full_matching_chain(review,monkeypatch):
     """AT-067 (new type): approve → Claims back to unresolved + claim-match feed → the worker re-runs all four layers.
     Without type authority nothing is written and nothing fails; once trusted configuration grants it, the Claims are
     released again and matched; the name-only instance goes to review (no layer is skipped)."""
+    # This test drives each reflow explicitly between matching ticks.
+    monkeypatch.setattr('nexloop_eios.claim_match_worker._reflow_due',lambda:False)
     f=review;admin=f['admin'];claim,cid=type_pending(f,'pet-chain');create_capability(f)
     admin.execute("delete from runtime.nexloop_work_feed where feed='claim-match'")  # fixture Claims were matched directly
     result=human(f).decide(candidate_id=cid,decision='approve',expected_revision=candidates(admin)[cid][8],rationale='新增宠物类型',idempotency_key='synthetic-type-chain-01')

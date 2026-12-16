@@ -203,6 +203,9 @@ class CandidateGluer:
     def repoint_merged(self):
         outcomes=[]
         for candidate in self._read({'verb':'candidates','status':['merged']}):
+            # Type merges need full matching. Repoint would reset Claims now waiting on a
+            # different definition, even though release already consumed this merge cause.
+            if candidate['kind']=='object_type':continue
             result=self._record({'candidate_id':candidate['candidate_id'],'to':'repoint'})
             if result['claims']:
                 outcomes.append(GlueOutcome(candidate['candidate_id'],'merged',candidate['merge_scores'],
@@ -317,17 +320,22 @@ class CandidateGluer:
         return out
 
     # ------------------------------------------------- NX-044 reflow entry points
-    def reflow_merged(self,candidate_id):
-        """After a merge (service glue or NX-044 merge_into + ontology.nexloop_candidate_merge_effects):
-        reflow the alias into recall, then re-match and apply the re-pointed Claims."""
+    def index_merged_alias(self,candidate_id):
+        """Index the alias before matching directly or releasing a type merge to the feed."""
         candidate=next((c for c in self._read({'verb':'candidates','status':['merged']}) if c['candidate_id']==candidate_id),None)
         if candidate is None:raise LookupError('merged candidate required')
         texts={_norm(t) for t in self._texts(candidate)}
         alias=next((a for a in self._read({'verb':'aliases'}) if a['canonical_ref']==candidate['merge_target_ref'] and _norm(a['alias_text']) in texts),None)
         if alias is None:raise LookupError('alias for merged candidate missing')
         self.indexer.index_alias(alias['alias_id'],alias['canonical_ref'],alias['alias_text'])
+        return candidate,alias['alias_id']
+
+    def reflow_merged(self,candidate_id):
+        """After a merge (service glue or NX-044 merge_into + ontology.nexloop_candidate_merge_effects):
+        reflow the alias into recall, then re-match and apply the re-pointed Claims."""
+        candidate,alias_id=self.index_merged_alias(candidate_id)
         claims=[x[6:] for x in candidate['dependent_claims'] if x.startswith('claim:')]
-        return GlueOutcome(candidate_id,'merged',candidate['merge_scores'],alias_id=alias['alias_id'],
+        return GlueOutcome(candidate_id,'merged',candidate['merge_scores'],alias_id=alias_id,
             rematched=self._rematch(candidate,candidate['merge_target_ref'],claims))
 
     def reflow_published(self,candidate_id):

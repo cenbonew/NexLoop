@@ -238,7 +238,7 @@ def test_claims_are_not_wired_into_context_or_formal_projection():
     root=Path(__file__).resolve().parents[1]/'packages/eios-core/src'
     # Sanctioned Claim consumers: extraction (NX-019), governed matching (NX-020), candidate glue/review queue (NX-045), review workbench/reject cooldown (NX-046),
     # and the v6 Context binding (NX-023), which may place Claims only in evidence as raw text without structured values (AT-064, enforced in SQL by 0092 and
-    # covered by tests/test_context_v6_pg.py), and the NX-044 review reflow, which only hands a published new type's Claims back to the
+    # covered by tests/test_context_v6_pg.py), and the NX-044 review reflow, which only hands a published or merged type's Claims back to the
     # matcher (resolution_state → unresolved + claim-match feed) and never writes formal values; NX-050 releases the Claims of an approved
     # instance the same way after the governed create. The formal zone still has no Claim path.
     readers=[path for path in (root/'nexloop_eios').glob('*.py') if path.name not in ('claim_store.py','conversation_extraction.py','claim_extraction_jobs.py','claim_matching.py','candidate_merge.py')
@@ -341,7 +341,7 @@ def test_claims_are_not_wired_into_context_or_formal_projection():
         # Claim → Consumer phase three: 0417 workbench_property_sources - 工作台画像页按属性 READ 只给出来源 Claim 的 id 和时间，不给原文，也不进
         # Context (it reads claim_id, conversation_id, source_message_id and valid_time's anchor of the latest applied proposal's Claim).
         '_claim_rematch','_claim_auto_write','_workbench_property_sources',
-        '_claim_extraction_context_purpose.sql')) for name in migrations)
+        '_claim_extraction_context_purpose.sql','_review_reflow_merged_type.sql')) for name in migrations)
 
 
 def correction_window(conversations):

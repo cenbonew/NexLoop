@@ -86,9 +86,11 @@ def to_instance_review(f):
     return claims,instance_cid
 
 
-def test_approved_instance_is_created_by_reflow_and_dependent_claims_apply(review):
+def test_approved_instance_is_created_by_reflow_and_dependent_claims_apply(review,monkeypatch):
     """AT-067 closed loop: approve instance → reflow waits for create authority (no write, no error) → granted →
     governed create → Claims released → identity Claim resolved, breed reviewed → published → applied."""
+    # This test drives each reflow explicitly between matching ticks.
+    monkeypatch.setattr('nexloop_eios.claim_match_worker._reflow_due',lambda:False)
     f=review;admin=f['admin'];claims,instance_cid=to_instance_review(f)
     fingerprint=lambda:admin.execute('select authz.nexloop_tenant_authority_fingerprint(%s)',(TENANT,)).fetchone()[0]
     before=fingerprint()
