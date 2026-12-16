@@ -49,10 +49,10 @@ test('审核决定: the rationale and the merge target each on their own row, th
     decisions:{enabled:true,reason:'governed_human_review_action',actions:['approve','merge_into','reject']},cooldown:null,evidence:[],similar:[],derivation_impact:null});
   mount(h(ReviewDecisionsView,{state:{status:'ok',data}}));
   const bar=box.querySelector('.decisions')!;expect(st(bar).display).toBe('flex');expect(st(bar).flexDirection).toBe('column');expect(gap(bar)).toBe('var(--space-3)');
-  const fields=[...bar.querySelectorAll(':scope>.decision-field')];expect(fields.map(f=>f.querySelector('textarea,select')?.tagName)).toEqual(['TEXTAREA','SELECT']);
+  const fields=[...bar.querySelectorAll(':scope>.decision-field')];expect(fields.map(f=>f.querySelector('textarea,input[type="search"]')?.tagName)).toEqual(['TEXTAREA','INPUT']);  // NX-046: the merge target is a search field with a single-choice list
   const row=bar.querySelector(':scope>.decision-actions')!;expect([...row.children].map(b=>b.textContent)).toEqual(['批准发布','并入已有定义','拒绝']);
   expect(st(row).display).toBe('flex');expect(gap(row)).toBe('var(--space-2)');expect(st(row).flexWrap).toBe('wrap');
-  expect(row.querySelector('select')).toBeNull();  // the select is never squeezed into the button row
+  expect(row.querySelector('input')).toBeNull();  // the merge target search is never squeezed into the button row
   const section=box.querySelector('section[aria-labelledby="review-decisions-heading"]')!;expect(st(section).marginTop).toBe('var(--space-5)');
 });
 

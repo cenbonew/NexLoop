@@ -133,6 +133,11 @@ class ReviewDecisionPort(ReviewQueueReader):
         """Decided items whose Claims still wait for reflow or for trusted-configuration grants."""
         return self._call('nexloop_read_review_reflow_status',{})
 
+    def merge_targets(self,*,candidate_id,q='',limit=20):
+        if type(q) is not str or len(q)>200 or '\x00' in q or type(limit) is not int or not 1<=limit<=50:
+            raise ValueError('merge target search')
+        return self._call('nexloop_read_review_merge_targets',{'candidate_id':candidate_id,'q':q,'limit':limit})
+
     def basis(self,candidate_id):
         return self._call('nexloop_read_review_publication_basis',{'candidate_id':candidate_id})
 
@@ -190,6 +195,10 @@ class ReviewWorkbenchPorts:
         self.backend.authenticate_browser_reviewer(self.inspected_session)  # open backend + current Human authentication
         human=authenticate_browser_business(self.backend._pool,self.inspected_session,world='real')
         return ReviewDecisionPort(self.backend._pool,human,self.backend._signer)
+
+    def review_merge_targets(self,*,candidate_id,q='',limit=20):
+        from nexloop_eios.authorization import authority_request_scope
+        with authority_request_scope():return self._decision_port().merge_targets(candidate_id=candidate_id,q=q,limit=limit)
 
     def review_awaiting(self):
         from nexloop_eios.authorization import authority_request_scope

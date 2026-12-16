@@ -1,6 +1,6 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
-import {BROWSER_REVIEW,DECISION_LABELS,KIND_LABELS,awaitingMessage,decide,decisionMessage,impactMessage,readAwaiting,readCandidate,readQueue,reviewError,type AwaitingItem,type CandidateDetail,type Decision,type Decisions,type QueueItem,type ReviewEndpoints} from './review-api';
+import {BROWSER_REVIEW,DECISION_LABELS,KIND_LABELS,awaitingMessage,decide,decisionMessage,impactMessage,readAwaiting,readCandidate,readMergeTargets,type MergeTarget,readQueue,reviewError,type AwaitingItem,type CandidateDetail,type Decision,type Decisions,type QueueItem,type ReviewEndpoints} from './review-api';
 
 const percent=(value:number)=>`${Math.round(value*100)}%`;
 
@@ -20,12 +20,42 @@ export function DisabledDecisions({decisions}:{decisions:Decisions}){
 }
 
 export function DecisionBar({detail,endpoints=BROWSER_REVIEW}:{detail:CandidateDetail;endpoints?:ReviewEndpoints}){
-  const cache=useQueryClient();const [rationale,setRationale]=useState('');const targets=mergeTargets(detail);const [target,setTarget]=useState(targets[0]??'');
+  if(!detail.decisions.enabled)return <DisabledDecisions decisions={detail.decisions}/>;
+  return <DecisionForm key={`${endpoints.base}/${detail.candidate_id}/${detail.revision}`} detail={detail} endpoints={endpoints}/>;
+}
+
+function DecisionForm({detail,endpoints}:{detail:CandidateDetail;endpoints:ReviewEndpoints}){
+  const cache=useQueryClient();
+  const [rationale,setRationale]=useState('');
+  const [selected,setSelected]=useState<MergeTarget>();
+  const [input,setInput]=useState('');
+  const [q,setQuery]=useState('');
+  useEffect(()=>{
+    const timer=setTimeout(()=>setQuery(input),250);
+    return ()=>clearTimeout(timer);
+  },[input]);
+  const searchable=['property','object_type','vocabulary_value'].includes(detail.kind)&&detail.decisions.actions.includes('merge_into');
+  const search=useQuery({
+    queryKey:['review-merge-targets',endpoints.base,detail.candidate_id,detail.revision,q],
+    queryFn:()=>readMergeTargets(detail.candidate_id,q,endpoints),enabled:searchable,retry:false,gcTime:0,
+  });
+  const allowed=new Map(search.data?.recall.map(item=>[item.ref,item]));
+  const options=new Map<string,MergeTarget>();
+  const recalled=mergeTargets(detail);
+  for(const ref of recalled){
+    const item=allowed.get(ref);
+    if(item)options.set(ref,item);
+  }
+  for(const item of search.data?.items??[])options.set(item.ref,item);
+  // A new search page can omit a selection. Its independent recall list can also revoke a former hit.
+  const revoked=selected&&search.isSuccess&&recalled.includes(selected.ref)&&!allowed.has(selected.ref);
+  useEffect(()=>{if(revoked)setSelected(undefined);},[revoked]);
+  if(selected&&!revoked&&!options.has(selected.ref))options.set(selected.ref,selected);
+  const target=revoked?undefined:selected?.ref;
   const [key,setKey]=useState(()=>crypto.randomUUID());
   const mutation=useMutation({mutationFn:(decision:Decision)=>decide(detail.candidate_id,{decision,expected_revision:detail.revision,rationale,...(decision==='merge_into'?{merge_target_ref:target}:{})},`review-${key}-${decision}`,endpoints),
     retry:false,onSuccess:()=>{setKey(crypto.randomUUID());void cache.invalidateQueries({queryKey:['review-queue']});void cache.invalidateQueries({queryKey:['review-awaiting']});
       void cache.invalidateQueries({queryKey:['workbench','review']});void cache.invalidateQueries({queryKey:['workbench','review-decision']});}});
-  if(!detail.decisions.enabled)return <DisabledDecisions decisions={detail.decisions}/>;
   const blocked=mutation.isPending||!rationale.trim();
   const impact=impactMessage(detail.kind,detail.derivation_impact);
   const unverified=detail.kind==='property'&&detail.derivation_impact===null;
@@ -34,7 +64,23 @@ export function DecisionBar({detail,endpoints=BROWSER_REVIEW}:{detail:CandidateD
     {/* Owner walkthrough R56: each field on its own row and the decision buttons in their own spaced row, never one squeezed line. */}
     <div className="decision-field"><label htmlFor="decision-rationale">决定理由（必填，将写入审计记录）</label>
     <textarea id="decision-rationale" value={rationale} maxLength={2000} onChange={event=>setRationale(event.target.value)}/></div>
-    {targets.length?<div className="decision-field"><label htmlFor="merge-target">并入的已有定义</label><select id="merge-target" value={target} onChange={event=>setTarget(event.target.value)}>{targets.map(t=><option key={t} value={t}>{t}</option>)}</select></div>:<p className="note">没有可并入的同类已有定义。</p>}
+    {searchable&&<div className="decision-field">
+      <label htmlFor="merge-target">并入的已有定义</label>
+      <input id="merge-target" type="search" placeholder="搜索名称、显示名或别名" maxLength={200} value={input} onChange={event=>setInput(event.target.value)}/>
+      {search.isError?<p role="alert">搜索失败，{reviewError(search.error)}</p>
+        :search.isFetching||input!==q?<p role="status">正在搜索…</p>
+        :!search.data?.items.length&&<p className="note">未找到匹配的已有定义。</p>}
+      <div className="merge-options" role="radiogroup" aria-label="并入目标">
+        {[...options.values()].map(item=><label className="choice-option" key={item.ref}>
+          <input type="radio" name="merge-target" value={item.ref} checked={item.ref===target}
+            onChange={()=>setSelected(item)} disabled={mutation.isPending}/>
+          <span className="choice-text"><span>{item.display_name}{' '}
+            {allowed.has(item.ref)&&<span>召回{detail.merge_scores.best_match_ref===item.ref?` · ${percent(detail.merge_scores.weighted_total)}`:''}</span>}
+            {item.matched_alias&&<span> 别名：{item.matched_alias}</span>}
+          </span><span className="choice-hint">{item.ref}</span></span>
+        </label>)}
+      </div>
+    </div>}
     <div className="decision-actions">{detail.decisions.actions.map(action=><button key={action} type="button" disabled={blocked||(action==='merge_into'&&!target)||(action==='approve'&&unverified)}
       aria-describedby={action==='approve'&&impact?'approve-impact':undefined} onClick={()=>mutation.mutate(action)}>
       {mutation.isPending&&mutation.variables===action?'正在提交…':DECISION_LABELS[action]}</button>)}</div>

@@ -142,6 +142,14 @@ def router(config, *, ports_for_browser, prefix='/api/v1/review', cookie=COOKIE,
             )
         return response
 
+    @routes.get('/candidates/{candidate_id}/merge-targets')
+    async def merge_targets(candidate_id: str, request: Request, q: str = '', limit: int = 20):
+        if not _CANDIDATE.fullmatch(candidate_id) or not 1 <= limit <= 50 or len(q) > 200 or '\x00' in q:
+            return error('invalid_request', 422)
+        if set(request.query_params) - {'q', 'limit'} or len(request.query_params.multi_items()) != len(request.query_params):
+            return error('invalid_request', 422)
+        return await invoke(request, 'review_merge_targets', candidate_id=candidate_id, q=q, limit=limit)
+
     @routes.get('/awaiting')
     async def awaiting(request: Request):
         # Decided items whose dependent Claims still wait (reflow pending or grants missing).

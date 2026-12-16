@@ -74,6 +74,18 @@ export async function readCandidate(candidateId:string,endpoints:ReviewEndpoints
   if(!uuid.test(candidateId))throw new Error('候选编号无效');
   return candidateDetail(await request(`${endpoints.base}/candidates/${candidateId}`));
 }
+export type MergeTarget={ref:string;display_name:string;matched_alias?:string};
+function parseTarget(value:unknown):MergeTarget{
+  const v=object(value);
+  return {ref:text(v.ref),display_name:text(v.display_name),...(v.matched_alias===undefined?{}:{matched_alias:text(v.matched_alias)})};
+}
+export async function readMergeTargets(candidateId:string,q='',endpoints:ReviewEndpoints=BROWSER_REVIEW,limit=20){
+  if(!uuid.test(candidateId))throw new Error('候选编号无效');
+  const params=new URLSearchParams({q,limit:String(limit)});
+  const v=object(await request(`${endpoints.base}/candidates/${candidateId}/merge-targets?${params}`));
+  if(!Array.isArray(v.items)||!Array.isArray(v.recall))throw new Error('响应无效');
+  return {items:v.items.map(parseTarget),recall:v.recall.map(parseTarget)};
+}
 export function decisionResult(value:unknown):DecisionResult{
   const v=object(value);const outcome=v.outcome;const reflow=v.reflow_status;
   if(typeof v.replay!=='boolean'||!uuid.test(text(v.decision_id))||!['rejected','merged','published','publication_failed'].includes(String(outcome))||!['none','pending','done','waiting'].includes(String(reflow)))throw new Error('响应无效');

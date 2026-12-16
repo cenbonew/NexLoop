@@ -2,7 +2,7 @@ import {afterEach,expect,test,vi} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
-import {readCandidate,readQueue,reviewError,candidateDetail,decide,decisionMessage,decisionResult,readAwaiting,awaitingMessage,impactMessage} from '../src/review-api';
+import {readMergeTargets,readCandidate,readQueue,reviewError,candidateDetail,decide,decisionMessage,decisionResult,readAwaiting,awaitingMessage,impactMessage} from '../src/review-api';
 import {AwaitingList,CandidateView,DecisionBar,DisabledDecisions,QueueList,ReviewWorkbench,mergeTargets} from '../src/Review';
 import {ApiError} from '../src/api';
 
@@ -65,7 +65,9 @@ test('enabled decisions require a rationale first and offer only same-kind merge
   const html=renderToStaticMarkup(withClient(createElement(DecisionBar,{detail:parsed})));
   expect(html).toContain('决定理由（必填，将写入审计记录）');expect(html).toContain('填写理由后才能提交决定');
   expect(html.match(/<button[^>]*disabled=""/g)).toHaveLength(3);
-  expect(html).toContain('<option value="eios:property:Consumer/favorite_sport" selected="">');
+  expect(html).toContain('type="search"');
+  expect(html).toContain('role="radiogroup"');
+  expect(html).not.toContain('favorite_sport');
 });
 
 test('decide posts the governed decision with CSRF and idempotency key; results and errors are labelled',async()=>{
@@ -124,4 +126,14 @@ test('unverifiable impact disables approve for a new property, never silently al
   expect(impactMessage(parsed.kind,parsed.derivation_impact)).toContain('无法核验');
   const html=renderToStaticMarkup(withClient(createElement(DecisionBar,{detail:parsed})));
   expect(html).toContain('已暂停“批准发布”');
+});
+
+test('browser target search encodes literal input and requires a checked recall list',async()=>{
+  const row={ref:scores.best_match_ref,display_name:'运动',matched_alias:'%_爱好'};
+  const fetcher=vi.fn(async()=>Response.json({items:[row],recall:[]}));
+  vi.stubGlobal('fetch',fetcher);
+  expect(await readMergeTargets(id,'%_&')).toEqual({items:[row],recall:[]});
+  expect(fetcher).toHaveBeenCalledWith(`/api/v1/review/candidates/${id}/merge-targets?q=%25_%26&limit=20`,{credentials:'same-origin',cache:'no-store'});
+  vi.stubGlobal('fetch',async()=>Response.json({items:[row]}));
+  await expect(readMergeTargets(id)).rejects.toThrow('响应无效');
 });
