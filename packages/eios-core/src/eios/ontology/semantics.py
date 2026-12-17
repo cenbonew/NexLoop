@@ -64,8 +64,8 @@ def _prune_additive_defaults(definition: BaseModel, payload: dict[str, Any]) -> 
         for item in payload.get("payload_properties", ()):
             _prune_defaults(item, _ADDITIVE_PROPERTY_DEFAULTS)
     elif isinstance(definition, RelationTypeDefinition):
-        # Stage 6: typed link properties are additive on relation types.
-        _prune_defaults(payload, {"properties": []})
+        # Stage 6 typed link properties and ADR-051 origin are additive.
+        _prune_defaults(payload, {"properties": [], "origin": None})
         for item in payload.get("properties", ()):
             _prune_defaults(item, _ADDITIVE_PROPERTY_DEFAULTS)
 
