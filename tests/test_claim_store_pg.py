@@ -345,7 +345,8 @@ def test_claims_are_not_wired_into_context_or_formal_projection():
         # shown to the reviewer only as raw evidence), merge and repoint copy the 0074 release of awaiting_definition Claims to unresolved
         # (resolution_state only), the glue read returns Claim locators (id, conversation) only, the merge refuses an erased source, and
         # an after-update trigger on an erased Claim value blanks the derived candidate text. No Claim value becomes formal or is projected.
-        '_relation_type_candidates',
+        # Type glue and review recovery read Claim locators and eligibility only, updating resolution_state.
+        '_relation_type_candidates','_glue_merge_rematch.sql',
         '_claim_extraction_context_purpose.sql','_review_reflow_merged_type.sql')) for name in migrations)
 
 

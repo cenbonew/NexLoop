@@ -2360,6 +2360,11 @@
       "version": "0472",
       "name": "0472_relation_type_candidates.sql",
       "sha256": "e4913a192af98c82d238f2d69cc8abd9ceb555c122de10cdb0716e107c16fe26"
+    },
+    {
+      "version": "0473",
+      "name": "0473_glue_merge_rematch.sql",
+      "sha256": "0b9c50948472e752efa25811a0f062745865c95274d630a9f1bab4465aaeef19"
     }
   ]
 }

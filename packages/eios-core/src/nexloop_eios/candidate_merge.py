@@ -203,9 +203,8 @@ class CandidateGluer:
     def repoint_merged(self):
         outcomes=[]
         for candidate in self._read({'verb':'candidates','status':['merged']}):
-            # Type merges need full matching. Repoint would reset Claims now waiting on a
-            # different definition, even though release already consumed this merge cause.
-            if candidate['kind'] in ('object_type','relation_type'):continue
+            # SQL checks the latest match before repointing a late type dependency.
+            if candidate['kind']=='relation_type':continue
             result=self._record({'candidate_id':candidate['candidate_id'],'to':'repoint'})
             if result['claims']:
                 outcomes.append(GlueOutcome(candidate['candidate_id'],'merged',candidate['merge_scores'],
@@ -303,6 +302,8 @@ class CandidateGluer:
         return GlueOutcome(candidate_id,'merged',scores,alias_id=result['alias_id'],rematched=rematched)
 
     def _rematch(self,candidate,target_ref,claim_ids,*,awaiting=False):
+        # Type glue already queued the full matching chain under a new generation.
+        if candidate['kind']=='object_type':return {}
         version=f'{MATCHER_VERSION};merge:{candidate["candidate_id"]}'
         claims={}
         for conversation in sorted({row['conversation_id'] for row in self._claim_rows(claim_ids)}):

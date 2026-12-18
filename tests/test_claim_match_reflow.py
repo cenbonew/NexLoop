@@ -79,7 +79,11 @@ def test_type_merge_indexes_alias_then_releases_without_direct_repoint():
     indexer=SimpleNamespace(index_alias=lambda *args:calls.append(args))
     gluer=CandidateGluer(None,None,None,indexer=indexer,matcher=None,provider=None)
     gluer._read=lambda payload:[candidate] if payload['verb']=='candidates' else [alias]
+    recorded=[]
+    gluer._record=lambda payload:recorded.append(payload) or {'claims':[]}
     assert gluer.repoint_merged()==[]
+    assert recorded==[{'candidate_id':'c','to':'repoint'}]
+    assert gluer._rematch(candidate,candidate['merge_target_ref'],['late'])=={}
     worker=ReviewReflowWorker(None,None,None,gluer=gluer)
 
     def call(function,payload):
