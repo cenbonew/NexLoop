@@ -56,6 +56,24 @@ TWIN_POS = ((r"runtime\.nexloop_experiment_twin_ok\(p_tenant,(\w+(?:\.\w+)?)\)",
 
 
 REGISTRY = [
+    Allowed('glue_merge_rematch', 'authz.nexloop_record_candidate_glue',
+            'Restrict late type repoints to their latest match and share generation and feed handoff after both transitions',
+            ((re.escape('conv text;fp text;'), ''),
+             (r"with moved as \(\s+update ontology\.nexloop_claims cl .*?from moved;\s+else",
+              "select array_agg(claim_id) into claims from ontology.nexloop_claims where tenant_id=t and world=p_world "
+              "and claim_id=any(claims) and resolution_state='awaiting_definition';"
+              "update ontology.nexloop_claims set resolution_state='unresolved' where tenant_id=t and world=p_world and claim_id=any(claims);"
+              "return jsonb_build_object('status','merged','candidate_id',cand.candidate_id,'claims',to_jsonb(coalesce(claims,'{}')));end if;"),
+             (re.escape("elsif c->>'to'='pending_review' then"),
+              "return jsonb_build_object('replay',false,'status','merged','candidate_id',cand.candidate_id,'alias_id',alias_id,"
+              "'claims',to_jsonb(coalesce(claims,'{}')));elsif c->>'to'='pending_review' then"),
+             (r"else\s+(raise exception 'glue verb invalid' using errcode='22023';)\s+end if;\s+end if;.*?end loop;\s+end if;"
+              r"\s+if c->>'to'='repoint' then\s+return jsonb_build_object\(.*?end if;\s+return jsonb_build_object\(.*?;", r"end if;\1"))),
+    Allowed('glue_merge_rematch', 'authz.nexloop_review_reflow',
+            'Respect newer type generations and include stranded Claims in the existing feed loop and report',
+            ((re.escape('healed text[];'), ''),
+             (re.escape("(r.cause<>v_cause and (x.kind<>'object_type' or r.released_at<v_dec.decided_at))"), 'r.cause<>v_cause'),
+             (r"end if;\s+-- Heal pre-handoff glue only\..*?eligible:=eligible\|\|healed;\s+end if;\s+if cardinality\(eligible\)>0 then", ''))),
     Allowed('review_reflow_merged_type', 'authz.nexloop_review_reflow',
             'Release unresolved Claims of reviewed type merges under a separate cause',
             ((re.escape("and (outcome='published' or (c->>'verb'='release' and outcome='merged')) and reflow_status"), "and outcome='published' and reflow_status"),

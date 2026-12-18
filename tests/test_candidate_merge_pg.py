@@ -84,6 +84,7 @@ def test_glue_merges_above_threshold_and_reviews_below(env):
     alias=f['admin'].execute('select alias_text,canonical_ref,config_version from ontology.nexloop_definition_aliases').fetchall()
     assert alias==[('喜欢的运动项目','eios:property:Consumer/favorite_sport',CONFIG['config_version'])]
     # Re-pointed Claim went through the NX-020 guards and the governed edit Action.
+    assert f['admin'].execute('select generation from ontology.nexloop_claim_rematch where claim_id=%s',(near,)).fetchone() is None
     assert outcomes[merged[0]].rematched=={near:{'outcome':'partial_match','applied':'applied'}}
     assert obj(f['admin'],f['consumer'])[0]['favorite_sport']=='登山' and resolution(f['admin'],near)=='resolved'
     assert resolution(f['admin'],far)=='awaiting_definition' and 'checkout_habit' not in obj(f['admin'],f['consumer'])[0]
